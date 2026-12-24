@@ -1,32 +1,38 @@
 //! Complete read-only Git Graph panel (`git-graph-rs` style daily inspection).
 
+pub mod diff_view;
 pub mod graph_canvas;
+pub mod inspector;
 
 use std::collections::HashSet;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use chrono::{Local, TimeZone};
-use gpui::{
-    Anchor, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render, ScrollHandle,
-    ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled, Subscription,
-    UniformListScrollHandle, Window, anchored, deferred, div, point, prelude::FluentBuilder as _,
-    px, rems, rgb, uniform_list,
-};
-use gpui_component::input::{Input, InputEvent, InputState};
-use gpui_component::{Sizable, h_resizable, resizable_panel, v_resizable};
-use gitvein_config::{DiffMode, InspectorPos};
+use gitvein_config::{DiffMode, InspectorPos, Locale};
 use gitvein_git::{
-    CommitDetails, CommitRow, DiffDocument, DiffLineKind, DiffTarget, FileChangeItem,
-    FileChangeKind, GitService, GraphPage, GraphQuery, RefBadgeKind, RepoSummary, UNCOMMITTED_HASH,
+    CommitDetails, CommitRow, DiffDocument, DiffTarget, FileChangeItem, GitService, GraphPage,
+    GraphQuery, RefBadgeKind, RepoSummary, UNCOMMITTED_HASH,
 };
 use gitvein_graph::GraphLayout;
 use gitvein_workspace::{DiscoveredRepo, RepoId};
+use gpui::{
+    Anchor, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render, ScrollStrategy,
+    SharedString, StatefulInteractiveElement as _, Styled, Subscription, UniformListScrollHandle,
+    Window, anchored, deferred, div, point, prelude::FluentBuilder as _, px, rems, rgb,
+    uniform_list,
+};
+use gpui_component::dock::{BasePanel, Panel, PanelEvent, PanelInfo, PanelState};
+use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::{Sizable, h_resizable, resizable_panel, v_resizable};
 
+use crate::i18n::strings;
 use crate::theme::{AppearanceSettings, GitVeinColors};
+use diff_view::HighlightedDiff;
 use graph_canvas::{graph_column_width_scaled, render_graph_cell};
+use inspector::render_inspector;
 
 #[derive(Debug, Clone)]
 pub struct RepoOption {
@@ -41,40 +47,46 @@ pub enum GitGraphEvent {
     Toast(String),
 }
 
+/// Separate typed close request emitted from `Panel::title`'s custom close button so Dock tabs
+/// route closure through workbench logic without breaking existing `GitGraphEvent` subscribers.
+#[derive(Debug, Clone)]
+pub struct GitGraphCloseRequest(pub RepoId);
+
 pub struct GitGraphView {
-    repo: DiscoveredRepo,
+    pub(super) repo: DiscoveredRepo,
     child_repo_roots: Vec<PathBuf>,
     available_repos: Vec<RepoOption>,
     git_service: Arc<GitService>,
-    appearance: AppearanceSettings,
-    colors: GitVeinColors,
+    pub(super) appearance: AppearanceSettings,
+    pub(super) colors: GitVeinColors,
     page_size: u32,
 
-    query: GraphQuery,
+    pub(super) query: GraphQuery,
     page: Option<GraphPage>,
     layout: Arc<GraphLayout>,
     loading: bool,
     error: Option<String>,
 
-    selected_hash: Option<String>,
-    compare_hash: Option<String>,
-    details: Option<CommitDetails>,
+    pub(super) selected_hash: Option<String>,
+    pub(super) compare_hash: Option<String>,
+    pub(super) details: Option<CommitDetails>,
     compare_files: Option<Vec<FileChangeItem>>,
-    existing_disk_files: HashSet<String>,
-    selected_file_idx: usize,
-    active_diff: Option<DiffDocument>,
-    diff_loading: bool,
+    pub(super) existing_disk_files: HashSet<String>,
+    pub(super) selected_file_idx: usize,
+    pub(super) active_diff: Option<DiffDocument>,
+    pub(super) highlighted_diff: Option<Arc<HighlightedDiff>>,
+    pub(super) diff_loading: bool,
 
-    diff_mode: DiffMode,
-    inspector_pos: InspectorPos,
+    pub(super) diff_mode: DiffMode,
+    pub(super) inspector_pos: InspectorPos,
     inspector_open: bool,
     repo_dropdown_open: bool,
     branch_dropdown_open: bool,
 
     filter_input: Entity<InputState>,
     list_scroll: UniformListScrollHandle,
-    diff_scroll: ScrollHandle,
-    files_scroll: ScrollHandle,
+    pub(super) diff_scroll: UniformListScrollHandle,
+    pub(super) files_scroll: UniformListScrollHandle,
     focus_handle: FocusHandle,
 
     graph_gen: Arc<AtomicU64>,
@@ -84,10 +96,85 @@ pub struct GitGraphView {
 }
 
 impl EventEmitter<GitGraphEvent> for GitGraphView {}
+impl EventEmitter<GitGraphCloseRequest> for GitGraphView {}
+impl EventEmitter<PanelEvent> for GitGraphView {}
 
 impl Focusable for GitGraphView {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus_handle.clone()
+    }
+}
+
+impl BasePanel for GitGraphView {
+    fn panel_name(&self) -> &'static str {
+        "GitGraphView"
+    }
+
+    fn closable(&self, _cx: &App) -> bool {
+        false
+    }
+
+    fn zoomable(&self, _cx: &App) -> bool {
+        true
+    }
+
+    fn dump(&self, _cx: &App) -> PanelState {
+        PanelState {
+            panel_name: self.panel_name().into(),
+            children: vec![],
+            info: PanelInfo::panel(serde_json::json!({
+                "repo_id": self.repo.id.0
+            })),
+        }
+    }
+}
+
+impl Panel for GitGraphView {
+    fn tab_name(&self, _cx: &App) -> Option<SharedString> {
+        None
+    }
+
+    fn inner_padding(&self, _cx: &App) -> bool {
+        false
+    }
+
+    fn title_bar(&self, _cx: &App) -> bool {
+        true
+    }
+
+    fn title(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let c = self.colors;
+        let repo_id = self.repo.id.clone();
+        let label = format!("⎇ {} Graph", self.repo.name);
+        div()
+            .flex()
+            .items_center()
+            .gap_1p5()
+            .min_w_0()
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .text_color(rgb(c.foreground))
+                    .child(label),
+            )
+            .child(
+                div()
+                    .id(SharedString::from(format!("graph-tab-close-{}", repo_id.0)))
+                    .px_1()
+                    .rounded(px(3.0))
+                    .text_color(rgb(c.muted_foreground))
+                    .hover(move |st| {
+                        st.bg(GitVeinColors::with_alpha(c.foreground, 0.12))
+                            .text_color(rgb(c.foreground))
+                    })
+                    .cursor_pointer()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.emit(GitGraphCloseRequest(repo_id.clone()));
+                    }))
+                    .child("×"),
+            )
     }
 }
 
@@ -107,7 +194,8 @@ impl GitGraphView {
         cx: &mut Context<Self>,
     ) -> Self {
         let colors = appearance.colors;
-        let filter_input = cx.new(|cx| InputState::new(window, cx).placeholder("过滤本仓提交..."));
+        let placeholder = strings(appearance.locale).git_graph.filter_placeholder;
+        let filter_input = cx.new(|cx| InputState::new(window, cx).placeholder(placeholder));
         let sub = cx.subscribe_in(&filter_input, window, |this, input, ev, window, cx| {
             if matches!(ev, InputEvent::Change) {
                 let text = input.read(cx).value().to_string();
@@ -143,6 +231,7 @@ impl GitGraphView {
             existing_disk_files: HashSet::new(),
             selected_file_idx: 0,
             active_diff: None,
+            highlighted_diff: None,
             diff_loading: false,
             diff_mode: default_diff_mode,
             inspector_pos: default_inspector_pos,
@@ -151,8 +240,8 @@ impl GitGraphView {
             branch_dropdown_open: false,
             filter_input,
             list_scroll: UniformListScrollHandle::new(),
-            diff_scroll: ScrollHandle::new(),
-            files_scroll: ScrollHandle::new(),
+            diff_scroll: UniformListScrollHandle::new(),
+            files_scroll: UniformListScrollHandle::new(),
             focus_handle: cx.focus_handle(),
             graph_gen: Arc::new(AtomicU64::new(0)),
             detail_gen: Arc::new(AtomicU64::new(0)),
@@ -177,13 +266,17 @@ impl GitGraphView {
         cx.notify();
     }
 
+    /// Updates pagination and shared `GitService` handle (preserving warm engine caches when the
+    /// same `Arc<GitService>` is passed after atomic `set_max_diff_file_bytes`).
     pub fn update_git_preferences(
         &mut self,
         git_service: Arc<GitService>,
         page_size: u32,
         cx: &mut Context<Self>,
     ) {
-        self.git_service = git_service;
+        if !Arc::ptr_eq(&self.git_service, &git_service) {
+            self.git_service = git_service;
+        }
         self.page_size = page_size;
         cx.notify();
     }
@@ -230,6 +323,7 @@ impl GitGraphView {
         self.compare_files = None;
         self.existing_disk_files.clear();
         self.active_diff = None;
+        self.highlighted_diff = None;
         self.selected_file_idx = 0;
         self.repo_dropdown_open = false;
         self.branch_dropdown_open = false;
@@ -242,6 +336,7 @@ impl GitGraphView {
         self.error = None;
         let repo = self.repo.clone();
         let query = self.query.clone();
+        let compact = !query.text_filter.trim().is_empty();
         let children = self.child_repo_roots.clone();
         let service = Arc::clone(&self.git_service);
         let gen_counter = Arc::clone(&self.graph_gen);
@@ -252,7 +347,16 @@ impl GitGraphView {
                 .background_executor()
                 .spawn(async move {
                     let page = service.load_graph_page(&repo, &query, &children)?;
-                    let layout = Arc::new(GraphLayout::from_page(&page));
+                    let layout = if compact {
+                        let row_count =
+                            page.commits.len() + usize::from(page.uncommitted.is_some());
+                        Arc::new(GraphLayout::compact_list(
+                            row_count,
+                            page.uncommitted.is_some(),
+                        ))
+                    } else {
+                        Arc::new(GraphLayout::from_page(&page))
+                    };
                     Ok::<_, gitvein_git::GitError>((page, layout))
                 })
                 .await;
@@ -286,7 +390,7 @@ impl GitGraphView {
                         view.page = Some(page);
                         view.layout = layout;
                         if keep_compare {
-                            // Preserve active Compare(from, to) across background refresh / load_more;
+                            // Preserve active Compare(from, to) across background refresh;
                             // only refresh if either side is Working Tree (`*`).
                             let touches_worktree = view.selected_hash.as_deref()
                                 == Some(UNCOMMITTED_HASH)
@@ -300,7 +404,6 @@ impl GitGraphView {
                             }
                         } else if keep_selected {
                             if let Some(h) = target_hash {
-                                // Only reload details if it's Working Tree or we haven't loaded details yet
                                 if h == UNCOMMITTED_HASH || view.details.is_none() {
                                     view.load_details(h, window, cx);
                                 }
@@ -314,6 +417,7 @@ impl GitGraphView {
                             view.existing_disk_files.clear();
                             view.details = None;
                             view.active_diff = None;
+                            view.highlighted_diff = None;
                         }
                     }
                     Err(e) => {
@@ -326,12 +430,70 @@ impl GitGraphView {
         .detach();
     }
 
+    /// Incrementally fetches the next commit batch via `GitService::load_graph_commits_slice`
+    /// and extends the existing `GraphLayout` without recomputing prior rows.
+    /// Falls back to a full `reload_graph` if no page is loaded yet or if `HEAD` shifted.
     fn load_more_commits(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.query.max_commits = self.query.max_commits.saturating_add(self.page_size);
-        self.reload_graph(window, cx);
+        let Some(skip) = self.page.as_ref().map(|p| p.commits.len()) else {
+            self.reload_graph(window, cx);
+            return;
+        };
+
+        let gen = self.graph_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        self.loading = true;
+        let repo = self.repo.clone();
+        let query = self.query.clone();
+        let service = Arc::clone(&self.git_service);
+        let gen_counter = Arc::clone(&self.graph_gen);
+        cx.notify();
+
+        cx.spawn_in(window, async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { service.load_graph_commits_slice(&repo, &query, skip) })
+                .await;
+
+            if gen_counter.load(Ordering::Relaxed) != gen {
+                return;
+            }
+
+            let _ = this.update_in(cx, |view, window, cx| {
+                view.loading = false;
+                match result {
+                    Ok(slice) => {
+                        let Some(page) = &mut view.page else {
+                            view.reload_graph(window, cx);
+                            return;
+                        };
+                        // If HEAD moved or commit history shifted externally, rebuild cleanly.
+                        if page.head_hash != slice.head_hash || slice.total_loaded < skip {
+                            view.reload_graph(window, cx);
+                            return;
+                        }
+                        if !slice.commits.is_empty() {
+                            Arc::make_mut(&mut view.layout).extend_commits(&slice.commits);
+                            page.commits.extend(slice.commits);
+                        }
+                        page.more_available = slice.more_available;
+                    }
+                    Err(e) => {
+                        let is_en = view.appearance.locale == Locale::EnUs;
+                        let msg = if is_en {
+                            format!("Failed to load more commits: {e}")
+                        } else {
+                            format!("加载更多提交失败: {e}")
+                        };
+                        cx.emit(GitGraphEvent::Toast(msg));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
-    fn select_commit(
+    pub(super) fn select_commit(
         &mut self,
         hash: String,
         shift_compare: bool,
@@ -360,7 +522,7 @@ impl GitGraphView {
         cx.notify();
     }
 
-    fn scroll_to_commit_hash(&self, hash: &str) {
+    pub(super) fn scroll_to_commit_hash(&self, hash: &str) {
         let Some(page) = &self.page else {
             return;
         };
@@ -420,17 +582,27 @@ impl GitGraphView {
                         view.details = Some(details);
                         view.existing_disk_files = existing;
                         view.selected_file_idx = next_idx;
+                        view.files_scroll
+                            .scroll_to_item(next_idx, ScrollStrategy::Nearest);
                         if let Some(f) = target_file {
                             view.load_active_file_diff(f.path, Some(f.old_path), window, cx);
                         } else {
                             view.active_diff = None;
+                            view.highlighted_diff = None;
                         }
                     }
                     Err(err) => {
                         view.details = None;
                         view.existing_disk_files.clear();
                         view.active_diff = None;
-                        cx.emit(GitGraphEvent::Toast(format!("加载提交详情失败: {err}")));
+                        view.highlighted_diff = None;
+                        let is_en = view.appearance.locale == Locale::EnUs;
+                        let msg = if is_en {
+                            format!("Failed to load commit details: {err}")
+                        } else {
+                            format!("加载提交详情失败: {err}")
+                        };
+                        cx.emit(GitGraphEvent::Toast(msg));
                     }
                 }
                 cx.notify();
@@ -484,17 +656,27 @@ impl GitGraphView {
                         view.compare_files = Some(files);
                         view.existing_disk_files = existing;
                         view.selected_file_idx = next_idx;
+                        view.files_scroll
+                            .scroll_to_item(next_idx, ScrollStrategy::Nearest);
                         if let Some(f) = target_file {
                             view.load_active_file_diff(f.path, Some(f.old_path), window, cx);
                         } else {
                             view.active_diff = None;
+                            view.highlighted_diff = None;
                         }
                     }
                     Err(err) => {
                         view.compare_files = Some(Vec::new());
                         view.existing_disk_files.clear();
                         view.active_diff = None;
-                        cx.emit(GitGraphEvent::Toast(format!("对比提交失败: {err}")));
+                        view.highlighted_diff = None;
+                        let is_en = view.appearance.locale == Locale::EnUs;
+                        let msg = if is_en {
+                            format!("Failed to compare commits: {err}")
+                        } else {
+                            format!("对比提交失败: {err}")
+                        };
+                        cx.emit(GitGraphEvent::Toast(msg));
                     }
                 }
                 cx.notify();
@@ -503,7 +685,7 @@ impl GitGraphView {
         .detach();
     }
 
-    fn load_active_file_diff(
+    pub(super) fn load_active_file_diff(
         &mut self,
         file_path: String,
         old_path: Option<String>,
@@ -535,7 +717,14 @@ impl GitGraphView {
             let res = cx
                 .background_executor()
                 .spawn(async move {
-                    service.file_diff_with_old_path(&repo, &target, &file_path, old_path.as_deref())
+                    let doc = service.file_diff_with_old_path(
+                        &repo,
+                        &target,
+                        &file_path,
+                        old_path.as_deref(),
+                    )?;
+                    let highlighted = Arc::new(HighlightedDiff::from_document(&doc));
+                    Ok::<_, gitvein_git::GitError>((doc, highlighted))
                 })
                 .await;
 
@@ -546,10 +735,21 @@ impl GitGraphView {
             let _ = this.update(cx, |view, cx| {
                 view.diff_loading = false;
                 match res {
-                    Ok(doc) => view.active_diff = Some(doc),
+                    Ok((doc, highlighted)) => {
+                        view.active_diff = Some(doc);
+                        view.highlighted_diff = Some(highlighted);
+                        view.diff_scroll.scroll_to_item(0, ScrollStrategy::Top);
+                    }
                     Err(err) => {
                         view.active_diff = None;
-                        cx.emit(GitGraphEvent::Toast(format!("加载 Diff 失败: {err}")));
+                        view.highlighted_diff = None;
+                        let is_en = view.appearance.locale == Locale::EnUs;
+                        let msg = if is_en {
+                            format!("Failed to load diff: {err}")
+                        } else {
+                            format!("加载 Diff 失败: {err}")
+                        };
+                        cx.emit(GitGraphEvent::Toast(msg));
                     }
                 }
                 cx.notify();
@@ -574,7 +774,7 @@ impl GitGraphView {
         }
     }
 
-    fn active_files(&self) -> &[FileChangeItem] {
+    pub(super) fn active_files(&self) -> &[FileChangeItem] {
         if let Some(cmp_files) = &self.compare_files {
             cmp_files
         } else if let Some(details) = &self.details {
@@ -586,44 +786,61 @@ impl GitGraphView {
 
     fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let c = self.colors;
+        let locale = self.appearance.locale;
+        let s = strings(locale);
+        let is_en = locale == Locale::EnUs;
+
         let cur_summary = self
             .available_repos
             .iter()
             .find(|r| r.repo.id == self.repo.id)
             .and_then(|r| r.summary.as_ref());
         let repo_label = match cur_summary {
-            Some(s) if s.dirty_count > 0 => {
-                format!("{} · {} (~{})", self.repo.name, s.head_label, s.dirty_count)
+            Some(sum) if sum.dirty_count > 0 => {
+                format!("{} · {} (~{})", self.repo.name, sum.head_label, sum.dirty_count)
             }
-            Some(s) => format!("{} · {}", self.repo.name, s.head_label),
+            Some(sum) => format!("{} · {}", self.repo.name, sum.head_label),
             None => self.repo.name.clone(),
         };
         let branch_label = self
             .query
             .branch
             .as_deref()
-            .unwrap_or("全部")
+            .unwrap_or(if is_en { "All" } else { "全部" })
             .to_string();
+        let branch_prefix = if is_en { "Branch" } else { "分支" };
         let repo_was_open = self.repo_dropdown_open;
         let branch_was_open = self.branch_dropdown_open;
         let show_remotes = self.query.show_remote_branches;
+        let remotes_label = match (show_remotes, is_en) {
+            (true, true) => "☑ Remotes",
+            (false, true) => "☐ Remotes",
+            (true, false) => "☑ 远端",
+            (false, false) => "☐ 远端",
+        };
+        let compact_active = self.layout.compact_mode || !self.query.text_filter.trim().is_empty();
+        let compact_badge_label = if is_en { "Compact" } else { "紧凑列表" };
         let path_filter = self.query.path_filter.clone();
         let compare_badge = match (&self.selected_hash, &self.compare_hash) {
             (Some(a), Some(b)) => Some(format!(
-                "对比 {} ↔ {} ×",
+                "{} {} ↔ {} ×",
+                if is_en { "Compare" } else { "对比" },
                 short_label(a),
                 short_label(b)
             )),
             _ => None,
         };
-        let pos_label = match self.inspector_pos {
-            InspectorPos::Bottom => "详情: 底部",
-            InspectorPos::Right => "详情: 右侧",
+        let pos_label = match (self.inspector_pos, is_en) {
+            (InspectorPos::Bottom, true) => "Inspector: Bottom",
+            (InspectorPos::Right, true) => "Inspector: Right",
+            (InspectorPos::Bottom, false) => "详情: 底部",
+            (InspectorPos::Right, false) => "详情: 右侧",
         };
-        let insp_label = if self.inspector_open {
-            "收起详情"
-        } else {
-            "显示详情"
+        let insp_label = match (self.inspector_open, is_en) {
+            (true, true) => "Hide Inspector",
+            (false, true) => "Show Inspector",
+            (true, false) => "收起详情",
+            (false, false) => "显示详情",
         };
 
         div()
@@ -734,7 +951,7 @@ impl GitGraphView {
                                         div()
                                             .min_w_0()
                                             .truncate()
-                                            .child(format!("分支: {branch_label}")),
+                                            .child(format!("{branch_prefix}: {branch_label}")),
                                     )
                                     .child(div().flex_shrink_0().child("▾")),
                             )
@@ -783,13 +1000,29 @@ impl GitGraphView {
                                 this.query.show_remote_branches = !this.query.show_remote_branches;
                                 this.reload_graph(window, cx);
                             }))
-                            .child(if show_remotes { "☑ 远端" } else { "☐ 远端" }),
+                            .child(remotes_label),
                     )
                     .child(
                         div()
                             .w(px(176.0))
                             .child(Input::new(&self.filter_input).xsmall().cleanable(true)),
                     )
+                    .when(compact_active, |this| {
+                        this.child(
+                            div()
+                                .h(px(22.0))
+                                .px_1p5()
+                                .rounded(px(4.0))
+                                .bg(GitVeinColors::with_alpha(c.primary, 0.14))
+                                .border_1()
+                                .border_color(GitVeinColors::with_alpha(c.primary, 0.45))
+                                .text_color(rgb(c.primary))
+                                .flex()
+                                .items_center()
+                                .flex_shrink_0()
+                                .child(compact_badge_label),
+                        )
+                    })
                     .when_some(path_filter, |this, path| {
                         this.child(
                             div()
@@ -809,7 +1042,7 @@ impl GitGraphView {
                                     this.query.path_filter = None;
                                     this.reload_graph(window, cx);
                                 }))
-                                .child(format!("文件历史: {path} ×")),
+                                .child(format!("{}: {path} ×", s.git_graph.file_history)),
                         )
                     }),
             )
@@ -854,7 +1087,10 @@ impl GitGraphView {
                             .border_1()
                             .border_color(rgb(c.border))
                             .text_color(rgb(c.muted_foreground))
-                            .hover(move |s| s.text_color(rgb(c.foreground)).border_color(rgb(c.primary)))
+                            .hover(move |st| {
+                                st.text_color(rgb(c.foreground))
+                                    .border_color(rgb(c.primary))
+                            })
                             .flex()
                             .items_center()
                             .cursor_pointer()
@@ -877,7 +1113,10 @@ impl GitGraphView {
                             .border_1()
                             .border_color(rgb(c.border))
                             .text_color(rgb(c.muted_foreground))
-                            .hover(move |s| s.text_color(rgb(c.foreground)).border_color(rgb(c.primary)))
+                            .hover(move |st| {
+                                st.text_color(rgb(c.foreground))
+                                    .border_color(rgb(c.primary))
+                            })
                             .flex()
                             .items_center()
                             .cursor_pointer()
@@ -918,10 +1157,10 @@ impl GitGraphView {
                 let is_cur = opt.repo.id == self.repo.id;
                 let target_id = opt.repo.id.clone();
                 let label = match &opt.summary {
-                    Some(s) if s.dirty_count > 0 => {
-                        format!("{} · {} (~{})", opt.repo.name, s.head_label, s.dirty_count)
+                    Some(sum) if sum.dirty_count > 0 => {
+                        format!("{} · {} (~{})", opt.repo.name, sum.head_label, sum.dirty_count)
                     }
-                    Some(s) => format!("{} · {}", opt.repo.name, s.head_label),
+                    Some(sum) => format!("{} · {}", opt.repo.name, sum.head_label),
                     None => opt.repo.name.clone(),
                 };
                 div()
@@ -938,7 +1177,7 @@ impl GitGraphView {
                         gpui::transparent_black()
                     })
                     .text_color(rgb(c.foreground))
-                    .hover(move |s| s.bg(rgb(c.accent)))
+                    .hover(move |st| st.bg(rgb(c.accent)))
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.repo_dropdown_open = false;
@@ -951,6 +1190,7 @@ impl GitGraphView {
 
     fn render_branch_dropdown_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let c = self.colors;
+        let s = strings(self.appearance.locale);
         let branches: Vec<String> = self
             .page
             .as_ref()
@@ -993,14 +1233,14 @@ impl GitGraphView {
                         gpui::transparent_black()
                     })
                     .text_color(rgb(c.foreground))
-                    .hover(move |s| s.bg(rgb(c.accent)))
+                    .hover(move |st| st.bg(rgb(c.accent)))
                     .cursor_pointer()
                     .on_click(cx.listener(|this, _, window, cx| {
                         this.branch_dropdown_open = false;
                         this.query.branch = None;
                         this.reload_graph(window, cx);
                     }))
-                    .child("全部分支"),
+                    .child(s.git_graph.all_branches),
             )
             .children(branches.into_iter().enumerate().map(|(i, b)| {
                 let is_cur = self.query.branch.as_deref() == Some(b.as_str());
@@ -1019,7 +1259,7 @@ impl GitGraphView {
                         gpui::transparent_black()
                     })
                     .text_color(rgb(c.foreground))
-                    .hover(move |s| s.bg(rgb(c.accent)))
+                    .hover(move |st| st.bg(rgb(c.accent)))
                     .cursor_pointer()
                     .on_click(cx.listener(move |this, _, window, cx| {
                         this.branch_dropdown_open = false;
@@ -1033,6 +1273,9 @@ impl GitGraphView {
     fn render_graph_table(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let c = self.colors;
         let app = &self.appearance;
+        let s = strings(app.locale);
+        let is_en = app.locale == Locale::EnUs;
+        let compact_mode = self.layout.compact_mode;
         let graph_w = graph_column_width_scaled(&self.layout, app.ui_scale);
         let date_w = app.scale(96.0);
         let author_w = app.scale(86.0);
@@ -1061,19 +1304,43 @@ impl GitGraphView {
                     .text_xs()
                     .text_color(rgb(c.muted_foreground))
                     .font_weight(gpui::FontWeight::MEDIUM)
-                    .child(div().w(px(graph_w)).flex_shrink_0().child("Graph"))
-                    .child(div().flex_1().min_w_0().px_2().child("Description"))
-                    .child(div().w(px(date_w)).flex_shrink_0().child("Date"))
-                    .child(div().w(px(author_w)).flex_shrink_0().child("Author"))
-                    .child(div().w(px(sha_w)).flex_shrink_0().text_right().child("Commit")),
+                    .when(!compact_mode, |this| {
+                        this.child(div().w(px(graph_w)).flex_shrink_0().child(s.git_graph.col_graph))
+                    })
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .px_2()
+                            .child(s.git_graph.col_description),
+                    )
+                    .child(div().w(px(date_w)).flex_shrink_0().child(s.git_graph.col_date))
+                    .child(
+                        div()
+                            .w(px(author_w))
+                            .flex_shrink_0()
+                            .child(s.git_graph.col_author),
+                    )
+                    .child(
+                        div()
+                            .w(px(sha_w))
+                            .flex_shrink_0()
+                            .text_right()
+                            .child(s.git_graph.col_commit),
+                    ),
             )
             .child(if let Some(err) = &self.error {
+                let msg = if is_en {
+                    format!("Failed to load repository history: {err}")
+                } else {
+                    format!("无法读取仓库历史: {err}")
+                };
                 div()
                     .flex_1()
                     .p_6()
                     .text_xs()
                     .text_color(rgb(c.error))
-                    .child(format!("无法读取仓库历史: {err}"))
+                    .child(msg)
                     .into_any_element()
             } else if self.loading && row_count == 0 {
                 div()
@@ -1081,7 +1348,7 @@ impl GitGraphView {
                     .p_6()
                     .text_xs()
                     .text_color(rgb(c.muted_foreground))
-                    .child("正在读取 Git 提交图谱...")
+                    .child(s.git_graph.loading_graph)
                     .into_any_element()
             } else if row_count == 0 {
                 div()
@@ -1089,7 +1356,7 @@ impl GitGraphView {
                     .p_6()
                     .text_xs()
                     .text_color(rgb(c.muted_foreground))
-                    .child("没有匹配当前筛选条件的提交记录")
+                    .child(s.git_graph.no_matching_commits)
                     .into_any_element()
             } else {
                 let entity = cx.entity().clone();
@@ -1102,6 +1369,9 @@ impl GitGraphView {
                         uniform_list("git-graph-rows", row_count, move |range, _window, cx| {
                             let view = entity.read(cx);
                             let c = view.colors;
+                            let locale = view.appearance.locale;
+                            let s = strings(locale);
+                            let is_en = locale == Locale::EnUs;
                             let ui_scale = view.appearance.ui_scale;
                             let row_h = view.appearance.graph_row_height();
                             let badge_h = view.appearance.scale(18.0);
@@ -1109,6 +1379,7 @@ impl GitGraphView {
                             let author_w = view.appearance.scale(86.0);
                             let sha_w = view.appearance.scale(64.0);
                             let layout = Arc::clone(&view.layout);
+                            let compact = layout.compact_mode;
                             let gw = graph_column_width_scaled(&layout, ui_scale);
                             let show_remotes = view.query.show_remote_branches;
                             let sel_hash = view.selected_hash.as_deref();
@@ -1119,33 +1390,41 @@ impl GitGraphView {
                                     let Some(entry) = view.row_commit_at(idx) else {
                                         return div().h(px(row_h)).into_any_element();
                                     };
-                                    let (hash_owned, subject, date_str, author, short, is_uncommitted, refs) =
-                                        match entry {
-                                            RowEntry::Uncommitted(cnt) => (
-                                                UNCOMMITTED_HASH.to_string(),
-                                                format!("Uncommitted Changes ({cnt})"),
-                                                "工作区".to_string(),
-                                                "Working Tree".to_string(),
-                                                "WORK".to_string(),
-                                                true,
-                                                Vec::new(),
-                                            ),
-                                            RowEntry::Commit(cm) => (
-                                                cm.hash.clone(),
-                                                cm.subject.clone(),
-                                                format_timestamp(cm.timestamp),
-                                                cm.author.clone(),
-                                                cm.short_hash.clone(),
-                                                false,
-                                                cm.refs
-                                                    .iter()
-                                                    .filter(|r| {
-                                                        show_remotes || r.kind != RefBadgeKind::RemoteBranch
-                                                    })
-                                                    .cloned()
-                                                    .collect(),
-                                            ),
-                                        };
+                                    let (
+                                        hash_owned,
+                                        subject,
+                                        date_str,
+                                        author,
+                                        short,
+                                        is_uncommitted,
+                                        refs,
+                                    ) = match entry {
+                                        RowEntry::Uncommitted(cnt) => (
+                                            UNCOMMITTED_HASH.to_string(),
+                                            format!("{} ({cnt})", s.git_graph.uncommitted_changes),
+                                            if is_en { "Worktree" } else { "工作区" }.to_string(),
+                                            "Working Tree".to_string(),
+                                            "WORK".to_string(),
+                                            true,
+                                            Vec::new(),
+                                        ),
+                                        RowEntry::Commit(cm) => (
+                                            cm.hash.clone(),
+                                            cm.subject.clone(),
+                                            format_timestamp(cm.timestamp, locale),
+                                            cm.author.clone(),
+                                            cm.short_hash.clone(),
+                                            false,
+                                            cm.refs
+                                                .iter()
+                                                .filter(|r| {
+                                                    show_remotes
+                                                        || r.kind != RefBadgeKind::RemoteBranch
+                                                })
+                                                .cloned()
+                                                .collect(),
+                                        ),
+                                    };
                                     let is_sel = sel_hash == Some(hash_owned.as_str());
                                     let is_cmp = cmp_hash == Some(hash_owned.as_str());
                                     let row_bg = if is_sel {
@@ -1168,11 +1447,14 @@ impl GitGraphView {
                                         .bg(row_bg)
                                         .border_b_1()
                                         .border_color(GitVeinColors::with_alpha(c.border, 0.35))
-                                        .hover(move |s| {
+                                        .hover(move |st| {
                                             if !is_sel && !is_cmp {
-                                                s.bg(GitVeinColors::with_alpha(c.foreground, 0.05))
+                                                st.bg(GitVeinColors::with_alpha(
+                                                    c.foreground,
+                                                    0.05,
+                                                ))
                                             } else {
-                                                s
+                                                st
                                             }
                                         })
                                         .text_xs()
@@ -1184,7 +1466,15 @@ impl GitGraphView {
                                                 this.select_commit(h, shift, window, cx);
                                             });
                                         })
-                                        .child(render_graph_cell(Arc::clone(&layout), idx, gw, ui_scale, c))
+                                        .when(!compact, |this| {
+                                            this.child(render_graph_cell(
+                                                Arc::clone(&layout),
+                                                idx,
+                                                gw,
+                                                ui_scale,
+                                                c,
+                                            ))
+                                        })
                                         .child(
                                             div()
                                                 .flex_1()
@@ -1195,7 +1485,12 @@ impl GitGraphView {
                                                 .gap_1()
                                                 .overflow_hidden()
                                                 .children(refs.into_iter().map(|badge| {
-                                                    render_ref_badge(&badge.name, badge.kind, badge_h, c)
+                                                    render_ref_badge(
+                                                        &badge.name,
+                                                        badge.kind,
+                                                        badge_h,
+                                                        c,
+                                                    )
                                                 }))
                                                 .child(
                                                     div()
@@ -1261,494 +1556,16 @@ impl GitGraphView {
                                 .justify_center()
                                 .text_xs()
                                 .text_color(rgb(c.link))
-                                .hover(move |s| s.bg(rgb(c.accent)))
+                                .hover(move |st| st.bg(rgb(c.accent)))
                                 .cursor_pointer()
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.load_more_commits(window, cx);
                                 }))
-                                .child(format!("加载更多提交 (+{page_size})")),
+                                .child(format!("{} (+{page_size})", s.git_graph.load_more)),
                         )
                     })
                     .into_any_element()
             })
-    }
-
-    fn render_inspector(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let c = self.colors;
-        let is_right = self.inspector_pos == InspectorPos::Right;
-        let files = self.active_files();
-        let active_file = files.get(self.selected_file_idx);
-
-        let header_title = match (&self.selected_hash, &self.compare_hash, &self.details) {
-            (Some(a), Some(b), _) => format!("Compare {} ↔ {}", short_label(a), short_label(b)),
-            (_, None, Some(d)) if d.is_uncommitted => "Working Tree · Uncommitted Changes".to_string(),
-            (_, None, Some(d)) => format!("{}  {}", d.short_hash, d.body.lines().next().unwrap_or("")),
-            _ => "未选择提交".to_string(),
-        };
-
-        let container = div()
-            .size_full()
-            .bg(rgb(c.sidebar))
-            .border_color(rgb(c.border))
-            .flex()
-            .flex_col()
-            .overflow_hidden();
-
-        let container = if is_right {
-            container.border_l_1()
-        } else {
-            container.border_t_1()
-        };
-
-        container
-            .child(
-                // Inspector top bar
-                div()
-                    .h(px(30.0))
-                    .flex_shrink_0()
-                    .bg(rgb(c.card))
-                    .border_b_1()
-                    .border_color(rgb(c.border))
-                    .px_2()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap_2()
-                    .text_xs()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .font_weight(gpui::FontWeight::MEDIUM)
-                            .text_color(rgb(c.foreground))
-                            .child(header_title),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_1()
-                            .flex_shrink_0()
-                            .child(self.render_diff_mode_btn("Inline", DiffMode::Inline, cx))
-                            .child(self.render_diff_mode_btn("并排", DiffMode::SideBySide, cx)),
-                    ),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_h_0()
-                    .flex()
-                    .when(is_right, |d| d.flex_col())
-                    .when(!is_right, |d| d.flex_row())
-                    .overflow_hidden()
-                    .child(self.render_inspector_left(is_right, cx))
-                    .child(self.render_diff_pane(active_file, cx)),
-            )
-    }
-
-    fn render_diff_mode_btn(
-        &self,
-        label: &'static str,
-        mode: DiffMode,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let c = self.colors;
-        let active = self.diff_mode == mode;
-        div()
-            .id(SharedString::from(format!("diff-mode-{label}")))
-            .px_2()
-            .py_0p5()
-            .rounded(px(4.0))
-            .border_1()
-            .border_color(if active { rgb(c.primary) } else { rgb(c.border) })
-            .bg(if active {
-                rgb(c.primary)
-            } else {
-                rgb(c.background)
-            })
-            .text_color(if active {
-                rgb(c.primary_foreground)
-            } else {
-                rgb(c.muted_foreground)
-            })
-            .cursor_pointer()
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.diff_mode = mode;
-                cx.notify();
-            }))
-            .child(label)
-    }
-
-    fn render_inspector_left(&self, is_right: bool, cx: &mut Context<Self>) -> impl IntoElement {
-        let c = self.colors;
-        let files = self.active_files().to_vec();
-        let selected_idx = self.selected_file_idx;
-        let repo_root = self.repo.root_path.clone();
-
-        let pane = div()
-            .flex_shrink_0()
-            .border_color(rgb(c.border))
-            .flex()
-            .flex_col()
-            .min_h_0()
-            .overflow_hidden();
-        let pane = if is_right {
-            pane.h(px(190.0)).w_full().border_b_1()
-        } else {
-            pane.w(px(290.0)).h_full().border_r_1()
-        };
-
-        pane.when(self.compare_hash.is_none(), |this| {
-            this.when_some(self.details.as_ref(), |this, details| {
-                let parents = details.parents.clone();
-                let author_line = if details.author_email.is_empty() {
-                    details.author.clone()
-                } else {
-                    format!("{} <{}>", details.author, details.author_email)
-                };
-                let date_line = if details.author_date > 0 {
-                    format_timestamp(details.author_date)
-                } else {
-                    String::new()
-                };
-                this.child(
-                    div()
-                        .p_2()
-                        .border_b_1()
-                        .border_color(rgb(c.border))
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .text_xs()
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .gap_2()
-                                .text_color(rgb(c.muted_foreground))
-                                .child(div().truncate().child(author_line))
-                                .child(div().flex_shrink_0().child(date_line)),
-                        )
-                        .child(
-                            div()
-                                .text_color(rgb(c.foreground))
-                                .max_h(px(54.0))
-                                .overflow_hidden()
-                                .child(details.body.clone()),
-                        )
-                        .when(!parents.is_empty(), |d| {
-                            d.child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_1()
-                                    .flex_wrap()
-                                    .text_color(rgb(c.muted_foreground))
-                                    .child("Parents:")
-                                    .children(parents.into_iter().enumerate().map(|(pi, p)| {
-                                        let short = short_label(&p);
-                                        let jump_hash = p.clone();
-                                        div()
-                                            .id(("parent-sha", pi))
-                                            .px_1()
-                                            .rounded(px(3.0))
-                                            .bg(rgb(c.card))
-                                            .border_1()
-                                            .border_color(rgb(c.border))
-                                            .text_color(rgb(c.link))
-                                            .hover(move |s| s.border_color(rgb(c.primary)))
-                                            .cursor_pointer()
-                                            .on_click(cx.listener(move |this, _, window, cx| {
-                                                this.scroll_to_commit_hash(&jump_hash);
-                                                this.select_commit(
-                                                    jump_hash.clone(),
-                                                    false,
-                                                    window,
-                                                    cx,
-                                                );
-                                            }))
-                                            .child(short)
-                                    })),
-                            )
-                        }),
-                )
-            })
-        })
-        .child(
-            div()
-                .px_2()
-                .py_1()
-                .border_b_1()
-                .border_color(GitVeinColors::with_alpha(c.border, 0.6))
-                .flex()
-                .items_center()
-                .justify_between()
-                .text_xs()
-                .text_color(rgb(c.muted_foreground))
-                .child(format!("变动文件 ({})", files.len()))
-                .child("只读审阅"),
-        )
-        .child(
-            div()
-                .id("inspector-files-list")
-                .track_scroll(&self.files_scroll)
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scroll()
-                .p_1()
-                .flex()
-                .flex_col()
-                .gap_0p5()
-                .children(files.into_iter().enumerate().map(|(idx, file)| {
-                    let is_sel = idx == selected_idx;
-                    let status_color = match file.kind {
-                        FileChangeKind::Added | FileChangeKind::Untracked => c.success,
-                        FileChangeKind::Deleted => c.error,
-                        FileChangeKind::Modified => c.warning,
-                        FileChangeKind::Renamed => c.primary,
-                    };
-                    let path_for_select = file.path.clone();
-                    let old_path_for_select = file.old_path.clone();
-                    let path_for_history = file.path.clone();
-                    let full_disk_path = repo_root.join(&file.path);
-                    let disk_exists = self.existing_disk_files.contains(&file.path);
-
-                    div()
-                        .id(("changed-file", idx))
-                        .px_1p5()
-                        .py_1()
-                        .rounded(px(4.0))
-                        .flex()
-                        .items_center()
-                        .gap_1p5()
-                        .text_xs()
-                        .bg(if is_sel {
-                            GitVeinColors::with_alpha(c.primary, 0.16)
-                        } else {
-                            gpui::transparent_black()
-                        })
-                        .hover(move |s| {
-                            if !is_sel {
-                                s.bg(GitVeinColors::with_alpha(c.foreground, 0.06))
-                            } else {
-                                s
-                            }
-                        })
-                        .cursor_pointer()
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.selected_file_idx = idx;
-                            this.load_active_file_diff(
-                                path_for_select.clone(),
-                                Some(old_path_for_select.clone()),
-                                window,
-                                cx,
-                            );
-                            cx.notify();
-                        }))
-                        .child(
-                            div()
-                                .w(px(14.0))
-                                .flex_shrink_0()
-                                .font_weight(gpui::FontWeight::BOLD)
-                                .text_color(rgb(status_color))
-                                .child(file.kind.short_code()),
-                        )
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .text_color(rgb(c.foreground))
-                                .child(file.path.clone()),
-                        )
-                        .when_some(file.additions, |d, a| {
-                            d.child(
-                                div()
-                                    .flex_shrink_0()
-                                    .text_color(rgb(c.success))
-                                    .child(format!("+{a}")),
-                            )
-                        })
-                        .when_some(file.deletions, |d, del| {
-                            d.child(
-                                div()
-                                    .flex_shrink_0()
-                                    .text_color(rgb(c.error))
-                                    .child(format!("-{del}")),
-                            )
-                        })
-                        .child(
-                            div()
-                                .id(("file-hist-btn", idx))
-                                .px_1()
-                                .rounded(px(3.0))
-                                .bg(rgb(c.background))
-                                .border_1()
-                                .border_color(rgb(c.border))
-                                .text_color(rgb(c.muted_foreground))
-                                .hover(move |s| {
-                                    s.border_color(rgb(c.primary)).text_color(rgb(c.foreground))
-                                })
-                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                .on_click(cx.listener(move |this, _, window, cx| {
-                                    this.query.path_filter = Some(path_for_history.clone());
-                                    this.reload_graph(window, cx);
-                                }))
-                                .child("史"),
-                        )
-                        .when(disk_exists, |d| {
-                            let edit_path = full_disk_path.clone();
-                            d.child(
-                                div()
-                                    .id(("file-edit-btn", idx))
-                                    .px_1()
-                                    .rounded(px(3.0))
-                                    .bg(rgb(c.background))
-                                    .border_1()
-                                    .border_color(rgb(c.border))
-                                    .text_color(rgb(c.muted_foreground))
-                                    .hover(move |s| {
-                                        s.border_color(rgb(c.primary))
-                                            .text_color(rgb(c.foreground))
-                                    })
-                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                        cx.stop_propagation()
-                                    })
-                                    .on_click(cx.listener(move |_, _, _, cx| {
-                                        cx.emit(GitGraphEvent::OpenFileForEdit {
-                                            path: edit_path.clone(),
-                                        });
-                                    }))
-                                    .child("编"),
-                            )
-                        })
-                })),
-        )
-    }
-
-    fn render_diff_pane(
-        &self,
-        active_file: Option<&FileChangeItem>,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement {
-        let c = self.colors;
-        let repo_root = self.repo.root_path.clone();
-
-        div()
-            .flex_1()
-            .min_w_0()
-            .min_h_0()
-            .bg(rgb(c.background))
-            .flex()
-            .flex_col()
-            .overflow_hidden()
-            .when_some(active_file, |this, file| {
-                let hist_path = file.path.clone();
-                let disk_path = repo_root.join(&file.path);
-                let exists = self.existing_disk_files.contains(&file.path);
-                this.child(
-                    div()
-                        .h(px(28.0))
-                        .flex_shrink_0()
-                        .px_2p5()
-                        .bg(rgb(c.card))
-                        .border_b_1()
-                        .border_color(rgb(c.border))
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap_2()
-                        .text_xs()
-                        .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .truncate()
-                                .font_weight(gpui::FontWeight::MEDIUM)
-                                .text_color(rgb(c.foreground))
-                                .child(file.path.clone()),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_1p5()
-                                .flex_shrink_0()
-                                .child(
-                                    div()
-                                        .id("diff-hdr-history")
-                                        .px_2()
-                                        .py_0p5()
-                                        .rounded(px(4.0))
-                                        .bg(rgb(c.background))
-                                        .border_1()
-                                        .border_color(rgb(c.border))
-                                        .text_color(rgb(c.muted_foreground))
-                                        .hover(move |s| {
-                                            s.border_color(rgb(c.primary))
-                                                .text_color(rgb(c.foreground))
-                                        })
-                                        .cursor_pointer()
-                                        .on_click(cx.listener(move |this, _, window, cx| {
-                                            this.query.path_filter = Some(hist_path.clone());
-                                            this.reload_graph(window, cx);
-                                        }))
-                                        .child("文件历史"),
-                                )
-                                .when(exists, |d| {
-                                    let p = disk_path.clone();
-                                    d.child(
-                                        div()
-                                            .id("diff-hdr-edit")
-                                            .px_2()
-                                            .py_0p5()
-                                            .rounded(px(4.0))
-                                            .bg(rgb(c.background))
-                                            .border_1()
-                                            .border_color(rgb(c.border))
-                                            .text_color(rgb(c.foreground))
-                                            .hover(move |s| s.border_color(rgb(c.primary)))
-                                            .cursor_pointer()
-                                            .on_click(cx.listener(move |_, _, _, cx| {
-                                                cx.emit(GitGraphEvent::OpenFileForEdit {
-                                                    path: p.clone(),
-                                                });
-                                            }))
-                                            .child("打开编辑"),
-                                    )
-                                }),
-                        ),
-                )
-            })
-            .child(
-                div()
-                    .id("diff-body-scroll")
-                    .track_scroll(&self.diff_scroll)
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_scroll()
-                    .text_size(px(self.appearance.effective_code_px))
-                    .when_some(self.appearance.mono_font_family.clone(), |d, f| {
-                        d.font_family(f)
-                    })
-                    .child(if self.diff_loading {
-                        div()
-                            .p_4()
-                            .text_color(rgb(c.muted_foreground))
-                            .child("正在计算结构化 Diff...")
-                            .into_any_element()
-                    } else if let Some(doc) = &self.active_diff {
-                        render_diff_document(doc, self.diff_mode, &self.appearance).into_any_element()
-                    } else {
-                        div()
-                            .p_4()
-                            .text_color(rgb(c.muted_foreground))
-                            .child("选择变动文件查看 Diff")
-                            .into_any_element()
-                    }),
-            )
     }
 }
 
@@ -1766,7 +1583,7 @@ impl Render for GitGraphView {
                         resizable_panel()
                             .size(px(480.0))
                             .size_range(px(280.0)..px(960.0))
-                            .child(self.render_inspector(cx)),
+                            .child(render_inspector(self, cx)),
                     )
                     .into_any_element()
             } else {
@@ -1776,7 +1593,7 @@ impl Render for GitGraphView {
                         resizable_panel()
                             .size(px(300.0))
                             .size_range(px(160.0)..px(680.0))
-                            .child(self.render_inspector(cx)),
+                            .child(render_inspector(self, cx)),
                     )
                     .into_any_element()
             }
@@ -1868,233 +1685,7 @@ fn render_ref_badge(
         .child(format!("{prefix}{name}"))
 }
 
-fn render_diff_document(
-    doc: &DiffDocument,
-    mode: DiffMode,
-    appearance: &AppearanceSettings,
-) -> impl IntoElement {
-    let c = appearance.colors;
-    let line_h = appearance.code_line_height_px;
-    let gutter_w = (appearance.effective_code_px * 3.1).round().max(36.0);
-    let split_gutter_w = (appearance.effective_code_px * 2.8).round().max(34.0);
-    let sign_w = (appearance.effective_code_px * 1.4).round().max(16.0);
-    match doc {
-        DiffDocument::Binary { path, size_bytes } => {
-            let sz = size_bytes
-                .map(|b| format!(" ({} KB)", b / 1024))
-                .unwrap_or_default();
-            div()
-                .p_6()
-                .text_color(rgb(c.muted_foreground))
-                .child(format!("二进制文件，跳过文本 Diff：{path}{sz}"))
-                .into_any_element()
-        }
-        DiffDocument::TooLarge {
-            path,
-            size_bytes,
-            limit_bytes,
-        } => div()
-            .p_6()
-            .text_color(rgb(c.warning))
-            .child(format!(
-                "文件过大（{} KB > 上限 {} KB），已拦截以保护 UI 流畅度：{path}",
-                size_bytes / 1024,
-                limit_bytes / 1024
-            ))
-            .into_any_element(),
-        DiffDocument::Text { hunks, .. } if hunks.is_empty() => div()
-            .p_4()
-            .text_color(rgb(c.muted_foreground))
-            .child("（文件内容无文本行变更）")
-            .into_any_element(),
-        DiffDocument::Text { hunks, .. } => {
-            let mut container = div().w_full().flex().flex_col();
-            for hunk in hunks {
-                container = container.child(
-                    div()
-                        .w_full()
-                        .px_2()
-                        .py_0p5()
-                        .bg(GitVeinColors::with_alpha(c.primary, 0.1))
-                        .text_color(rgb(c.muted_foreground))
-                        .child(hunk.header.clone()),
-                );
-                match mode {
-                    DiffMode::Inline => {
-                        for line in &hunk.lines {
-                            let (bg, sign, sign_color) = match line.kind {
-                                DiffLineKind::Added => {
-                                    (GitVeinColors::with_alpha(c.success, 0.14), "+", c.success)
-                                }
-                                DiffLineKind::Deleted => {
-                                    (GitVeinColors::with_alpha(c.error, 0.14), "-", c.error)
-                                }
-                                DiffLineKind::Context => {
-                                    (gpui::transparent_black(), " ", c.muted_foreground)
-                                }
-                            };
-                            container = container.child(
-                                div()
-                                    .w_full()
-                                    .flex()
-                                    .items_start()
-                                    .bg(bg)
-                                    .line_height(px(line_h))
-                                    .child(
-                                        div()
-                                            .w(px(gutter_w))
-                                            .flex_shrink_0()
-                                            .pr_1p5()
-                                            .text_right()
-                                            .text_color(rgb(c.muted_foreground))
-                                            .border_r_1()
-                                            .border_color(GitVeinColors::with_alpha(c.border, 0.4))
-                                            .child(
-                                                line.old_lineno
-                                                    .map(|n| n.to_string())
-                                                    .unwrap_or_default(),
-                                            ),
-                                    )
-                                    .child(
-                                        div()
-                                            .w(px(gutter_w))
-                                            .flex_shrink_0()
-                                            .pr_1p5()
-                                            .text_right()
-                                            .text_color(rgb(c.muted_foreground))
-                                            .border_r_1()
-                                            .border_color(GitVeinColors::with_alpha(c.border, 0.4))
-                                            .child(
-                                                line.new_lineno
-                                                    .map(|n| n.to_string())
-                                                    .unwrap_or_default(),
-                                            ),
-                                    )
-                                    .child(
-                                        div()
-                                            .w(px(sign_w))
-                                            .flex_shrink_0()
-                                            .text_center()
-                                            .text_color(rgb(sign_color))
-                                            .child(sign),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .pr_2()
-                                            .text_color(rgb(c.foreground))
-                                            .child(SharedString::from(line.content.clone())),
-                                    ),
-                            );
-                        }
-                    }
-                    DiffMode::SideBySide => {
-                        for row in &hunk.split_rows {
-                            let left_bg = row.left.as_ref().map_or(
-                                GitVeinColors::with_alpha(c.sidebar, 0.35),
-                                |cell| match cell.kind {
-                                    DiffLineKind::Deleted => GitVeinColors::with_alpha(c.error, 0.14),
-                                    _ => gpui::transparent_black(),
-                                },
-                            );
-                            let right_bg = row.right.as_ref().map_or(
-                                GitVeinColors::with_alpha(c.sidebar, 0.35),
-                                |cell| match cell.kind {
-                                    DiffLineKind::Added => GitVeinColors::with_alpha(c.success, 0.14),
-                                    _ => gpui::transparent_black(),
-                                },
-                            );
-                            container = container.child(
-                                div()
-                                    .w_full()
-                                    .flex()
-                                    .line_height(px(line_h))
-                                    .border_b_1()
-                                    .border_color(GitVeinColors::with_alpha(c.border, 0.18))
-                                    .child(
-                                        div()
-                                            .w_1_2()
-                                            .min_w_0()
-                                            .flex()
-                                            .bg(left_bg)
-                                            .border_r_1()
-                                            .border_color(GitVeinColors::with_alpha(c.border, 0.6))
-                                            .child(
-                                                div()
-                                                    .w(px(split_gutter_w))
-                                                    .flex_shrink_0()
-                                                    .pr_1p5()
-                                                    .text_right()
-                                                    .text_color(rgb(c.muted_foreground))
-                                                    .child(
-                                                        row.left
-                                                            .as_ref()
-                                                            .map(|cell| cell.lineno.to_string())
-                                                            .unwrap_or_default(),
-                                                    ),
-                                            )
-                                            .child(
-                                                div()
-                                                    .flex_1()
-                                                    .min_w_0()
-                                                    .px_1p5()
-                                                    .truncate()
-                                                    .text_color(rgb(c.foreground))
-                                                    .child(
-                                                        row.left
-                                                            .as_ref()
-                                                            .map(|cell| cell.content.clone())
-                                                            .unwrap_or_default(),
-                                                    ),
-                                            ),
-                                    )
-                                    .child(
-                                        div()
-                                            .w_1_2()
-                                            .min_w_0()
-                                            .flex()
-                                            .bg(right_bg)
-                                            .child(
-                                                div()
-                                                    .w(px(split_gutter_w))
-                                                    .flex_shrink_0()
-                                                    .pr_1p5()
-                                                    .text_right()
-                                                    .text_color(rgb(c.muted_foreground))
-                                                    .child(
-                                                        row.right
-                                                            .as_ref()
-                                                            .map(|cell| cell.lineno.to_string())
-                                                            .unwrap_or_default(),
-                                                    ),
-                                            )
-                                            .child(
-                                                div()
-                                                    .flex_1()
-                                                    .min_w_0()
-                                                    .px_1p5()
-                                                    .truncate()
-                                                    .text_color(rgb(c.foreground))
-                                                    .child(
-                                                        row.right
-                                                            .as_ref()
-                                                            .map(|cell| cell.content.clone())
-                                                            .unwrap_or_default(),
-                                                    ),
-                                            ),
-                                    ),
-                            );
-                        }
-                    }
-                }
-            }
-            container.into_any_element()
-        }
-    }
-}
-
-fn short_label(hash: &str) -> String {
+pub(super) fn short_label(hash: &str) -> String {
     if hash == UNCOMMITTED_HASH {
         "WORK".to_string()
     } else {
@@ -2102,23 +1693,39 @@ fn short_label(hash: &str) -> String {
     }
 }
 
-fn format_timestamp(ts: i64) -> String {
+pub(super) fn format_timestamp(ts: i64, locale: Locale) -> String {
     if ts <= 0 {
         return String::new();
     }
     let now = Local::now().timestamp();
     let diff = now - ts;
+    let is_en = locale == Locale::EnUs;
     if (0..60).contains(&diff) {
-        return "刚刚".to_string();
+        return if is_en { "just now" } else { "刚刚" }.to_string();
     }
     if (60..3600).contains(&diff) {
-        return format!("{} 分钟前", diff / 60);
+        let mins = diff / 60;
+        return if is_en {
+            format!("{mins}m ago")
+        } else {
+            format!("{mins} 分钟前")
+        };
     }
     if (3600..86400).contains(&diff) {
-        return format!("{} 小时前", diff / 3600);
+        let hrs = diff / 3600;
+        return if is_en {
+            format!("{hrs}h ago")
+        } else {
+            format!("{hrs} 小时前")
+        };
     }
     if (86400..86400 * 7).contains(&diff) {
-        return format!("{} 天前", diff / 86400);
+        let days = diff / 86400;
+        return if is_en {
+            format!("{days}d ago")
+        } else {
+            format!("{days} 天前")
+        };
     }
     Local
         .timestamp_opt(ts, 0)

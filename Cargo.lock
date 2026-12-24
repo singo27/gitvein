@@ -2006,7 +2006,10 @@ dependencies = [
  "gpui",
  "gpui-component",
  "regex",
+ "serde_json",
+ "syntect",
  "tracing",
+ "two-face",
 ]
 
 [[package]]

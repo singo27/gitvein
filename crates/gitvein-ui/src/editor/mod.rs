@@ -8,21 +8,23 @@ use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use gitvein_config::write_file_atomic_preserving_symlink;
+use gitvein_git::decode_text_bytes;
+use gitvein_workspace::RepoId;
 use gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollHandle, SharedString,
-    StatefulInteractiveElement as _, Styled, Subscription, Window, div,
+    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render, ScrollHandle,
+    SharedString, StatefulInteractiveElement as _, Styled, Subscription, Window, div,
     prelude::FluentBuilder as _, px, rgb,
 };
+use gpui_component::dock::{BasePanel, Panel, PanelEvent, PanelInfo, PanelState};
 use gpui_component::input::{
     Editor, EditorState, InputEvent, LineDecoration, LineDecorationCollection,
     LineDecorationProvider, Position,
 };
 use gpui_component::text::TextView;
-use gitvein_config::write_file_atomic_preserving_symlink;
-use gitvein_git::is_binary_bytes;
-use gitvein_workspace::RepoId;
 
+use crate::i18n::{UiLocale, fmt_shortcut, strings};
 use crate::theme::{AppearanceSettings, GitVeinColors};
 
 struct HighlightLineProvider {
@@ -54,6 +56,7 @@ pub enum DocViewMode {
 
 #[derive(Debug, Clone)]
 pub enum DocLoadState {
+    Loading,
     Loaded,
     Binary {
         size_bytes: u64,
@@ -70,6 +73,19 @@ pub enum DocumentEvent {
     Saved { path: PathBuf },
     OpenRepoGraph(RepoId),
     Toast(String),
+}
+
+/// Separate typed close request emitted by the dock panel tab `×` button so
+/// close handling can intercept dirty documents without modifying `DocumentEvent`.
+#[derive(Debug, Clone)]
+pub struct DocumentCloseRequest(pub PathBuf);
+
+/// Separate typed save-completion event emitted after an asynchronous save finishes,
+/// allowing dirty-save confirmation dialogs to resume workspace switches or tab closes.
+#[derive(Debug, Clone)]
+pub struct DocumentSaveResult {
+    pub path: PathBuf,
+    pub ok: bool,
 }
 
 pub struct DocumentView {
@@ -89,6 +105,9 @@ pub struct DocumentView {
     saved_content: String,
     last_disk_hash: u64,
     is_dirty: bool,
+    saving: bool,
+    loading_preview: bool,
+    load_generation: u64,
     soft_wrap: bool,
     external_conflict: bool,
     highlight_line: Option<usize>,
@@ -101,10 +120,91 @@ pub struct DocumentView {
 }
 
 impl EventEmitter<DocumentEvent> for DocumentView {}
+impl EventEmitter<DocumentCloseRequest> for DocumentView {}
+impl EventEmitter<DocumentSaveResult> for DocumentView {}
+impl EventEmitter<PanelEvent> for DocumentView {}
 
 impl Focusable for DocumentView {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus_handle.clone()
+    }
+}
+
+impl BasePanel for DocumentView {
+    fn panel_name(&self) -> &'static str {
+        "DocumentView"
+    }
+
+    fn closable(&self, _cx: &App) -> bool {
+        // Prevent DockArea / DockSkin from bypassing dirty-save prompts.
+        false
+    }
+
+    fn zoomable(&self, _cx: &App) -> bool {
+        true
+    }
+
+    fn dump(&self, _cx: &App) -> PanelState {
+        PanelState {
+            panel_name: self.panel_name().into(),
+            children: vec![],
+            info: PanelInfo::panel(serde_json::json!({
+                "path": self.path.to_string_lossy()
+            })),
+        }
+    }
+}
+
+impl Panel for DocumentView {
+    fn tab_name(&self, _cx: &App) -> Option<SharedString> {
+        None
+    }
+
+    fn inner_padding(&self, _cx: &App) -> bool {
+        false
+    }
+
+    fn title_bar(&self, _cx: &App) -> bool {
+        true
+    }
+
+    fn title(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let c = self.colors;
+        let icon = if self.is_markdown { "◈" } else { "◇" };
+        let close_id = SharedString::from(format!("doc-tab-close-{}", self.path.display()));
+        let close_path = self.path.clone();
+
+        div()
+            .flex()
+            .items_center()
+            .gap_1p5()
+            .text_xs()
+            .child(div().text_color(rgb(c.muted_foreground)).child(icon))
+            .child(
+                div()
+                    .text_color(rgb(c.foreground))
+                    .child(self.title.clone()),
+            )
+            .when(self.is_dirty, |this| {
+                this.child(div().text_color(rgb(c.warning)).child("●"))
+            })
+            .child(
+                div()
+                    .id(close_id)
+                    .px_1()
+                    .rounded(px(3.0))
+                    .text_color(rgb(c.muted_foreground))
+                    .hover(move |s| {
+                        s.bg(GitVeinColors::with_alpha(c.foreground, 0.12))
+                            .text_color(rgb(c.foreground))
+                    })
+                    .cursor_pointer()
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .on_click(cx.listener(move |_, _, _, cx| {
+                        cx.emit(DocumentCloseRequest(close_path.clone()));
+                    }))
+                    .child("×"),
+            )
     }
 }
 
@@ -134,36 +234,17 @@ impl DocumentView {
             DocViewMode::Edit
         };
 
-        let (initial_text, load_state, disk_hash) = read_document_safely(&path);
         let lang_clone = language.clone();
-        let init_clone = initial_text.clone();
-
         let editor_state = cx.new(|cx| {
-            let mut st = EditorState::new(window, cx)
+            EditorState::new(window, cx)
                 .language(lang_clone)
                 .line_number(true)
                 .soft_wrap(false)
                 .searchable(true)
-                .default_value(init_clone);
-            if let Some(ln) = jump_line {
-                let target = Position::new(ln.saturating_sub(1) as u32, 0);
-                st.set_cursor_position(target, window, cx);
-            }
-            st
-        });
-
-        let highlight_decorations = jump_line.map(|ln| {
-            let provider: Rc<dyn LineDecorationProvider> = Rc::new(HighlightLineProvider {
-                row_zero_based: ln.saturating_sub(1),
-                primary_hex: colors.primary,
-            });
-            editor_state.update(cx, |st, cx| {
-                st.create_line_decorations_collection(provider, cx)
-            })
         });
 
         let sub = cx.subscribe_in(&editor_state, window, |this, state, ev, _, cx| {
-            if matches!(ev, InputEvent::Change) {
+            if matches!(ev, InputEvent::Change) && matches!(this.load_state, DocLoadState::Loaded) {
                 let current = state.read(cx).value();
                 let dirty = current.as_ref() != this.saved_content.as_str();
                 if this.is_dirty != dirty {
@@ -172,6 +253,40 @@ impl DocumentView {
                 }
             }
         });
+
+        let load_generation = 1u64;
+        let load_path = path.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let (disk_text, load_state, disk_hash) = cx
+                .background_executor()
+                .spawn(async move { read_document_safely(&load_path) })
+                .await;
+
+            let _ = this.update_in(cx, |doc, window, cx| {
+                if doc.load_generation != load_generation {
+                    return;
+                }
+                doc.load_state = load_state;
+                doc.saved_content = disk_text.clone();
+                doc.last_disk_hash = disk_hash;
+                doc.is_dirty = false;
+                doc.external_conflict = false;
+                if matches!(doc.load_state, DocLoadState::Loaded) {
+                    doc.editor_state.update(cx, |state, cx| {
+                        state.set_value(disk_text, window, cx);
+                    });
+                    if let Some(ln) = doc.highlight_line {
+                        doc.apply_highlight_line_decoration(ln, cx);
+                        let pos = Position::new(ln.saturating_sub(1) as u32, 0);
+                        doc.editor_state.update(cx, |state, cx| {
+                            state.set_cursor_position(pos, window, cx);
+                        });
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
 
         Self {
             path,
@@ -182,12 +297,15 @@ impl DocumentView {
             language,
             is_markdown,
             view_mode,
-            load_state,
+            load_state: DocLoadState::Loading,
             editor_state,
-            highlight_decorations,
-            saved_content: initial_text,
-            last_disk_hash: disk_hash,
+            highlight_decorations: None,
+            saved_content: String::new(),
+            last_disk_hash: 0,
             is_dirty: false,
+            saving: false,
+            loading_preview: false,
+            load_generation,
             soft_wrap: false,
             external_conflict: false,
             highlight_line: jump_line,
@@ -215,6 +333,10 @@ impl DocumentView {
         self.is_dirty
     }
 
+    pub fn is_saving(&self) -> bool {
+        self.saving
+    }
+
     pub fn is_markdown(&self) -> bool {
         self.is_markdown
     }
@@ -222,8 +344,10 @@ impl DocumentView {
     pub fn set_appearance(&mut self, appearance: AppearanceSettings, cx: &mut Context<Self>) {
         self.colors = appearance.colors;
         self.appearance = appearance;
-        if let Some(ln) = self.highlight_line {
-            self.apply_highlight_line_decoration(ln, cx);
+        if matches!(self.load_state, DocLoadState::Loaded) {
+            if let Some(ln) = self.highlight_line {
+                self.apply_highlight_line_decoration(ln, cx);
+            }
         }
         cx.notify();
     }
@@ -296,12 +420,14 @@ impl DocumentView {
             self.view_mode = DocViewMode::Edit;
         }
         self.highlight_line = Some(line_no);
-        self.apply_highlight_line_decoration(line_no, cx);
-        let pos = Position::new(line_no.saturating_sub(1) as u32, 0);
-        self.editor_state.update(cx, |state, cx| {
-            state.set_cursor_position(pos, window, cx);
-            state.focus(window, cx);
-        });
+        if matches!(self.load_state, DocLoadState::Loaded) {
+            self.apply_highlight_line_decoration(line_no, cx);
+            let pos = Position::new(line_no.saturating_sub(1) as u32, 0);
+            self.editor_state.update(cx, |state, cx| {
+                state.set_cursor_position(pos, window, cx);
+                state.focus(window, cx);
+            });
+        }
         cx.notify();
     }
 
@@ -336,33 +462,85 @@ impl DocumentView {
         count
     }
 
+    /// Saves the document asynchronously on a background thread and emits both
+    /// `DocumentEvent::Saved` (on success) and `DocumentSaveResult`.
     pub fn save(&mut self, cx: &mut Context<Self>) {
         if !matches!(self.load_state, DocLoadState::Loaded) {
+            cx.emit(DocumentSaveResult {
+                path: self.path.clone(),
+                ok: false,
+            });
+            return;
+        }
+        if self.saving {
             return;
         }
         let content = self.editor_state.read(cx).value().to_string();
         let new_hash = hash_str(&content);
-        match write_file_atomic_preserving_symlink(&self.path, content.as_bytes()) {
-            Ok(()) => {
-                self.saved_content = content;
-                self.last_disk_hash = new_hash;
-                self.is_dirty = false;
-                self.external_conflict = false;
-                cx.emit(DocumentEvent::Saved {
-                    path: self.path.clone(),
-                });
-                cx.emit(DocumentEvent::Toast(format!("已保存 {}", self.title)));
+        let path = self.path.clone();
+        let bytes = content.as_bytes().to_vec();
+        self.saving = true;
+        cx.notify();
+
+        cx.spawn(async move |this, cx| {
+            let write_res = cx
+                .background_executor()
+                .spawn(async move { write_file_atomic_preserving_symlink(&path, &bytes) })
+                .await;
+
+            let _ = this.update(cx, |doc, cx| {
+                doc.saving = false;
+                let locale = doc.appearance.locale;
+                match write_res {
+                    Ok(()) => {
+                        let current_now = doc.editor_state.read(cx).value();
+                        doc.saved_content = content;
+                        doc.last_disk_hash = new_hash;
+                        doc.is_dirty = current_now.as_ref() != doc.saved_content.as_str();
+                        doc.external_conflict = false;
+                        cx.emit(DocumentEvent::Saved {
+                            path: doc.path.clone(),
+                        });
+                        cx.emit(DocumentSaveResult {
+                            path: doc.path.clone(),
+                            ok: true,
+                        });
+                        let toast = match locale {
+                            UiLocale::ZhCn => format!("已保存 {}", doc.title),
+                            UiLocale::EnUs => format!("Saved {}", doc.title),
+                        };
+                        cx.emit(DocumentEvent::Toast(toast));
+                    }
+                    Err(err) => {
+                        cx.emit(DocumentSaveResult {
+                            path: doc.path.clone(),
+                            ok: false,
+                        });
+                        let toast = match locale {
+                            UiLocale::ZhCn => format!("保存失败: {err}"),
+                            UiLocale::EnUs => format!("Save failed: {err}"),
+                        };
+                        cx.emit(DocumentEvent::Toast(toast));
+                    }
+                }
                 cx.notify();
-            }
-            Err(err) => {
-                cx.emit(DocumentEvent::Toast(format!("保存失败: {err}")));
-            }
-        }
+            });
+        })
+        .detach();
+    }
+
+    /// Convenience alias for `save` accepting `&mut Window` for callers holding a window reference.
+    pub fn save_with_result(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        self.save(cx);
     }
 
     /// Handles `WatchSignal::OpenFileModified` for this document on a background thread.
     pub fn handle_external_disk_change(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.saving {
+            return;
+        }
         let path = self.path.clone();
+        let gen = self.load_generation;
         cx.spawn_in(window, async move |this, cx| {
             let (disk_text, load_state, disk_hash) = cx
                 .background_executor()
@@ -370,7 +548,13 @@ impl DocumentView {
                 .await;
 
             let _ = this.update_in(cx, |doc, window, cx| {
-                if disk_hash == doc.last_disk_hash {
+                if doc.load_generation != gen || doc.saving {
+                    return;
+                }
+                if disk_hash == doc.last_disk_hash
+                    && matches!(doc.load_state, DocLoadState::Loaded)
+                    && matches!(load_state, DocLoadState::Loaded)
+                {
                     return;
                 }
                 if !doc.is_dirty {
@@ -378,9 +562,11 @@ impl DocumentView {
                     doc.saved_content = disk_text.clone();
                     doc.last_disk_hash = disk_hash;
                     doc.external_conflict = false;
-                    doc.editor_state.update(cx, |state, cx| {
-                        state.set_value(disk_text, window, cx);
-                    });
+                    if matches!(doc.load_state, DocLoadState::Loaded) {
+                        doc.editor_state.update(cx, |state, cx| {
+                            state.set_value(disk_text, window, cx);
+                        });
+                    }
                     cx.notify();
                 } else {
                     doc.external_conflict = true;
@@ -391,28 +577,153 @@ impl DocumentView {
         .detach();
     }
 
+    /// Reloads the file asynchronously from disk when the buffer is clean (used by workspace
+    /// Replace All to refresh open clean editors immediately even in `GitOnlyFallback` mode).
+    pub fn reload_if_clean(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_dirty || self.saving {
+            return;
+        }
+        self.load_generation = self.load_generation.wrapping_add(1);
+        let gen = self.load_generation;
+        let path = self.path.clone();
+
+        cx.spawn_in(window, async move |this, cx| {
+            let (disk_text, load_state, disk_hash) = cx
+                .background_executor()
+                .spawn(async move { read_document_safely(&path) })
+                .await;
+
+            let _ = this.update_in(cx, |doc, window, cx| {
+                if doc.load_generation != gen || doc.is_dirty || doc.saving {
+                    return;
+                }
+                if disk_hash == doc.last_disk_hash
+                    && matches!(doc.load_state, DocLoadState::Loaded)
+                    && matches!(load_state, DocLoadState::Loaded)
+                {
+                    return;
+                }
+                doc.load_state = load_state;
+                doc.saved_content = disk_text.clone();
+                doc.last_disk_hash = disk_hash;
+                doc.external_conflict = false;
+                if matches!(doc.load_state, DocLoadState::Loaded) {
+                    doc.editor_state.update(cx, |state, cx| {
+                        state.set_value(disk_text, window, cx);
+                    });
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn reload_from_disk(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (disk_text, load_state, disk_hash) = read_document_safely(&self.path);
-        self.load_state = load_state;
-        self.saved_content = disk_text.clone();
-        self.last_disk_hash = disk_hash;
-        self.is_dirty = false;
-        self.external_conflict = false;
-        self.editor_state.update(cx, |state, cx| {
-            state.set_value(disk_text, window, cx);
-        });
-        cx.emit(DocumentEvent::Toast(format!("已重新加载 {}", self.title)));
+        self.load_generation = self.load_generation.wrapping_add(1);
+        let gen = self.load_generation;
+        let path = self.path.clone();
+
+        cx.spawn_in(window, async move |this, cx| {
+            let (disk_text, load_state, disk_hash) = cx
+                .background_executor()
+                .spawn(async move { read_document_safely(&path) })
+                .await;
+
+            let _ = this.update_in(cx, |doc, window, cx| {
+                if doc.load_generation != gen {
+                    return;
+                }
+                doc.load_state = load_state;
+                doc.saved_content = disk_text.clone();
+                doc.last_disk_hash = disk_hash;
+                doc.is_dirty = false;
+                doc.external_conflict = false;
+                if matches!(doc.load_state, DocLoadState::Loaded) {
+                    doc.editor_state.update(cx, |state, cx| {
+                        state.set_value(disk_text, window, cx);
+                    });
+                }
+                let toast = match doc.appearance.locale {
+                    UiLocale::ZhCn => format!("已重新加载 {}", doc.title),
+                    UiLocale::EnUs => format!("Reloaded {}", doc.title),
+                };
+                cx.emit(DocumentEvent::Toast(toast));
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn load_truncated_preview(&mut self, cx: &mut Context<Self>) {
+        if self.loading_preview {
+            return;
+        }
+        self.loading_preview = true;
+        let path = self.path.clone();
+        let gen = self.load_generation;
+        let locale = self.appearance.locale;
         cx.notify();
+
+        cx.spawn(async move |this, cx| {
+            let snippet = cx
+                .background_executor()
+                .spawn(async move { read_truncated_prefix(&path, TRUNCATED_PREVIEW_BYTES, locale) })
+                .await;
+
+            let _ = this.update(cx, |doc, cx| {
+                doc.loading_preview = false;
+                if doc.load_generation != gen {
+                    return;
+                }
+                if let DocLoadState::TooLarge {
+                    truncated_preview, ..
+                } = &mut doc.load_state
+                {
+                    *truncated_preview = Some(snippet);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let c = self.colors;
+        let locale = self.appearance.locale;
+        let s = strings(locale);
         let is_dirty = self.is_dirty;
+        let is_saving = self.saving;
         let is_edit = self.view_mode == DocViewMode::Edit;
-        let repo_badge = self
-            .repo_id
-            .clone()
-            .zip(self.repo_name.clone());
+        let repo_badge = self.repo_id.clone().zip(self.repo_name.clone());
+        let save_shortcut = fmt_shortcut("S");
+
+        let status_label = if matches!(self.load_state, DocLoadState::Loading) {
+            match locale {
+                UiLocale::ZhCn => "加载中...".to_string(),
+                UiLocale::EnUs => "Loading...".to_string(),
+            }
+        } else if is_saving {
+            match locale {
+                UiLocale::ZhCn => "保存中...".to_string(),
+                UiLocale::EnUs => "Saving...".to_string(),
+            }
+        } else if is_dirty {
+            format!("● {}", s.editor.unsaved_indicator)
+        } else {
+            match locale {
+                UiLocale::ZhCn => "已保存".to_string(),
+                UiLocale::EnUs => "Saved".to_string(),
+            }
+        };
+
+        let save_btn_label = if is_saving {
+            match locale {
+                UiLocale::ZhCn => "保存中...".to_string(),
+                UiLocale::EnUs => "Saving...".to_string(),
+            }
+        } else {
+            format!("{} {save_shortcut}", s.editor.save)
+        };
 
         div()
             .w_full()
@@ -462,8 +773,8 @@ impl DocumentView {
                                 .border_1()
                                 .border_color(rgb(c.border))
                                 .text_color(rgb(c.muted_foreground))
-                                .hover(move |s| {
-                                    s.border_color(rgb(c.primary)).text_color(rgb(c.foreground))
+                                .hover(move |st| {
+                                    st.border_color(rgb(c.primary)).text_color(rgb(c.foreground))
                                 })
                                 .flex_shrink_0()
                                 .cursor_pointer()
@@ -493,7 +804,7 @@ impl DocumentView {
                             } else {
                                 rgb(c.muted_foreground)
                             })
-                            .child(if is_dirty { "● 未保存" } else { "已保存" }),
+                            .child(status_label),
                     ),
             )
             .child(
@@ -531,7 +842,7 @@ impl DocumentView {
                                             this.view_mode = DocViewMode::Preview;
                                             cx.notify();
                                         }))
-                                        .child("基础预览"),
+                                        .child(s.editor.basic_preview),
                                 )
                                 .child(
                                     div()
@@ -553,103 +864,116 @@ impl DocumentView {
                                             this.view_mode = DocViewMode::Edit;
                                             cx.notify();
                                         }))
-                                        .child("源码编辑"),
+                                        .child(s.editor.source_edit),
                                 ),
                         )
                     })
-                    .when(is_edit && matches!(self.load_state, DocLoadState::Loaded), |this| {
-                        let wrap = self.soft_wrap;
-                        this.child(
-                            div()
-                                .id("doc-toggle-wrap")
-                                .h(px(24.0))
-                                .px_2()
-                                .rounded(px(4.0))
-                                .bg(if wrap {
-                                    GitVeinColors::with_alpha(c.primary, 0.16)
-                                } else {
-                                    rgb(c.background).into()
-                                })
-                                .border_1()
-                                .border_color(if wrap { rgb(c.primary) } else { rgb(c.border) })
-                                .text_color(if wrap {
-                                    rgb(c.foreground)
-                                } else {
-                                    rgb(c.muted_foreground)
-                                })
-                                .flex()
-                                .items_center()
-                                .cursor_pointer()
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.soft_wrap = !this.soft_wrap;
-                                    let wrap = this.soft_wrap;
-                                    this.editor_state.update(cx, |st, cx| {
-                                        st.set_soft_wrap(wrap, window, cx);
-                                    });
-                                    cx.notify();
-                                }))
-                                .child("换行"),
-                        )
-                        .child({
-                            let search_open = self.editor_state.read(cx).search_session().open;
-                            div()
-                                .id("doc-toggle-find")
-                                .h(px(24.0))
-                                .px_2()
-                                .rounded(px(4.0))
-                                .bg(rgb(c.background))
-                                .border_1()
-                                .border_color(if search_open {
-                                    rgb(c.primary)
-                                } else {
-                                    rgb(c.border)
-                                })
-                                .text_color(rgb(c.muted_foreground))
-                                .hover(move |s| {
-                                    s.border_color(rgb(c.primary)).text_color(rgb(c.foreground))
-                                })
-                                .flex()
-                                .items_center()
-                                .cursor_pointer()
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    if this.editor_state.read(cx).search_session().open {
-                                        this.close_find_bar(cx);
+                    .when(
+                        is_edit && matches!(self.load_state, DocLoadState::Loaded),
+                        |this| {
+                            let wrap = self.soft_wrap;
+                            this.child(
+                                div()
+                                    .id("doc-toggle-wrap")
+                                    .h(px(24.0))
+                                    .px_2()
+                                    .rounded(px(4.0))
+                                    .bg(if wrap {
+                                        GitVeinColors::with_alpha(c.primary, 0.16)
                                     } else {
-                                        this.open_find_bar(true, window, cx);
-                                    }
-                                }))
-                                .child("查找/替换")
-                        })
-                        .child(
-                            div()
-                                .id("doc-save-btn")
-                                .h(px(self.appearance.scale(24.0)))
-                                .px_2()
-                                .rounded(px(4.0))
-                                .border_1()
-                                .border_color(if is_dirty { rgb(c.primary) } else { rgb(c.border) })
-                                .bg(if is_dirty {
-                                    rgb(c.primary)
-                                } else {
-                                    rgb(c.background)
-                                })
-                                .text_color(if is_dirty {
-                                    rgb(c.primary_foreground)
-                                } else {
-                                    rgb(c.muted_foreground)
-                                })
-                                .flex()
-                                .items_center()
-                                .cursor_pointer()
-                                .on_click(cx.listener(|this, _, _, cx| this.save(cx)))
-                                .child("保存 Ctrl+S"),
-                        )
-                    }),
+                                        rgb(c.background).into()
+                                    })
+                                    .border_1()
+                                    .border_color(if wrap {
+                                        rgb(c.primary)
+                                    } else {
+                                        rgb(c.border)
+                                    })
+                                    .text_color(if wrap {
+                                        rgb(c.foreground)
+                                    } else {
+                                        rgb(c.muted_foreground)
+                                    })
+                                    .flex()
+                                    .items_center()
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.soft_wrap = !this.soft_wrap;
+                                        let wrap = this.soft_wrap;
+                                        this.editor_state.update(cx, |st, cx| {
+                                            st.set_soft_wrap(wrap, window, cx);
+                                        });
+                                        cx.notify();
+                                    }))
+                                    .child(s.editor.word_wrap),
+                            )
+                            .child({
+                                let search_open = self.editor_state.read(cx).search_session().open;
+                                div()
+                                    .id("doc-toggle-find")
+                                    .h(px(24.0))
+                                    .px_2()
+                                    .rounded(px(4.0))
+                                    .bg(rgb(c.background))
+                                    .border_1()
+                                    .border_color(if search_open {
+                                        rgb(c.primary)
+                                    } else {
+                                        rgb(c.border)
+                                    })
+                                    .text_color(rgb(c.muted_foreground))
+                                    .hover(move |st| {
+                                        st.border_color(rgb(c.primary))
+                                            .text_color(rgb(c.foreground))
+                                    })
+                                    .flex()
+                                    .items_center()
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        if this.editor_state.read(cx).search_session().open {
+                                            this.close_find_bar(cx);
+                                        } else {
+                                            this.open_find_bar(true, window, cx);
+                                        }
+                                    }))
+                                    .child(s.editor.find_replace)
+                            })
+                            .child(
+                                div()
+                                    .id("doc-save-btn")
+                                    .h(px(self.appearance.scale(24.0)))
+                                    .px_2()
+                                    .rounded(px(4.0))
+                                    .border_1()
+                                    .border_color(if is_dirty {
+                                        rgb(c.primary)
+                                    } else {
+                                        rgb(c.border)
+                                    })
+                                    .bg(if is_dirty {
+                                        rgb(c.primary)
+                                    } else {
+                                        rgb(c.background)
+                                    })
+                                    .text_color(if is_dirty {
+                                        rgb(c.primary_foreground)
+                                    } else {
+                                        rgb(c.muted_foreground)
+                                    })
+                                    .flex()
+                                    .items_center()
+                                    .cursor_pointer()
+                                    .on_click(cx.listener(|this, _, _, cx| this.save(cx)))
+                                    .child(save_btn_label),
+                            )
+                        },
+                    ),
             )
     }
 
     fn render_conflict_banner(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let c = self.colors;
+        let s = strings(self.appearance.locale);
         div()
             .w_full()
             .flex_shrink_0()
@@ -666,7 +990,7 @@ impl DocumentView {
             .child(
                 div()
                     .text_color(rgb(c.foreground))
-                    .child("磁盘文件已被外部修改（本地存在未保存改动）"),
+                    .child(s.editor.external_conflict_banner),
             )
             .child(
                 div()
@@ -685,7 +1009,7 @@ impl DocumentView {
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.reload_from_disk(window, cx);
                             }))
-                            .child("重新加载放弃本地改动"),
+                            .child(s.editor.reload_discard_local),
                     )
                     .child(
                         div()
@@ -702,7 +1026,7 @@ impl DocumentView {
                                 this.external_conflict = false;
                                 cx.notify();
                             }))
-                            .child("忽略并保留当前编辑"),
+                            .child(s.editor.ignore_keep_local),
                     ),
             )
     }
@@ -711,6 +1035,8 @@ impl DocumentView {
 impl Render for DocumentView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = self.colors;
+        let locale = self.appearance.locale;
+        let s = strings(locale);
         let current_text = self.editor_state.read(cx).value();
 
         div()
@@ -726,25 +1052,69 @@ impl Render for DocumentView {
                 this.child(self.render_conflict_banner(cx))
             })
             .child(match &self.load_state {
-                DocLoadState::Binary { size_bytes } => div()
+                DocLoadState::Loading => div()
                     .flex_1()
                     .p_8()
                     .flex()
-                    .flex_col()
-                    .gap_2()
+                    .items_center()
+                    .justify_center()
                     .text_xs()
                     .text_color(rgb(c.muted_foreground))
-                    .child(format!(
-                        "检测到二进制文件（{} KB），不支持在文本编辑器中打开。",
-                        size_bytes / 1024
-                    ))
-                    .child(format!("路径: {}", self.path.display()))
+                    .child(match locale {
+                        UiLocale::ZhCn => format!("正在读取 {}...", self.title),
+                        UiLocale::EnUs => format!("Loading {}...", self.title),
+                    })
                     .into_any_element(),
+                DocLoadState::Binary { size_bytes } => {
+                    let msg = match locale {
+                        UiLocale::ZhCn => format!(
+                            "检测到二进制文件（{} KB），不支持在文本编辑器中打开。",
+                            size_bytes / 1024
+                        ),
+                        UiLocale::EnUs => format!(
+                            "Binary file detected ({} KB); cannot be opened in the text editor.",
+                            size_bytes / 1024
+                        ),
+                    };
+                    let path_line = match locale {
+                        UiLocale::ZhCn => format!("路径: {}", self.path.display()),
+                        UiLocale::EnUs => format!("Path: {}", self.path.display()),
+                    };
+                    div()
+                        .flex_1()
+                        .p_8()
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .text_xs()
+                        .text_color(rgb(c.muted_foreground))
+                        .child(msg)
+                        .child(path_line)
+                        .into_any_element()
+                }
                 DocLoadState::TooLarge {
                     size_bytes,
                     truncated_preview,
                 } => {
                     let preview_clone = truncated_preview.clone();
+                    let loading_preview = self.loading_preview;
+                    let mib = *size_bytes as f64 / (1024.0 * 1024.0);
+                    let banner_msg = match locale {
+                        UiLocale::ZhCn => {
+                            format!("超大文件保护：文件大小 {mib:.2} MiB 超过 5 MiB 上限")
+                        }
+                        UiLocale::EnUs => {
+                            format!("Large file guard: {mib:.2} MiB exceeds the 5 MiB limit")
+                        }
+                    };
+                    let preview_btn_label = if loading_preview {
+                        match locale {
+                            UiLocale::ZhCn => "正在读取前 64KB...",
+                            UiLocale::EnUs => "Loading first 64KB...",
+                        }
+                    } else {
+                        s.editor.truncated_readonly_preview
+                    };
                     div()
                         .flex_1()
                         .min_h_0()
@@ -761,14 +1131,7 @@ impl Render for DocumentView {
                                 .items_center()
                                 .justify_between()
                                 .text_xs()
-                                .child(
-                                    div()
-                                        .text_color(rgb(c.warning))
-                                        .child(format!(
-                                            "超大文件保护：文件大小 {:.2} MiB 超过 5 MiB 上限",
-                                            *size_bytes as f64 / (1024.0 * 1024.0)
-                                        )),
-                                )
+                                .child(div().text_color(rgb(c.warning)).child(banner_msg))
                                 .when(preview_clone.is_none(), |d| {
                                     d.child(
                                         div()
@@ -779,21 +1142,13 @@ impl Render for DocumentView {
                                             .bg(rgb(c.background))
                                             .border_1()
                                             .border_color(rgb(c.border))
-                                            .hover(move |s| s.border_color(rgb(c.primary)))
+                                            .hover(move |st| st.border_color(rgb(c.primary)))
                                             .text_color(rgb(c.foreground))
                                             .cursor_pointer()
                                             .on_click(cx.listener(|this, _, _, cx| {
-                                                let snippet =
-                                                    read_truncated_prefix(&this.path, TRUNCATED_PREVIEW_BYTES);
-                                                if let DocLoadState::TooLarge {
-                                                    truncated_preview, ..
-                                                } = &mut this.load_state
-                                                {
-                                                    *truncated_preview = Some(snippet);
-                                                }
-                                                cx.notify();
+                                                this.load_truncated_preview(cx);
                                             }))
-                                            .child("只读截断预览前 64KB"),
+                                            .child(preview_btn_label),
                                     )
                                 }),
                         )
@@ -816,13 +1171,19 @@ impl Render for DocumentView {
                         })
                         .into_any_element()
                 }
-                DocLoadState::Error(msg) => div()
-                    .flex_1()
-                    .p_6()
-                    .text_xs()
-                    .text_color(rgb(c.error))
-                    .child(format!("无法打开文件: {msg}"))
-                    .into_any_element(),
+                DocLoadState::Error(msg) => {
+                    let err_line = match locale {
+                        UiLocale::ZhCn => format!("无法打开文件: {msg}"),
+                        UiLocale::EnUs => format!("Unable to open file: {msg}"),
+                    };
+                    div()
+                        .flex_1()
+                        .p_6()
+                        .text_xs()
+                        .text_color(rgb(c.error))
+                        .child(err_line)
+                        .into_any_element()
+                }
                 DocLoadState::Loaded => {
                     if self.is_markdown && self.view_mode == DocViewMode::Preview {
                         let md_id = SharedString::from(format!("md-preview-{}", self.path.display()));
@@ -836,8 +1197,7 @@ impl Render for DocumentView {
                             .text_size(px(self.appearance.effective_code_px))
                             .child(
                                 div().max_w(px(self.appearance.scale(820.0))).child(
-                                    TextView::markdown(md_id, current_text)
-                                        .selectable(true),
+                                    TextView::markdown(md_id, current_text).selectable(true),
                                 ),
                             )
                             .into_any_element()
@@ -879,27 +1239,35 @@ fn read_document_safely(path: &Path) -> (String, DocLoadState, u64) {
         Ok(b) => b,
         Err(err) => return (String::new(), DocLoadState::Error(err.to_string()), 0),
     };
-    if is_binary_bytes(&bytes) {
-        return (String::new(), DocLoadState::Binary { size_bytes: size }, 0);
-    }
-    match String::from_utf8(bytes) {
-        Ok(text) => {
+    match decode_text_bytes(&bytes) {
+        Some(text) => {
             let h = hash_str(&text);
             (text, DocLoadState::Loaded, h)
         }
-        Err(_) => (String::new(), DocLoadState::Binary { size_bytes: size }, 0),
+        None => (String::new(), DocLoadState::Binary { size_bytes: size }, 0),
     }
 }
 
-fn read_truncated_prefix(path: &Path, limit: usize) -> String {
+fn read_truncated_prefix(path: &Path, limit: usize, locale: UiLocale) -> String {
     use std::io::Read;
     let Ok(mut file) = fs::File::open(path) else {
-        return "无法读取文件".to_string();
+        return match locale {
+            UiLocale::ZhCn => "无法读取文件".to_string(),
+            UiLocale::EnUs => "Unable to read file".to_string(),
+        };
     };
     let mut buf = vec![0u8; limit];
     let n = file.read(&mut buf).unwrap_or(0);
     buf.truncate(n);
-    String::from_utf8_lossy(&buf).into_owned()
+    // Align to even byte boundary if UTF-16 BOM is present before decoding.
+    if (buf.starts_with(&[0xFF, 0xFE]) || buf.starts_with(&[0xFE, 0xFF])) && !buf.len().is_multiple_of(2) {
+        buf.pop();
+    }
+    if let Some(decoded) = decode_text_bytes(&buf) {
+        decoded
+    } else {
+        String::from_utf8_lossy(&buf).into_owned()
+    }
 }
 
 fn hash_str(s: &str) -> u64 {
@@ -950,4 +1318,112 @@ pub fn detect_language(path: &Path) -> String {
         _ => "plaintext",
     }
     .to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn unique_temp_dir(label: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "gitvein-editor-test-{label}-{}-{nanos}",
+            std::process::id()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn read_document_safely_handles_utf8_gb18030_utf16_binary_and_too_large() {
+        let dir = unique_temp_dir("encodings");
+
+        // 1. UTF-8
+        let utf8_path = dir.join("utf8.txt");
+        fs::write(&utf8_path, "Hello, GitVein!\n中文 UTF-8\n").unwrap();
+        let (text, state, hash) = read_document_safely(&utf8_path);
+        assert!(matches!(state, DocLoadState::Loaded));
+        assert_eq!(text, "Hello, GitVein!\n中文 UTF-8\n");
+        assert_ne!(hash, 0);
+
+        // 2. GB18030 ("中文测试")
+        let gb_path = dir.join("gb18030.txt");
+        let gb_bytes: &[u8] = &[0xD6, 0xD0, 0xCE, 0xC4, 0xB2, 0xE2, 0xCA, 0xD4];
+        fs::write(&gb_path, gb_bytes).unwrap();
+        let (text, state, hash) = read_document_safely(&gb_path);
+        assert!(matches!(state, DocLoadState::Loaded));
+        assert_eq!(text, "中文测试");
+        assert_ne!(hash, 0);
+
+        // 3. UTF-16LE BOM ("Hi\n")
+        let utf16le_path = dir.join("utf16le.txt");
+        let utf16le_bytes: &[u8] = &[0xFF, 0xFE, b'H', 0x00, b'i', 0x00, b'\n', 0x00];
+        fs::write(&utf16le_path, utf16le_bytes).unwrap();
+        let (text, state, _) = read_document_safely(&utf16le_path);
+        assert!(matches!(state, DocLoadState::Loaded));
+        assert_eq!(text, "Hi\n");
+
+        // 4. UTF-16BE BOM ("OK")
+        let utf16be_path = dir.join("utf16be.txt");
+        let utf16be_bytes: &[u8] = &[0xFE, 0xFF, 0x00, b'O', 0x00, b'K'];
+        fs::write(&utf16be_path, utf16be_bytes).unwrap();
+        let (text, state, _) = read_document_safely(&utf16be_path);
+        assert!(matches!(state, DocLoadState::Loaded));
+        assert_eq!(text, "OK");
+
+        // 5. NUL binary file
+        let bin_path = dir.join("image.png");
+        let bin_bytes: &[u8] = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR";
+        fs::write(&bin_path, bin_bytes).unwrap();
+        let (text, state, hash) = read_document_safely(&bin_path);
+        assert!(text.is_empty());
+        assert_eq!(hash, 0);
+        assert!(matches!(
+            state,
+            DocLoadState::Binary { size_bytes } if size_bytes == bin_bytes.len() as u64
+        ));
+
+        // 6. >5 MiB TooLarge guard
+        let large_path = dir.join("huge.log");
+        let large_size = MAX_EDITABLE_FILE_BYTES + 1;
+        let file = fs::File::create(&large_path).unwrap();
+        file.set_len(large_size).unwrap();
+        drop(file);
+        let (text, state, hash) = read_document_safely(&large_path);
+        assert!(text.is_empty());
+        assert_eq!(hash, 0);
+        assert!(matches!(
+            state,
+            DocLoadState::TooLarge {
+                size_bytes,
+                truncated_preview: None
+            } if size_bytes == large_size
+        ));
+
+        // 7. Missing file returns Error
+        let missing_path = dir.join("does-not-exist.rs");
+        let (_, state, _) = read_document_safely(&missing_path);
+        assert!(matches!(state, DocLoadState::Error(_)));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn detect_language_recognizes_filenames_and_extensions() {
+        assert_eq!(detect_language(Path::new("Makefile")), "makefile");
+        assert_eq!(detect_language(Path::new("/tmp/GNUmakefile")), "makefile");
+        assert_eq!(detect_language(Path::new("Dockerfile")), "dockerfile");
+        assert_eq!(detect_language(Path::new("Cargo.lock")), "toml");
+        assert_eq!(detect_language(Path::new("src/main.rs")), "rust");
+        assert_eq!(detect_language(Path::new("README.MD")), "markdown");
+        assert_eq!(detect_language(Path::new("index.tsx")), "tsx");
+        assert_eq!(detect_language(Path::new("script.py")), "python");
+        assert_eq!(detect_language(Path::new("app.code-workspace")), "json");
+        assert_eq!(detect_language(Path::new("patch.diff")), "diff");
+        assert_eq!(detect_language(Path::new("notes.unknownext")), "plaintext");
+    }
 }

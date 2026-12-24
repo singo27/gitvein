@@ -1,29 +1,59 @@
-//! VS Code-style workspace content search panel (`Ctrl+Shift+F`) and
-//! `nucleo`-powered fuzzy file quick-open modal (`Ctrl+P`).
+//! VS Code-style workspace content search panel (`Ctrl+Shift+F` / `⌘⇧F`) and
+//! `nucleo`-powered fuzzy file quick-open modal (`Ctrl+P` / `⌘P`).
 
 use std::collections::HashSet;
 use std::ops::Range;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
-use gpui::{
-    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render, ScrollHandle,
-    StatefulInteractiveElement as _, Styled, Subscription, Window, div,
-    prelude::FluentBuilder as _, px, rems, rgb,
-};
-use gpui_component::input::{Input, InputEvent, InputState};
-use gpui_component::Sizable;
 use gitvein_search::{
     ContentSearchQuery, ContentSearchResult, IndexedFile, QuickOpenMatch, fuzzy_search_files,
     search_workspace_content,
 };
 use gitvein_workspace::DiscoveredRepo;
+use gpui::{
+    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render, ScrollHandle,
+    StatefulInteractiveElement as _, Styled, Subscription, UniformListScrollHandle, Window, div,
+    prelude::FluentBuilder as _, px, rems, rgb, uniform_list,
+};
+use gpui_component::Sizable;
+use gpui_component::input::{Input, InputEvent, InputState};
 
+use crate::i18n::{UiLocale, fmt_shortcut, strings};
 use crate::theme::{AppearanceSettings, GitVeinColors};
 
-/* ---------- Workspace Content Search View (`Ctrl+Shift+F`) ---------- */
+/* ---------- Virtualized Search Row Flattening ---------- */
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FlatSearchRow {
+    FileHeader { group_idx: usize },
+    MatchRow { group_idx: usize, match_idx: usize },
+}
+
+/// Flattens grouped search results into a single linear row list for `uniform_list`,
+/// omitting match rows for any file path present in `collapsed_files`.
+pub fn flatten_search_rows(
+    result: &ContentSearchResult,
+    collapsed_files: &HashSet<PathBuf>,
+) -> Vec<FlatSearchRow> {
+    let mut rows = Vec::new();
+    for (group_idx, group) in result.groups.iter().enumerate() {
+        rows.push(FlatSearchRow::FileHeader { group_idx });
+        if !collapsed_files.contains(&group.path) {
+            for match_idx in 0..group.matches.len() {
+                rows.push(FlatSearchRow::MatchRow {
+                    group_idx,
+                    match_idx,
+                });
+            }
+        }
+    }
+    rows
+}
+
+/* ---------- Workspace Content Search View (`Ctrl+Shift+F` / `⌘⇧F`) ---------- */
 
 #[derive(Debug, Clone)]
 pub enum ContentSearchEvent {
@@ -61,10 +91,11 @@ pub struct ContentSearchView {
 
     searching: bool,
     result: ContentSearchResult,
+    flat_rows: Vec<FlatSearchRow>,
     error: Option<String>,
     generation: Arc<AtomicU64>,
 
-    results_scroll: ScrollHandle,
+    results_scroll: UniformListScrollHandle,
     focus_handle: FocusHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -87,13 +118,15 @@ impl ContentSearchView {
         cx: &mut Context<Self>,
     ) -> Self {
         let colors = appearance.colors;
+        let s = strings(appearance.locale);
         let query_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("搜索当前工作区文件内容..."));
-        let replace_input = cx.new(|cx| InputState::new(window, cx).placeholder("替换为..."));
+            cx.new(|cx| InputState::new(window, cx).placeholder(s.search.search_placeholder));
+        let replace_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(s.search.replace_placeholder));
         let include_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("包含路径，如 *.rs, docs/"));
+            cx.new(|cx| InputState::new(window, cx).placeholder(s.search.include_placeholder));
         let exclude_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("额外排除，如 *.lock, test"));
+            cx.new(|cx| InputState::new(window, cx).placeholder(s.search.exclude_placeholder));
 
         let s1 = cx.subscribe_in(&query_input, window, |this, _, ev, window, cx| {
             if matches!(ev, InputEvent::Change) {
@@ -129,12 +162,17 @@ impl ContentSearchView {
             collapsed_files: HashSet::new(),
             searching: false,
             result: ContentSearchResult::default(),
+            flat_rows: Vec::new(),
             error: None,
             generation: Arc::new(AtomicU64::new(0)),
-            results_scroll: ScrollHandle::new(),
+            results_scroll: UniformListScrollHandle::new(),
             focus_handle: cx.focus_handle(),
             _subscriptions: vec![s1, s2, s3],
         }
+    }
+
+    fn rebuild_flat_rows(&mut self) {
+        self.flat_rows = flatten_search_rows(&self.result, &self.collapsed_files);
     }
 
     pub fn set_appearance(&mut self, appearance: AppearanceSettings, cx: &mut Context<Self>) {
@@ -159,6 +197,7 @@ impl ContentSearchView {
             self.trigger_search(window, cx);
         } else {
             self.result = ContentSearchResult::default();
+            self.rebuild_flat_rows();
             cx.notify();
         }
     }
@@ -189,6 +228,7 @@ impl ContentSearchView {
             self.searching = false;
             self.error = None;
             self.result = ContentSearchResult::default();
+            self.rebuild_flat_rows();
             cx.notify();
             return;
         }
@@ -219,17 +259,27 @@ impl ContentSearchView {
                         if !search_res.cancelled {
                             view.result = search_res;
                             view.error = None;
+                            view.rebuild_flat_rows();
                         }
                     }
                     Err(err) => {
                         view.error = Some(err.to_string());
                         view.result = ContentSearchResult::default();
+                        view.rebuild_flat_rows();
                     }
                 }
                 cx.notify();
             });
         })
         .detach();
+    }
+
+    fn toggle_group(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if !self.collapsed_files.remove(&path) {
+            self.collapsed_files.insert(path);
+        }
+        self.rebuild_flat_rows();
+        cx.notify();
     }
 
     fn render_opt_btn(
@@ -277,8 +327,12 @@ impl ContentSearchView {
 impl Render for ContentSearchView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = self.colors;
+        let locale = self.appearance.locale;
+        let s = strings(locale);
         let query_str = self.query_input.read(cx).value();
         let has_matches = self.result.total_matches > 0;
+        let row_count = self.flat_rows.len();
+        let entity = cx.entity().clone();
 
         div()
             .id("content-search-panel")
@@ -310,7 +364,7 @@ impl Render for ContentSearchView {
                                 div()
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .text_color(rgb(c.foreground))
-                                    .child("内容搜索"),
+                                    .child(s.search.content_search_title),
                             )
                             .child(div().text_color(rgb(c.muted_foreground)).child("ripgrep")),
                     )
@@ -330,13 +384,13 @@ impl Render for ContentSearchView {
                                     } else {
                                         rgb(c.muted_foreground)
                                     })
-                                    .hover(move |s| s.bg(rgb(c.accent)))
+                                    .hover(move |st| st.bg(rgb(c.accent)))
                                     .cursor_pointer()
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.replace_open = !this.replace_open;
                                         cx.notify();
                                     }))
-                                    .child("替换"),
+                                    .child(s.search.toggle_replace),
                             )
                             .child(
                                 div()
@@ -349,7 +403,7 @@ impl Render for ContentSearchView {
                                     } else {
                                         rgb(c.muted_foreground)
                                     })
-                                    .hover(move |s| s.bg(rgb(c.accent)))
+                                    .hover(move |st| st.bg(rgb(c.accent)))
                                     .cursor_pointer()
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.filter_open = !this.filter_open;
@@ -366,13 +420,13 @@ impl Render for ContentSearchView {
                                     .bg(rgb(c.background))
                                     .border_1()
                                     .border_color(rgb(c.border))
-                                    .hover(move |s| s.border_color(rgb(c.primary)))
+                                    .hover(move |st| st.border_color(rgb(c.primary)))
                                     .text_color(rgb(c.foreground))
                                     .cursor_pointer()
                                     .on_click(cx.listener(|_, _, _, cx| {
                                         cx.emit(ContentSearchEvent::BackToFiles);
                                     }))
-                                    .child("文件树"),
+                                    .child(s.search.back_to_tree),
                             ),
                     ),
             )
@@ -467,7 +521,7 @@ impl Render for ContentSearchView {
                                                 target_paths,
                                             });
                                         }))
-                                        .child("全部替换"),
+                                        .child(s.search.replace_all),
                                 ),
                         )
                     })
@@ -476,142 +530,191 @@ impl Render for ContentSearchView {
                             .child(Input::new(&self.exclude_input).xsmall())
                     })
                     .child(if let Some(err) = &self.error {
-                        div()
-                            .text_color(rgb(c.error))
-                            .truncate()
-                            .child(format!("正则/过滤错误: {err}"))
+                        let msg = match locale {
+                            UiLocale::ZhCn => format!("正则/过滤错误: {err}"),
+                            UiLocale::EnUs => format!("Regex/filter error: {err}"),
+                        };
+                        div().text_color(rgb(c.error)).truncate().child(msg)
                     } else if self.searching {
                         div()
                             .text_color(rgb(c.muted_foreground))
-                            .child("正在并行搜索...")
+                            .child(s.search.searching_parallel)
                     } else if query_str.is_empty() {
                         div()
                             .text_color(rgb(c.muted_foreground))
-                            .child("输入关键字在工作区文件内搜索")
+                            .child(s.search.search_empty_hint)
                     } else {
-                        let trunc = if self.result.truncated {
-                            " (已截断)"
-                        } else {
-                            ""
+                        let summary = match locale {
+                            UiLocale::ZhCn => {
+                                let trunc = if self.result.truncated {
+                                    " (已截断)"
+                                } else {
+                                    ""
+                                };
+                                format!(
+                                    "{} 个结果 · {} 个文件 · {}ms{trunc}",
+                                    self.result.total_matches,
+                                    self.result.groups.len(),
+                                    self.result.elapsed_ms
+                                )
+                            }
+                            UiLocale::EnUs => {
+                                let trunc = if self.result.truncated {
+                                    " (truncated)"
+                                } else {
+                                    ""
+                                };
+                                format!(
+                                    "{} results · {} files · {}ms{trunc}",
+                                    self.result.total_matches,
+                                    self.result.groups.len(),
+                                    self.result.elapsed_ms
+                                )
+                            }
                         };
-                        div()
-                            .text_color(rgb(c.muted_foreground))
-                            .child(format!(
-                                "{} 个结果 · {} 个文件 · {}ms{trunc}",
-                                self.result.total_matches,
-                                self.result.groups.len(),
-                                self.result.elapsed_ms
-                            ))
+                        div().text_color(rgb(c.muted_foreground)).child(summary)
                     }),
             )
             .child(
-                // Results list
+                // Virtualized search results list (`uniform_list`)
                 div()
-                    .id("ws-search-results")
-                    .track_scroll(&self.results_scroll)
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
-                    .p_1p5()
+                    .px_1p5()
+                    .py_1()
                     .flex()
                     .flex_col()
-                    .gap_1()
-                    .children(self.result.groups.iter().enumerate().map(|(gi, group)| {
-                        let collapsed = self.collapsed_files.contains(&group.path);
-                        let toggle_path = group.path.clone();
-                        let rel_dir = group
-                            .relative_path
-                            .rsplit_once('/')
-                            .map(|(d, _)| d.to_string())
-                            .unwrap_or_default();
+                    .child(
+                        uniform_list("ws-search-results", row_count, move |range, _window, cx| {
+                            let view = entity.read(cx);
+                            let c = view.colors;
+                            let row_h = view.appearance.tree_row_height();
+                            let line_no_w = view.appearance.scale(30.0);
+                            let code_px = view.appearance.effective_code_px;
+                            let mono_font = view.appearance.mono_font_family.clone();
 
-                        div()
-                            .flex()
-                            .flex_col()
-                            .child(
-                                div()
-                                    .id(("sr-group", gi))
-                                    .px_1p5()
-                                    .py_1()
-                                    .rounded(px(4.0))
-                                    .hover(move |s| s.bg(GitVeinColors::with_alpha(c.foreground, 0.06)))
-                                    .flex()
-                                    .items_center()
-                                    .gap_1()
-                                    .cursor_pointer()
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        if !this.collapsed_files.remove(&toggle_path) {
-                                            this.collapsed_files.insert(toggle_path.clone());
+                            range
+                                .map(|row_idx| {
+                                    let Some(&row) = view.flat_rows.get(row_idx) else {
+                                        return div().h(px(row_h)).into_any_element();
+                                    };
+                                    match row {
+                                        FlatSearchRow::FileHeader { group_idx } => {
+                                            let Some(group) = view.result.groups.get(group_idx) else {
+                                                return div().h(px(row_h)).into_any_element();
+                                            };
+                                            let collapsed =
+                                                view.collapsed_files.contains(&group.path);
+                                            let toggle_path = group.path.clone();
+                                            let rel_dir = group
+                                                .relative_path
+                                                .rsplit_once('/')
+                                                .map(|(d, _)| d.to_string())
+                                                .unwrap_or_default();
+                                            let ent = entity.clone();
+
+                                            div()
+                                                .id(("sr-group", group_idx))
+                                                .h(px(row_h))
+                                                .px_1p5()
+                                                .rounded(px(4.0))
+                                                .hover(move |st| {
+                                                    st.bg(GitVeinColors::with_alpha(
+                                                        c.foreground,
+                                                        0.06,
+                                                    ))
+                                                })
+                                                .flex()
+                                                .items_center()
+                                                .gap_1()
+                                                .cursor_pointer()
+                                                .on_click(move |_, _, cx| {
+                                                    let path = toggle_path.clone();
+                                                    ent.update(cx, |this, cx| {
+                                                        this.toggle_group(path, cx);
+                                                    });
+                                                })
+                                                .child(
+                                                    div()
+                                                        .w(px(12.0))
+                                                        .flex_shrink_0()
+                                                        .text_color(rgb(c.muted_foreground))
+                                                        .child(if collapsed { "▸" } else { "▾" }),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .font_weight(gpui::FontWeight::MEDIUM)
+                                                        .text_color(rgb(c.foreground))
+                                                        .truncate()
+                                                        .child(group.file_name.clone()),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .truncate()
+                                                        .text_color(rgb(c.muted_foreground))
+                                                        .child(rel_dir),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .px_1p5()
+                                                        .rounded_full()
+                                                        .bg(rgb(c.card))
+                                                        .border_1()
+                                                        .border_color(rgb(c.border))
+                                                        .text_color(rgb(c.foreground))
+                                                        .flex_shrink_0()
+                                                        .child(group.matches.len().to_string()),
+                                                )
+                                                .into_any_element()
                                         }
-                                        cx.notify();
-                                    }))
-                                    .child(
-                                        div()
-                                            .w(px(12.0))
-                                            .text_color(rgb(c.muted_foreground))
-                                            .child(if collapsed { "▸" } else { "▾" }),
-                                    )
-                                    .child(
-                                        div()
-                                            .font_weight(gpui::FontWeight::MEDIUM)
-                                            .text_color(rgb(c.foreground))
-                                            .truncate()
-                                            .child(group.file_name.clone()),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .truncate()
-                                            .text_color(rgb(c.muted_foreground))
-                                            .child(rel_dir),
-                                    )
-                                    .child(
-                                        div()
-                                            .px_1p5()
-                                            .rounded_full()
-                                            .bg(rgb(c.card))
-                                            .border_1()
-                                            .border_color(rgb(c.border))
-                                            .text_color(rgb(c.foreground))
-                                            .flex_shrink_0()
-                                            .child(group.matches.len().to_string()),
-                                    ),
-                            )
-                            .when(!collapsed, |this| {
-                                this.child(
-                                    div()
-                                        .pl_3()
-                                        .flex()
-                                        .flex_col()
-                                        .gap_0p5()
-                                        .children(group.matches.iter().enumerate().map(|(mi, m)| {
+                                        FlatSearchRow::MatchRow {
+                                            group_idx,
+                                            match_idx,
+                                        } => {
+                                            let Some(group) = view.result.groups.get(group_idx) else {
+                                                return div().h(px(row_h)).into_any_element();
+                                            };
+                                            let Some(m) = group.matches.get(match_idx) else {
+                                                return div().h(px(row_h)).into_any_element();
+                                            };
                                             let hit_path = group.path.clone();
                                             let split_path = group.path.clone();
                                             let ln = m.line_number;
-                                            let id_key = gi * 10_000 + mi;
+                                            let id_key = group_idx * 10_000 + match_idx;
+                                            let ent_open = entity.clone();
+                                            let ent_split = entity.clone();
+
                                             div()
                                                 .id(("sr-hit", id_key))
-                                                .px_1p5()
-                                                .py_0p5()
+                                                .h(px(row_h))
+                                                .pl_4()
+                                                .pr_1p5()
                                                 .rounded(px(4.0))
-                                                .hover(move |s| {
-                                                    s.bg(GitVeinColors::with_alpha(c.foreground, 0.07))
+                                                .hover(move |st| {
+                                                    st.bg(GitVeinColors::with_alpha(
+                                                        c.foreground,
+                                                        0.07,
+                                                    ))
                                                 })
                                                 .flex()
                                                 .items_center()
                                                 .gap_1p5()
                                                 .cursor_pointer()
-                                                .on_click(cx.listener(move |_, _, _, cx| {
-                                                    cx.emit(ContentSearchEvent::OpenMatch {
-                                                        path: hit_path.clone(),
-                                                        line_number: ln,
-                                                        split_right: false,
+                                                .on_click(move |_, _, cx| {
+                                                    let path = hit_path.clone();
+                                                    ent_open.update(cx, |_, cx| {
+                                                        cx.emit(ContentSearchEvent::OpenMatch {
+                                                            path,
+                                                            line_number: ln,
+                                                            split_right: false,
+                                                        });
                                                     });
-                                                }))
+                                                })
                                                 .child(
                                                     div()
-                                                        .w(px(self.appearance.scale(30.0)))
+                                                        .w(px(line_no_w))
                                                         .flex_shrink_0()
                                                         .text_right()
                                                         .text_color(rgb(c.muted_foreground))
@@ -621,15 +724,10 @@ impl Render for ContentSearchView {
                                                     div()
                                                         .flex_1()
                                                         .min_w_0()
-                                                        .text_size(px(
-                                                            self.appearance.effective_code_px
-                                                        ))
-                                                        .when_some(
-                                                            self.appearance
-                                                                .mono_font_family
-                                                                .clone(),
-                                                            |d, f| d.font_family(f),
-                                                        )
+                                                        .text_size(px(code_px))
+                                                        .when_some(mono_font.clone(), |d, f| {
+                                                            d.font_family(f)
+                                                        })
                                                         .child(render_highlighted_preview(
                                                             &m.line_preview,
                                                             &m.highlight_ranges,
@@ -645,8 +743,8 @@ impl Render for ContentSearchView {
                                                         .border_1()
                                                         .border_color(rgb(c.border))
                                                         .text_color(rgb(c.muted_foreground))
-                                                        .hover(move |s| {
-                                                            s.border_color(rgb(c.primary))
+                                                        .hover(move |st| {
+                                                            st.border_color(rgb(c.primary))
                                                                 .text_color(rgb(c.foreground))
                                                         })
                                                         .flex_shrink_0()
@@ -654,19 +752,30 @@ impl Render for ContentSearchView {
                                                             MouseButton::Left,
                                                             |_, _, cx| cx.stop_propagation(),
                                                         )
-                                                        .on_click(cx.listener(move |_, _, _, cx| {
-                                                            cx.emit(ContentSearchEvent::OpenMatch {
-                                                                path: split_path.clone(),
-                                                                line_number: ln,
-                                                                split_right: true,
+                                                        .on_click(move |_, _, cx| {
+                                                            let path = split_path.clone();
+                                                            ent_split.update(cx, |_, cx| {
+                                                                cx.emit(
+                                                                    ContentSearchEvent::OpenMatch {
+                                                                        path,
+                                                                        line_number: ln,
+                                                                        split_right: true,
+                                                                    },
+                                                                );
                                                             });
-                                                        }))
+                                                        })
                                                         .child("◫"),
                                                 )
-                                        })),
-                                )
-                            })
-                    })),
+                                                .into_any_element()
+                                        }
+                                    }
+                                })
+                                .collect()
+                        })
+                        .track_scroll(&self.results_scroll)
+                        .flex_1()
+                        .min_h_0(),
+                    ),
             )
     }
 }
@@ -717,7 +826,7 @@ fn render_highlighted_preview(
     row
 }
 
-/* ---------- Quick Open Modal (`Ctrl+P`) ---------- */
+/* ---------- Quick Open Modal (`Ctrl+P` / `⌘P`) ---------- */
 
 #[derive(Debug, Clone)]
 pub enum QuickOpenEvent {
@@ -732,6 +841,7 @@ pub struct QuickOpenModal {
     input: Entity<InputState>,
     appearance: AppearanceSettings,
     colors: GitVeinColors,
+    generation: Arc<AtomicU64>,
     scroll_handle: ScrollHandle,
     _subscriptions: Vec<Subscription>,
 }
@@ -746,18 +856,34 @@ impl QuickOpenModal {
         cx: &mut Context<Self>,
     ) -> Self {
         let colors = appearance.colors;
+        let s = strings(appearance.locale);
         let input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("模糊搜索当前工作区文件（含非 Git 共享文档）...")
+            InputState::new(window, cx).placeholder(s.search.quick_open_placeholder)
         });
         input.update(cx, |inp, cx| inp.focus(window, cx));
 
         let matches = fuzzy_search_files(&files, "", 50);
-        let sub = cx.subscribe_in(&input, window, |this, inp, ev, _, cx| match ev {
+        let generation = Arc::new(AtomicU64::new(0));
+        let sub = cx.subscribe_in(&input, window, |this, inp, ev, window, cx| match ev {
             InputEvent::Change => {
-                let q = inp.read(cx).value();
-                this.matches = fuzzy_search_files(&this.files, q.as_ref(), 50);
-                this.selected_idx = 0;
-                cx.notify();
+                let q = inp.read(cx).value().to_string();
+                let gen = this.generation.fetch_add(1, Ordering::SeqCst) + 1;
+                let files = Arc::clone(&this.files);
+                cx.spawn_in(window, async move |this, cx| {
+                    let next_matches = cx
+                        .background_executor()
+                        .spawn(async move { fuzzy_search_files(&files, &q, 50) })
+                        .await;
+                    let _ = this.update(cx, |modal, cx| {
+                        if modal.generation.load(Ordering::Relaxed) != gen {
+                            return;
+                        }
+                        modal.matches = next_matches;
+                        modal.selected_idx = 0;
+                        cx.notify();
+                    });
+                })
+                .detach();
             }
             InputEvent::PressEnter { secondary, .. } => {
                 if let Some(hit) = this.matches.get(this.selected_idx) {
@@ -777,6 +903,7 @@ impl QuickOpenModal {
             input,
             appearance,
             colors,
+            generation,
             scroll_handle: ScrollHandle::new(),
             _subscriptions: vec![sub],
         }
@@ -802,8 +929,24 @@ impl QuickOpenModal {
 impl Render for QuickOpenModal {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = self.colors;
+        let locale = self.appearance.locale;
+        let s = strings(locale);
         let count = self.matches.len();
         let selected_idx = self.selected_idx;
+        let quick_open_badge = fmt_shortcut("P");
+        let split_shortcut = fmt_shortcut("Enter");
+        let footer_hint = match locale {
+            UiLocale::ZhCn => format!("Enter 打开 · {split_shortcut} / ◫ 右侧分屏打开"),
+            UiLocale::EnUs => format!("Enter open · {split_shortcut} / ◫ open in split pane"),
+        };
+        let count_label = if count == 0 {
+            s.search.no_results.to_string()
+        } else {
+            match locale {
+                UiLocale::ZhCn => format!("{count} 项"),
+                UiLocale::EnUs => format!("{count} items"),
+            }
+        };
 
         div()
             .id("quick-open-backdrop")
@@ -872,7 +1015,7 @@ impl Render for QuickOpenModal {
                                     .text_xs()
                                     .font_weight(gpui::FontWeight::MEDIUM)
                                     .flex_shrink_0()
-                                    .child(if cfg!(target_os = "macos") { "⌘P" } else { "Ctrl+P" }),
+                                    .child(quick_open_badge),
                             )
                             .child(div().flex_1().child(Input::new(&self.input).small()))
                             .child(
@@ -919,11 +1062,11 @@ impl Render for QuickOpenModal {
                                     } else {
                                         gpui::transparent_black()
                                     })
-                                    .hover(move |s| {
+                                    .hover(move |st| {
                                         if !is_sel {
-                                            s.bg(GitVeinColors::with_alpha(c.foreground, 0.06))
+                                            st.bg(GitVeinColors::with_alpha(c.foreground, 0.06))
                                         } else {
-                                            s
+                                            st
                                         }
                                     })
                                     .flex()
@@ -972,7 +1115,7 @@ impl Render for QuickOpenModal {
                                             .bg(rgb(c.background))
                                             .border_1()
                                             .border_color(rgb(c.border))
-                                            .hover(move |s| s.border_color(rgb(c.primary)))
+                                            .hover(move |st| st.border_color(rgb(c.primary)))
                                             .text_color(rgb(c.muted_foreground))
                                             .flex_shrink_0()
                                             .on_mouse_down(MouseButton::Left, |_, _, cx| {
@@ -1000,9 +1143,110 @@ impl Render for QuickOpenModal {
                             .justify_between()
                             .text_xs()
                             .text_color(rgb(c.muted_foreground))
-                            .child("Enter 打开 · Ctrl+Enter / ◫ 右侧分屏打开")
-                            .child(format!("{count} 项")),
+                            .child(footer_hint)
+                            .child(count_label),
                     ),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gitvein_search::{FileSearchGroup, LineMatch};
+
+    fn sample_search_result() -> ContentSearchResult {
+        ContentSearchResult {
+            groups: vec![
+                FileSearchGroup {
+                    path: PathBuf::from("/ws/src/a.rs"),
+                    relative_path: "src/a.rs".to_string(),
+                    file_name: "a.rs".to_string(),
+                    repo_id: None,
+                    matches: vec![
+                        LineMatch {
+                            line_number: 10,
+                            line_preview: "fn alpha()".to_string(),
+                            highlight_ranges: vec![Range { start: 3, end: 8 }],
+                        },
+                        LineMatch {
+                            line_number: 25,
+                            line_preview: "let alpha = 1;".to_string(),
+                            highlight_ranges: vec![Range { start: 4, end: 9 }],
+                        },
+                    ],
+                },
+                FileSearchGroup {
+                    path: PathBuf::from("/ws/src/b.rs"),
+                    relative_path: "src/b.rs".to_string(),
+                    file_name: "b.rs".to_string(),
+                    repo_id: None,
+                    matches: vec![LineMatch {
+                        line_number: 3,
+                        line_preview: "use alpha;".to_string(),
+                        highlight_ranges: vec![Range { start: 4, end: 9 }],
+                    }],
+                },
+            ],
+            total_matches: 3,
+            truncated: false,
+            cancelled: false,
+            elapsed_ms: 4,
+        }
+    }
+
+    #[test]
+    fn flatten_search_rows_handles_empty_full_and_collapsed_groups() {
+        let empty = ContentSearchResult::default();
+        assert!(flatten_search_rows(&empty, &HashSet::new()).is_empty());
+
+        let result = sample_search_result();
+        let full = flatten_search_rows(&result, &HashSet::new());
+        assert_eq!(
+            full,
+            vec![
+                FlatSearchRow::FileHeader { group_idx: 0 },
+                FlatSearchRow::MatchRow {
+                    group_idx: 0,
+                    match_idx: 0
+                },
+                FlatSearchRow::MatchRow {
+                    group_idx: 0,
+                    match_idx: 1
+                },
+                FlatSearchRow::FileHeader { group_idx: 1 },
+                FlatSearchRow::MatchRow {
+                    group_idx: 1,
+                    match_idx: 0
+                },
+            ]
+        );
+
+        // Collapse first group: its header stays, its 2 match rows disappear, second group remains expanded.
+        let mut collapsed = HashSet::new();
+        collapsed.insert(PathBuf::from("/ws/src/a.rs"));
+        let partial = flatten_search_rows(&result, &collapsed);
+        assert_eq!(
+            partial,
+            vec![
+                FlatSearchRow::FileHeader { group_idx: 0 },
+                FlatSearchRow::FileHeader { group_idx: 1 },
+                FlatSearchRow::MatchRow {
+                    group_idx: 1,
+                    match_idx: 0
+                },
+            ]
+        );
+
+        // Collapse both groups: only headers remain.
+        collapsed.insert(PathBuf::from("/ws/src/b.rs"));
+        let headers_only = flatten_search_rows(&result, &collapsed);
+        assert_eq!(
+            headers_only,
+            vec![
+                FlatSearchRow::FileHeader { group_idx: 0 },
+                FlatSearchRow::FileHeader { group_idx: 1 },
+            ]
+        );
     }
 }
