@@ -13,7 +13,7 @@ use gpui::{
     InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render, ScrollHandle,
     ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled, Subscription,
     UniformListScrollHandle, Window, anchored, deferred, div, point, prelude::FluentBuilder as _,
-    px, rgb, uniform_list,
+    px, rems, rgb, uniform_list,
 };
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::{Sizable, h_resizable, resizable_panel, v_resizable};
@@ -26,7 +26,7 @@ use gitvein_graph::GraphLayout;
 use gitvein_workspace::{DiscoveredRepo, RepoId};
 
 use crate::theme::{AppearanceSettings, GitVeinColors};
-use graph_canvas::{graph_column_width, render_graph_cell};
+use graph_canvas::{graph_column_width_scaled, render_graph_cell};
 
 #[derive(Debug, Clone)]
 pub struct RepoOption {
@@ -1032,7 +1032,11 @@ impl GitGraphView {
 
     fn render_graph_table(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let c = self.colors;
-        let graph_w = graph_column_width(&self.layout);
+        let app = &self.appearance;
+        let graph_w = graph_column_width_scaled(&self.layout, app.ui_scale);
+        let date_w = app.scale(96.0);
+        let author_w = app.scale(86.0);
+        let sha_w = app.scale(64.0);
         let row_count = self.total_rows();
         let more_available = self.page.as_ref().is_some_and(|p| p.more_available);
 
@@ -1046,7 +1050,7 @@ impl GitGraphView {
             .child(
                 // Table header
                 div()
-                    .h(px(26.0))
+                    .h(px(app.scale(26.0)))
                     .flex_shrink_0()
                     .bg(rgb(c.sidebar))
                     .border_b_1()
@@ -1059,9 +1063,9 @@ impl GitGraphView {
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .child(div().w(px(graph_w)).flex_shrink_0().child("Graph"))
                     .child(div().flex_1().min_w_0().px_2().child("Description"))
-                    .child(div().w(px(96.0)).flex_shrink_0().child("Date"))
-                    .child(div().w(px(86.0)).flex_shrink_0().child("Author"))
-                    .child(div().w(px(64.0)).flex_shrink_0().text_right().child("Commit")),
+                    .child(div().w(px(date_w)).flex_shrink_0().child("Date"))
+                    .child(div().w(px(author_w)).flex_shrink_0().child("Author"))
+                    .child(div().w(px(sha_w)).flex_shrink_0().text_right().child("Commit")),
             )
             .child(if let Some(err) = &self.error {
                 div()
@@ -1098,9 +1102,14 @@ impl GitGraphView {
                         uniform_list("git-graph-rows", row_count, move |range, _window, cx| {
                             let view = entity.read(cx);
                             let c = view.colors;
-                            let row_h = view.appearance.density.graph_row_height();
+                            let ui_scale = view.appearance.ui_scale;
+                            let row_h = view.appearance.graph_row_height();
+                            let badge_h = view.appearance.scale(18.0);
+                            let date_w = view.appearance.scale(96.0);
+                            let author_w = view.appearance.scale(86.0);
+                            let sha_w = view.appearance.scale(64.0);
                             let layout = Arc::clone(&view.layout);
-                            let gw = graph_column_width(&layout);
+                            let gw = graph_column_width_scaled(&layout, ui_scale);
                             let show_remotes = view.query.show_remote_branches;
                             let sel_hash = view.selected_hash.as_deref();
                             let cmp_hash = view.compare_hash.as_deref();
@@ -1175,7 +1184,7 @@ impl GitGraphView {
                                                 this.select_commit(h, shift, window, cx);
                                             });
                                         })
-                                        .child(render_graph_cell(Arc::clone(&layout), idx, gw, c))
+                                        .child(render_graph_cell(Arc::clone(&layout), idx, gw, ui_scale, c))
                                         .child(
                                             div()
                                                 .flex_1()
@@ -1186,13 +1195,14 @@ impl GitGraphView {
                                                 .gap_1()
                                                 .overflow_hidden()
                                                 .children(refs.into_iter().map(|badge| {
-                                                    render_ref_badge(&badge.name, badge.kind, c)
+                                                    render_ref_badge(&badge.name, badge.kind, badge_h, c)
                                                 }))
                                                 .child(
                                                     div()
                                                         .flex_1()
                                                         .min_w_0()
                                                         .truncate()
+                                                        .text_size(rems(0.8125))
                                                         .text_color(if is_uncommitted {
                                                             rgb(c.warning)
                                                         } else {
@@ -1206,7 +1216,7 @@ impl GitGraphView {
                                         )
                                         .child(
                                             div()
-                                                .w(px(96.0))
+                                                .w(px(date_w))
                                                 .flex_shrink_0()
                                                 .truncate()
                                                 .text_color(rgb(c.muted_foreground))
@@ -1214,7 +1224,7 @@ impl GitGraphView {
                                         )
                                         .child(
                                             div()
-                                                .w(px(86.0))
+                                                .w(px(author_w))
                                                 .flex_shrink_0()
                                                 .truncate()
                                                 .text_color(rgb(c.muted_foreground))
@@ -1222,7 +1232,7 @@ impl GitGraphView {
                                         )
                                         .child(
                                             div()
-                                                .w(px(64.0))
+                                                .w(px(sha_w))
                                                 .flex_shrink_0()
                                                 .text_right()
                                                 .text_color(rgb(c.muted_foreground))
@@ -1241,7 +1251,7 @@ impl GitGraphView {
                         this.child(
                             div()
                                 .id("graph-load-more")
-                                .h(px(28.0))
+                                .h(px(self.appearance.scale(28.0)))
                                 .flex_shrink_0()
                                 .bg(rgb(c.sidebar))
                                 .border_t_1()
@@ -1719,7 +1729,7 @@ impl GitGraphView {
                     .flex_1()
                     .min_h_0()
                     .overflow_scroll()
-                    .text_size(px(self.appearance.font_size))
+                    .text_size(px(self.appearance.effective_code_px))
                     .when_some(self.appearance.mono_font_family.clone(), |d, f| {
                         d.font_family(f)
                     })
@@ -1730,7 +1740,7 @@ impl GitGraphView {
                             .child("正在计算结构化 Diff...")
                             .into_any_element()
                     } else if let Some(doc) = &self.active_diff {
-                        render_diff_document(doc, self.diff_mode, c).into_any_element()
+                        render_diff_document(doc, self.diff_mode, &self.appearance).into_any_element()
                     } else {
                         div()
                             .p_4()
@@ -1806,7 +1816,12 @@ enum RowEntry<'a> {
     Commit(&'a CommitRow),
 }
 
-fn render_ref_badge(name: &str, kind: RefBadgeKind, c: GitVeinColors) -> impl IntoElement {
+fn render_ref_badge(
+    name: &str,
+    kind: RefBadgeKind,
+    height_px: f32,
+    c: GitVeinColors,
+) -> impl IntoElement {
     let (bg, border, fg, prefix) = match kind {
         RefBadgeKind::Head => (
             GitVeinColors::with_alpha(c.primary, 0.22),
@@ -1841,7 +1856,7 @@ fn render_ref_badge(name: &str, kind: RefBadgeKind, c: GitVeinColors) -> impl In
     };
     div()
         .px_1p5()
-        .h(px(18.0))
+        .h(px(height_px))
         .rounded(px(4.0))
         .bg(bg)
         .border_1()
@@ -1853,7 +1868,16 @@ fn render_ref_badge(name: &str, kind: RefBadgeKind, c: GitVeinColors) -> impl In
         .child(format!("{prefix}{name}"))
 }
 
-fn render_diff_document(doc: &DiffDocument, mode: DiffMode, c: GitVeinColors) -> impl IntoElement {
+fn render_diff_document(
+    doc: &DiffDocument,
+    mode: DiffMode,
+    appearance: &AppearanceSettings,
+) -> impl IntoElement {
+    let c = appearance.colors;
+    let line_h = appearance.code_line_height_px;
+    let gutter_w = (appearance.effective_code_px * 3.1).round().max(36.0);
+    let split_gutter_w = (appearance.effective_code_px * 2.8).round().max(34.0);
+    let sign_w = (appearance.effective_code_px * 1.4).round().max(16.0);
     match doc {
         DiffDocument::Binary { path, size_bytes } => {
             let sz = size_bytes
@@ -1915,10 +1939,10 @@ fn render_diff_document(doc: &DiffDocument, mode: DiffMode, c: GitVeinColors) ->
                                     .flex()
                                     .items_start()
                                     .bg(bg)
-                                    .line_height(px(19.0))
+                                    .line_height(px(line_h))
                                     .child(
                                         div()
-                                            .w(px(40.0))
+                                            .w(px(gutter_w))
                                             .flex_shrink_0()
                                             .pr_1p5()
                                             .text_right()
@@ -1933,7 +1957,7 @@ fn render_diff_document(doc: &DiffDocument, mode: DiffMode, c: GitVeinColors) ->
                                     )
                                     .child(
                                         div()
-                                            .w(px(40.0))
+                                            .w(px(gutter_w))
                                             .flex_shrink_0()
                                             .pr_1p5()
                                             .text_right()
@@ -1948,7 +1972,7 @@ fn render_diff_document(doc: &DiffDocument, mode: DiffMode, c: GitVeinColors) ->
                                     )
                                     .child(
                                         div()
-                                            .w(px(18.0))
+                                            .w(px(sign_w))
                                             .flex_shrink_0()
                                             .text_center()
                                             .text_color(rgb(sign_color))
@@ -1985,7 +2009,7 @@ fn render_diff_document(doc: &DiffDocument, mode: DiffMode, c: GitVeinColors) ->
                                 div()
                                     .w_full()
                                     .flex()
-                                    .line_height(px(19.0))
+                                    .line_height(px(line_h))
                                     .border_b_1()
                                     .border_color(GitVeinColors::with_alpha(c.border, 0.18))
                                     .child(
@@ -1998,7 +2022,7 @@ fn render_diff_document(doc: &DiffDocument, mode: DiffMode, c: GitVeinColors) ->
                                             .border_color(GitVeinColors::with_alpha(c.border, 0.6))
                                             .child(
                                                 div()
-                                                    .w(px(36.0))
+                                                    .w(px(split_gutter_w))
                                                     .flex_shrink_0()
                                                     .pr_1p5()
                                                     .text_right()
@@ -2033,7 +2057,7 @@ fn render_diff_document(doc: &DiffDocument, mode: DiffMode, c: GitVeinColors) ->
                                             .bg(right_bg)
                                             .child(
                                                 div()
-                                                    .w(px(36.0))
+                                                    .w(px(split_gutter_w))
                                                     .flex_shrink_0()
                                                     .pr_1p5()
                                                     .text_right()

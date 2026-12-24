@@ -11,14 +11,14 @@ use gpui::{
     App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement as _,
     IntoElement, MouseButton, MouseMoveEvent, ParentElement as _, PathPromptOptions, Render,
     StatefulInteractiveElement as _, Styled, Subscription, Task, UniformListScrollHandle, Window,
-    div, prelude::FluentBuilder as _, px, rgb, uniform_list,
+    div, prelude::FluentBuilder as _, px, rems, rgb, uniform_list,
 };
 use gpui_component::{h_resizable, resizable_panel};
 use tracing::{info, warn};
 use gitvein_config::{
-    AppConfig, AppSessionState, PersistedTab, ResolvedRoot, ThemeMode, WindowBoundsState,
-    WorkspaceConfig, WorkspaceSessionState, load_config, save_config, save_session_state,
-    shorten_home_path,
+    AppConfig, AppSessionState, DEFAULT_UI_SCALE, MAX_UI_SCALE, MIN_UI_SCALE, PersistedTab,
+    ResolvedRoot, ThemeMode, UI_SCALE_STEP, WindowBoundsState, WorkspaceConfig,
+    WorkspaceSessionState, load_config, save_config, save_session_state, shorten_home_path,
 };
 use gitvein_git::{GitService, RepoSummary};
 use gitvein_search::{IndexedFile, build_file_index, build_replace_regex, replace_in_files};
@@ -36,10 +36,10 @@ use crate::settings::{SettingsEvent, SettingsModal, SettingsSection};
 use crate::theme::{AppearanceSettings, GitVeinColors, apply_appearance};
 use crate::{
     CloseActiveTab, DismissOverlay, FindInDocument, FocusGraphFilter, OpenContentSearch,
-    OpenSettings, QuickOpenFile, ReplaceInDocument, SaveDocument, SwitchWorkspace1,
+    OpenSettings, QuickOpenFile, ReplaceInDocument, ResetZoom, SaveDocument, SwitchWorkspace1,
     SwitchWorkspace2, SwitchWorkspace3, SwitchWorkspace4, SwitchWorkspace5, SwitchWorkspace6,
     SwitchWorkspace7, SwitchWorkspace8, SwitchWorkspace9, ToggleGitGraph, ToggleMarkdownMode,
-    ToggleSidebar, ToggleSplitPane,
+    ToggleSidebar, ToggleSplitPane, ZoomIn, ZoomOut,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -280,7 +280,14 @@ impl WorkbenchWindow {
             .unwrap_or_default();
 
         let search_view = cx.new(|cx| {
-            ContentSearchView::new(Vec::new(), Vec::new(), Vec::new(), colors, window, cx)
+            ContentSearchView::new(
+                Vec::new(),
+                Vec::new(),
+                Vec::new(),
+                appearance.clone(),
+                window,
+                cx,
+            )
         });
         let search_sub = cx.subscribe_in(&search_view, window, |this, _, ev, window, cx| match ev {
             ContentSearchEvent::BackToFiles => {
@@ -1410,12 +1417,35 @@ impl WorkbenchWindow {
         }
     }
 
+    fn adjust_ui_scale(&mut self, delta: Option<f32>, window: &mut Window, cx: &mut Context<Self>) {
+        let next = match delta {
+            Some(d) => ((self.config.ui.ui_scale + d) * 100.0).round() / 100.0,
+            None => DEFAULT_UI_SCALE,
+        }
+        .clamp(MIN_UI_SCALE, MAX_UI_SCALE);
+        let pct = (next * 100.0).round() as i32;
+        if (next - self.config.ui.ui_scale).abs() > 0.001 {
+            let mut new_cfg = self.config.clone();
+            new_cfg.ui.ui_scale = next;
+            self.apply_and_save_config(new_cfg, false, None, window, cx);
+            if let Some(modal) = &self.settings_modal {
+                let cfg = self.config.clone();
+                let app = self.appearance.clone();
+                modal.update(cx, |m, cx| m.sync_config(cfg, app, window, cx));
+            }
+        }
+        self.show_toast(format!("UI 缩放：{pct}%"), window, cx);
+    }
+
     fn apply_appearance_everywhere(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.appearance = apply_appearance(&self.config.ui, Some(window), cx);
         self.colors = self.appearance.colors;
-        let c = self.colors;
         let app = self.appearance.clone();
-        self.search_view.update(cx, |sv, cx| sv.set_colors(c, cx));
+        self.search_view
+            .update(cx, |sv, cx| sv.set_appearance(app.clone(), cx));
+        if let Some(qo) = &self.quick_open {
+            qo.update(cx, |q, cx| q.set_appearance(app.clone(), cx));
+        }
         for pane in [&self.left_pane, &self.right_pane] {
             for tab in &pane.tabs {
                 match tab {
@@ -1456,7 +1486,7 @@ impl WorkbenchWindow {
                 activate_workspace_id,
             } => {
                 wb.apply_and_save_config(
-                    config.clone(),
+                    (**config).clone(),
                     *reload_active_workspace,
                     activate_workspace_id.clone(),
                     window,
@@ -1532,8 +1562,8 @@ impl WorkbenchWindow {
             .active_runtime()
             .map(|rt| Arc::clone(&rt.file_index))
             .unwrap_or_else(|| Arc::new(Vec::new()));
-        let colors = self.colors;
-        let modal = cx.new(|cx| QuickOpenModal::new(files, colors, window, cx));
+        let appearance = self.appearance.clone();
+        let modal = cx.new(|cx| QuickOpenModal::new(files, appearance, window, cx));
         let sub = cx.subscribe_in(&modal, window, |wb, _, ev, window, cx| match ev {
             QuickOpenEvent::Close => {
                 wb.quick_open = None;
@@ -1696,13 +1726,14 @@ impl WorkbenchWindow {
         );
 
         let titlebar_pl = if cfg!(target_os = "macos") && !is_fullscreen {
-            px(78.0)
+            px(78.0_f32.max(self.appearance.scale(78.0)))
         } else {
-            px(8.0)
+            px(self.appearance.scale(8.0))
         };
+        let tb_btn = px(self.appearance.scale(24.0));
 
         div()
-            .h(px(32.0))
+            .h(px(self.appearance.titlebar_height()))
             .w_full()
             .flex_shrink_0()
             .bg(rgb(c.sidebar))
@@ -1726,7 +1757,7 @@ impl WorkbenchWindow {
                     .child(
                         div()
                             .id("titlebar-toggle-sidebar")
-                            .size(px(24.0))
+                            .size(tb_btn)
                             .rounded(px(4.0))
                             .flex()
                             .items_center()
@@ -1756,7 +1787,7 @@ impl WorkbenchWindow {
                     .child(
                         div()
                             .id("titlebar-toggle-graph")
-                            .size(px(24.0))
+                            .size(tb_btn)
                             .rounded(px(4.0))
                             .border_1()
                             .border_color(if active_is_graph {
@@ -1788,7 +1819,7 @@ impl WorkbenchWindow {
                     .child(
                         div()
                             .id("titlebar-toggle-split")
-                            .size(px(24.0))
+                            .size(tb_btn)
                             .rounded(px(4.0))
                             .border_1()
                             .border_color(if self.split_open {
@@ -1833,8 +1864,10 @@ impl WorkbenchWindow {
 
     fn render_workspace_rail(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let c = self.colors;
+        let rail_w = px(self.appearance.rail_width());
+        let btn_sz = px(self.appearance.scale(34.0));
         div()
-            .w(px(48.0))
+            .w(rail_w)
             .flex_shrink_0()
             .h_full()
             .bg(rgb(c.sidebar))
@@ -1863,7 +1896,7 @@ impl WorkbenchWindow {
                         div()
                             .id(("ws-rail", i))
                             .relative()
-                            .size(px(34.0))
+                            .size(btn_sz)
                             .rounded(px(8.0))
                             .border_1()
                             .border_color(if is_active { rgb(c.primary) } else { rgb(c.border) })
@@ -1911,7 +1944,7 @@ impl WorkbenchWindow {
                     .child(
                         div()
                             .id("rail-add-workspace")
-                            .size(px(34.0))
+                            .size(btn_sz)
                             .rounded(px(8.0))
                             .border_1()
                             .border_color(rgb(c.border))
@@ -1943,7 +1976,7 @@ impl WorkbenchWindow {
                     .child(
                         div()
                             .id("rail-toggle-theme")
-                            .size(px(34.0))
+                            .size(btn_sz)
                             .rounded(px(8.0))
                             .border_1()
                             .border_color(gpui::transparent_black())
@@ -1965,7 +1998,7 @@ impl WorkbenchWindow {
                     .child(
                         div()
                             .id("rail-open-config")
-                            .size(px(34.0))
+                            .size(btn_sz)
                             .rounded(px(8.0))
                             .border_1()
                             .border_color(gpui::transparent_black())
@@ -2008,6 +2041,8 @@ impl WorkbenchWindow {
         let rid_split = repo_id.clone();
         let ent_toggle = entity.clone();
         let ent_split = entity;
+        let pill_h = px(self.appearance.scale(20.0));
+        let branch_max_w = px(self.appearance.scale(66.0));
 
         div()
             .ml_auto()
@@ -2018,7 +2053,7 @@ impl WorkbenchWindow {
             .child(
                 div()
                     .id((id_prefix, idx))
-                    .h(px(20.0))
+                    .h(pill_h)
                     .px_1p5()
                     .rounded(px(4.0))
                     .border_1()
@@ -2050,7 +2085,7 @@ impl WorkbenchWindow {
                         });
                     })
                     .child("⎇")
-                    .child(div().max_w(px(66.0)).truncate().child(branch))
+                    .child(div().max_w(branch_max_w).truncate().child(branch))
                     .when(dirty > 0, |d| {
                         d.child(
                             div()
@@ -2063,7 +2098,7 @@ impl WorkbenchWindow {
             .child(
                 div()
                     .id((split_prefix, idx))
-                    .h(px(20.0))
+                    .h(pill_h)
                     .px_1()
                     .rounded(px(4.0))
                     .bg(rgb(c.background))
@@ -2122,7 +2157,7 @@ impl WorkbenchWindow {
             .child(
                 // Tree Header
                 div()
-                    .h(px(36.0))
+                    .h(px(self.appearance.scale(36.0)))
                     .flex_shrink_0()
                     .px_2p5()
                     .bg(rgb(c.card))
@@ -2271,7 +2306,11 @@ impl WorkbenchWindow {
                         uniform_list("file-tree-list", row_count, move |range, _window, cx| {
                             let wb = ent_list.read(cx);
                             let c = wb.colors;
-                            let tree_row_h = wb.appearance.density.tree_row_height();
+                            let tree_row_h = wb.appearance.tree_row_height();
+                            let indent_step = wb.appearance.scale(12.0);
+                            let indent_base = wb.appearance.scale(6.0);
+                            let chevron_w = wb.appearance.scale(12.0);
+                            let file_pad = wb.appearance.scale(14.0);
                             let active_left_doc = wb
                                 .left_pane
                                 .active_tab()
@@ -2294,11 +2333,11 @@ impl WorkbenchWindow {
                                     let Some(node) = rt.visible_rows.get(idx) else {
                                         return div().h(px(tree_row_h)).into_any_element();
                                     };
-                                    let indent = (node.depth as f32) * 12.0 + 6.0;
+                                    let indent = (node.depth as f32) * indent_step + indent_base;
                                     if node.is_truncation_placeholder {
                                         return div()
                                             .h(px(tree_row_h))
-                                            .pl(px(indent + 12.0))
+                                            .pl(px(indent + chevron_w))
                                             .flex()
                                             .items_center()
                                             .text_color(rgb(c.warning))
@@ -2319,6 +2358,7 @@ impl WorkbenchWindow {
                                             .pl(px(indent))
                                             .pr_1p5()
                                             .rounded(px(4.0))
+                                            .text_size(rems(0.8125))
                                             .bg(if repo_active {
                                                 GitVeinColors::with_alpha(c.card, 0.8)
                                             } else {
@@ -2360,7 +2400,7 @@ impl WorkbenchWindow {
                                             })
                                             .child(
                                                 div()
-                                                    .w(px(12.0))
+                                                    .w(px(chevron_w))
                                                     .flex_shrink_0()
                                                     .text_color(rgb(c.muted_foreground))
                                                     .child(if node.expanded { "▾" } else { "▸" }),
@@ -2394,9 +2434,10 @@ impl WorkbenchWindow {
                                             .id(("tree-file", idx))
                                             .h(px(tree_row_h))
                                             .w_full()
-                                            .pl(px(indent + 14.0))
+                                            .pl(px(indent + file_pad))
                                             .pr_1p5()
                                             .rounded(px(4.0))
+                                            .text_size(rems(0.8125))
                                             .bg(if is_open {
                                                 rgb(c.card).into()
                                             } else {
@@ -2486,7 +2527,7 @@ impl WorkbenchWindow {
             .child(
                 // Footer
                 div()
-                    .h(px(26.0))
+                    .h(px(self.appearance.scale(26.0)))
                     .flex_shrink_0()
                     .px_2p5()
                     .border_t_1()
@@ -2548,7 +2589,7 @@ impl WorkbenchWindow {
             .child(
                 // Tab bar
                 div()
-                    .h(px(34.0))
+                    .h(px(self.appearance.scale(34.0)))
                     .flex_shrink_0()
                     .bg(rgb(c.sidebar))
                     .border_b_1()
@@ -2558,7 +2599,7 @@ impl WorkbenchWindow {
                     .items_center()
                     .justify_between()
                     .gap_1()
-                    .text_xs()
+                    .text_size(rems(0.8125))
                     .child(
                         div()
                             .id(("pane-tabs-scroll", side as usize))
@@ -2589,9 +2630,10 @@ impl WorkbenchWindow {
                                     TabItem::Document { title, .. } => title.clone(),
                                 };
                                 let id_key = (side as usize) * 10_000 + i;
+                                let tab_h = px(self.appearance.scale(26.0));
                                 div()
                                     .id(("pane-tab", id_key))
-                                    .h(px(26.0))
+                                    .h(tab_h)
                                     .px_2()
                                     .rounded_t(px(5.0))
                                     .border_t_1()
@@ -2702,9 +2744,15 @@ impl WorkbenchWindow {
             None => "UTF-8".to_string(),
         };
         let fallback_hint = matches!(self.watcher_mode, Some(WatchMode::GitOnlyFallback));
+        let scale_pct = (self.appearance.ui_scale * 100.0).round() as i32;
+        let shortcut_hint = if cfg!(target_os = "macos") {
+            "⌘P 快开 · ⌘⇧F 搜索 · ⌘G Graph · ⌘\\ 分屏 · ⌘, 设置 · ⌘±/0 缩放"
+        } else {
+            "Ctrl+P 快开 · Ctrl+Shift+F 搜索 · Ctrl+G Graph · Ctrl+\\ 分屏 · Ctrl+, 设置 · Ctrl+±/0 缩放"
+        };
 
         div()
-            .h(px(24.0))
+            .h(px(self.appearance.statusbar_height()))
             .w_full()
             .flex_shrink_0()
             .bg(rgb(c.sidebar))
@@ -2740,13 +2788,28 @@ impl WorkbenchWindow {
                                 .child("监听已降级为 .git 元数据模式"),
                         )
                     })
-                    .child(
-                        div()
-                            .truncate()
-                            .child("Ctrl+P 快开 · Ctrl+Shift+F 内容搜索 · Ctrl+G Git Graph · Ctrl+\\ 分屏 · Ctrl+B 侧栏"),
-                    ),
+                    .child(div().truncate().child(shortcut_hint)),
             )
-            .child(div().flex_shrink_0().child(active_info))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .flex_shrink_0()
+                    .when(scale_pct != 100, |d| {
+                        d.child(
+                            div()
+                                .px_1p5()
+                                .rounded(px(3.0))
+                                .bg(rgb(c.card))
+                                .border_1()
+                                .border_color(rgb(c.border))
+                                .text_color(rgb(c.foreground))
+                                .child(format!("{scale_pct}%")),
+                        )
+                    })
+                    .child(active_info),
+            )
     }
 }
 
@@ -2785,6 +2848,15 @@ impl Render for WorkbenchWindow {
             }))
             .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
                 this.open_settings(SettingsSection::Appearance, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ZoomIn, window, cx| {
+                this.adjust_ui_scale(Some(UI_SCALE_STEP), window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ZoomOut, window, cx| {
+                this.adjust_ui_scale(Some(-UI_SCALE_STEP), window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &ResetZoom, window, cx| {
+                this.adjust_ui_scale(None, window, cx);
             }))
             .on_action(cx.listener(|this, _: &QuickOpenFile, window, cx| {
                 this.open_quick_open(window, cx);

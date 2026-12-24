@@ -15,6 +15,10 @@ use thiserror::Error;
 
 pub const CONFIG_VERSION: u32 = 1;
 pub const ENV_CONFIG_PATH: &str = "GITVEIN_CONFIG_PATH";
+pub const DEFAULT_UI_SCALE: f32 = 1.0;
+pub const MIN_UI_SCALE: f32 = 0.80;
+pub const MAX_UI_SCALE: f32 = 1.50;
+pub const UI_SCALE_STEP: f32 = 0.05;
 
 pub const DEFAULT_EXCLUDE_DIRS: &[&str] = &[
     ".git",
@@ -210,8 +214,25 @@ impl AppConfig {
     /// Clamps numeric fields to safe bounds and trims blank optional strings.
     pub fn sanitize(&mut self) {
         self.version = CONFIG_VERSION;
-        self.ui.font_size = self.ui.font_size.clamp(10.0, 22.0);
-        self.ui.sidebar_width = self.ui.sidebar_width.clamp(180.0, 520.0);
+        let raw_scale = if self.ui.ui_scale.is_finite() {
+            self.ui.ui_scale
+        } else {
+            DEFAULT_UI_SCALE
+        };
+        self.ui.ui_scale =
+            (raw_scale.clamp(MIN_UI_SCALE, MAX_UI_SCALE) * 100.0).round() / 100.0;
+        let raw_font = if self.ui.font_size.is_finite() {
+            self.ui.font_size
+        } else {
+            13.0
+        };
+        self.ui.font_size = raw_font.clamp(10.0, 24.0);
+        let raw_sidebar = if self.ui.sidebar_width.is_finite() {
+            self.ui.sidebar_width
+        } else {
+            280.0
+        };
+        self.ui.sidebar_width = raw_sidebar.clamp(180.0, 520.0);
         if let Some(f) = &self.ui.ui_font_family {
             let trimmed = f.trim();
             if trimmed.is_empty() {
@@ -295,6 +316,7 @@ fn dedup_clean_strings(items: &[String]) -> Vec<String> {
 pub struct UiConfig {
     pub theme: ThemeMode,
     pub theme_preset: ThemePreset,
+    pub ui_scale: f32,
     pub ui_font_family: Option<String>,
     pub font_family: Option<String>,
     pub font_size: f32,
@@ -309,6 +331,7 @@ impl Default for UiConfig {
         Self {
             theme: ThemeMode::Dark,
             theme_preset: ThemePreset::Gitvein,
+            ui_scale: DEFAULT_UI_SCALE,
             ui_font_family: None,
             font_family: None,
             font_size: 13.0,
@@ -1029,20 +1052,31 @@ font_family = "   "
         let mut cfg: AppConfig = toml::from_str(legacy_toml).unwrap();
         assert_eq!(cfg.ui.theme, ThemeMode::Light);
         assert_eq!(cfg.ui.theme_preset, ThemePreset::Gitvein);
+        assert_eq!(cfg.ui.ui_scale, DEFAULT_UI_SCALE);
         assert_eq!(cfg.ui.density, UiDensity::Comfortable);
         assert_eq!(cfg.ui.ui_font_family, None);
 
+        cfg.ui.ui_scale = 2.75;
         cfg.discovery.max_depth = 0;
         cfg.discovery.max_dirs = 10;
         cfg.git.watch_debounce_ms = 5;
         cfg.sanitize();
 
-        assert_eq!(cfg.ui.font_size, 22.0);
+        assert_eq!(cfg.ui.ui_scale, MAX_UI_SCALE);
+        assert_eq!(cfg.ui.font_size, 24.0);
         assert_eq!(cfg.ui.sidebar_width, 180.0);
         assert_eq!(cfg.ui.font_family, None);
         assert_eq!(cfg.discovery.max_depth, 1);
         assert_eq!(cfg.discovery.max_dirs, 100);
         assert_eq!(cfg.git.watch_debounce_ms, 50);
+
+        cfg.ui.ui_scale = f32::NAN;
+        cfg.sanitize();
+        assert_eq!(cfg.ui.ui_scale, DEFAULT_UI_SCALE);
+
+        cfg.ui.ui_scale = 0.4;
+        cfg.sanitize();
+        assert_eq!(cfg.ui.ui_scale, MIN_UI_SCALE);
 
         let mut existing = HashSet::new();
         let id1 = WorkspaceConfig::unique_id("My Repo!", &existing);

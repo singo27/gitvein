@@ -119,15 +119,26 @@ fn main() {
 
         cx.on_action(|_: &Quit, cx| cx.quit());
         cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
-        cx.set_menus(vec![Menu {
-            name: "GitVein".into(),
-            items: vec![
-                MenuItem::action("Settings…", gitvein_ui::OpenSettings),
-                MenuItem::separator(),
-                MenuItem::action("Quit GitVein", Quit),
-            ],
-            disabled: false,
-        }]);
+        cx.set_menus(vec![
+            Menu {
+                name: "GitVein".into(),
+                items: vec![
+                    MenuItem::action("Settings…", gitvein_ui::OpenSettings),
+                    MenuItem::separator(),
+                    MenuItem::action("Quit GitVein", Quit),
+                ],
+                disabled: false,
+            },
+            Menu {
+                name: "View".into(),
+                items: vec![
+                    MenuItem::action("Zoom In", gitvein_ui::ZoomIn),
+                    MenuItem::action("Zoom Out", gitvein_ui::ZoomOut),
+                    MenuItem::action("Actual Size", gitvein_ui::ResetZoom),
+                ],
+                disabled: false,
+            },
+        ]);
         cx.activate(true);
 
         let window_bounds = session_state

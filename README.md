@@ -30,6 +30,7 @@ GitVein is designed for daily multi-repo inspection and lightweight document edi
 | Replace in document | `Ctrl+H` | `Cmd+Opt+F` |
 | Toggle Markdown preview/edit | `Ctrl+Shift+V` | `Cmd+Shift+V` |
 | Open Settings Center | `Ctrl+,` | `Cmd+,` |
+| Zoom In / Out / Reset UI | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | `Cmd+=` / `Cmd+-` / `Cmd+0` |
 | Dismiss modal / dropdown | `Esc` | `Esc` |
 
 ## Build & Run
@@ -80,7 +81,8 @@ version = 1
 [ui]
 theme = "dark"                      # "dark" | "light" | "system"
 theme_preset = "gitvein"            # "gitvein" | "tokyo_night" | "catppuccin" | "nord" | "one_dark" | "gruvbox" | "github" | "rose_pine"
-font_size = 13.0
+ui_scale = 1.0                      # 0.80..=1.50 (80%..150%)
+font_size = 13.0                    # Base code/Diff/Markdown font size (10..=24)
 density = "comfortable"             # "compact" | "comfortable" | "spacious"
 default_diff_mode = "side_by_side"  # "side_by_side" | "inline"
 default_inspector_pos = "bottom"    # "bottom" | "right"

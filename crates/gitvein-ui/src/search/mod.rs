@@ -11,7 +11,7 @@ use gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
     InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render, ScrollHandle,
     StatefulInteractiveElement as _, Styled, Subscription, Window, div,
-    prelude::FluentBuilder as _, px, rgb,
+    prelude::FluentBuilder as _, px, rems, rgb,
 };
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_component::Sizable;
@@ -21,7 +21,7 @@ use gitvein_search::{
 };
 use gitvein_workspace::DiscoveredRepo;
 
-use crate::theme::GitVeinColors;
+use crate::theme::{AppearanceSettings, GitVeinColors};
 
 /* ---------- Workspace Content Search View (`Ctrl+Shift+F`) ---------- */
 
@@ -44,6 +44,7 @@ pub struct ContentSearchView {
     roots: Vec<PathBuf>,
     repos: Vec<DiscoveredRepo>,
     exclude_dirs: Vec<String>,
+    appearance: AppearanceSettings,
     colors: GitVeinColors,
 
     query_input: Entity<InputState>,
@@ -81,10 +82,11 @@ impl ContentSearchView {
         roots: Vec<PathBuf>,
         repos: Vec<DiscoveredRepo>,
         exclude_dirs: Vec<String>,
-        colors: GitVeinColors,
+        appearance: AppearanceSettings,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let colors = appearance.colors;
         let query_input =
             cx.new(|cx| InputState::new(window, cx).placeholder("搜索当前工作区文件内容..."));
         let replace_input = cx.new(|cx| InputState::new(window, cx).placeholder("替换为..."));
@@ -113,6 +115,7 @@ impl ContentSearchView {
             roots,
             repos,
             exclude_dirs,
+            appearance,
             colors,
             query_input,
             replace_input,
@@ -134,8 +137,9 @@ impl ContentSearchView {
         }
     }
 
-    pub fn set_colors(&mut self, colors: GitVeinColors, cx: &mut Context<Self>) {
-        self.colors = colors;
+    pub fn set_appearance(&mut self, appearance: AppearanceSettings, cx: &mut Context<Self>) {
+        self.colors = appearance.colors;
+        self.appearance = appearance;
         cx.notify();
     }
 
@@ -607,17 +611,31 @@ impl Render for ContentSearchView {
                                                 }))
                                                 .child(
                                                     div()
-                                                        .w(px(28.0))
+                                                        .w(px(self.appearance.scale(30.0)))
                                                         .flex_shrink_0()
                                                         .text_right()
                                                         .text_color(rgb(c.muted_foreground))
                                                         .child(ln.to_string()),
                                                 )
-                                                .child(render_highlighted_preview(
-                                                    &m.line_preview,
-                                                    &m.highlight_ranges,
-                                                    c,
-                                                ))
+                                                .child(
+                                                    div()
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .text_size(px(
+                                                            self.appearance.effective_code_px
+                                                        ))
+                                                        .when_some(
+                                                            self.appearance
+                                                                .mono_font_family
+                                                                .clone(),
+                                                            |d, f| d.font_family(f),
+                                                        )
+                                                        .child(render_highlighted_preview(
+                                                            &m.line_preview,
+                                                            &m.highlight_ranges,
+                                                            c,
+                                                        )),
+                                                )
                                                 .child(
                                                     div()
                                                         .id(("sr-split", id_key))
@@ -712,6 +730,7 @@ pub struct QuickOpenModal {
     matches: Vec<QuickOpenMatch>,
     selected_idx: usize,
     input: Entity<InputState>,
+    appearance: AppearanceSettings,
     colors: GitVeinColors,
     scroll_handle: ScrollHandle,
     _subscriptions: Vec<Subscription>,
@@ -722,10 +741,11 @@ impl EventEmitter<QuickOpenEvent> for QuickOpenModal {}
 impl QuickOpenModal {
     pub fn new(
         files: Arc<Vec<IndexedFile>>,
-        colors: GitVeinColors,
+        appearance: AppearanceSettings,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let colors = appearance.colors;
         let input = cx.new(|cx| {
             InputState::new(window, cx).placeholder("模糊搜索当前工作区文件（含非 Git 共享文档）...")
         });
@@ -755,10 +775,17 @@ impl QuickOpenModal {
             matches,
             selected_idx: 0,
             input,
+            appearance,
             colors,
             scroll_handle: ScrollHandle::new(),
             _subscriptions: vec![sub],
         }
+    }
+
+    pub fn set_appearance(&mut self, appearance: AppearanceSettings, cx: &mut Context<Self>) {
+        self.colors = appearance.colors;
+        self.appearance = appearance;
+        cx.notify();
     }
 
     pub fn move_selection(&mut self, delta: isize, cx: &mut Context<Self>) {
@@ -815,8 +842,9 @@ impl Render for QuickOpenModal {
             .child(
                 div()
                     .id("quick-open-card")
-                    .w(px(620.0))
-                    .max_h(px(460.0))
+                    .w(px(self.appearance.scale(620.0)))
+                    .max_w(gpui::relative(0.92))
+                    .max_h(gpui::relative(0.80))
                     .rounded(px(8.0))
                     .bg(rgb(c.card))
                     .border_1()
@@ -844,7 +872,7 @@ impl Render for QuickOpenModal {
                                     .text_xs()
                                     .font_weight(gpui::FontWeight::MEDIUM)
                                     .flex_shrink_0()
-                                    .child("Ctrl+P"),
+                                    .child(if cfg!(target_os = "macos") { "⌘P" } else { "Ctrl+P" }),
                             )
                             .child(div().flex_1().child(Input::new(&self.input).small()))
                             .child(
@@ -884,6 +912,7 @@ impl Render for QuickOpenModal {
                                     .id(("qo-item", i))
                                     .px_2()
                                     .py_1p5()
+                                    .text_size(rems(0.8125))
                                     .rounded(px(4.0))
                                     .bg(if is_sel {
                                         GitVeinColors::with_alpha(c.primary, 0.18)

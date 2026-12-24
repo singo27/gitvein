@@ -623,7 +623,7 @@ impl DocumentView {
                         .child(
                             div()
                                 .id("doc-save-btn")
-                                .h(px(24.0))
+                                .h(px(self.appearance.scale(24.0)))
                                 .px_2()
                                 .rounded(px(4.0))
                                 .border_1()
@@ -805,7 +805,8 @@ impl Render for DocumentView {
                                     .min_h_0()
                                     .overflow_scroll()
                                     .p_4()
-                                    .text_size(px(self.appearance.font_size))
+                                    .text_size(px(self.appearance.effective_code_px))
+                                    .line_height(px(self.appearance.code_line_height_px))
                                     .when_some(self.appearance.mono_font_family.clone(), |d, f| {
                                         d.font_family(f)
                                     })
@@ -832,9 +833,9 @@ impl Render for DocumentView {
                             .min_h_0()
                             .overflow_y_scroll()
                             .p_6()
-                            .text_size(px(self.appearance.font_size))
+                            .text_size(px(self.appearance.effective_code_px))
                             .child(
-                                div().max_w(px(820.0)).child(
+                                div().max_w(px(self.appearance.scale(820.0))).child(
                                     TextView::markdown(md_id, current_text)
                                         .selectable(true),
                                 ),

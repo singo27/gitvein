@@ -22,6 +22,7 @@
 | [04-ui-layout-state.md](./sdd/04-ui-layout-state.md) | 32px 极简快捷键驱动顶栏、纯文件树 + 三位一体 Git Graph 开关（行内 `[⎇]` / `Ctrl+G` / Graph 内仓库下拉）、GPUI Entity 状态树、`DockArea` 多标签分屏与全套快捷键 |
 | [05-delivery-plan.md](./sdd/05-delivery-plan.md) | M0（环境验坑与垂直 Spike）→ M1（核心工作台 MVP）→ M2（全局内容搜索、会话持久化与跨平台打磨）逐项任务与退出门禁 |
 | [06-settings-themes-ci.md](./sdd/06-settings-themes-ci.md) | 主题与外观系统（8 套暗/亮双态预设 + 字体/字号/密度 + 系统跟随）、弹窗式设置中心（原生文件选择器 + 原子写回 `config.toml`）与跨平台 GitHub Actions 自动打包 |
+| [07-ui-scale-typography.md](./sdd/07-ui-scale-typography.md) | 全局 UI 缩放（`ui_scale` 80%–150% + `Cmd/Ctrl` 缩放快捷键）、独立代码/Diff 字号、标准 `1rem=16px` 字号层级、动态行高与 Graph Canvas 等比缩放 |
 
 ---
 

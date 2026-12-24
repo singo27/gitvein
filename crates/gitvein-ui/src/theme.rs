@@ -1,7 +1,9 @@
 //! Color palettes, typography, density, and `gpui-component` theme synchronization.
 
-use gitvein_config::{ThemeMode, ThemePreset, UiConfig, UiDensity};
-use gpui::{App, Hsla, SharedString, Window, px, rgb};
+use gitvein_config::{
+    DEFAULT_UI_SCALE, MAX_UI_SCALE, MIN_UI_SCALE, ThemeMode, ThemePreset, UiConfig, UiDensity,
+};
+use gpui::{App, Hsla, SharedString, Window, point, px, rgb};
 use gpui_component::{Theme, ThemeMode as ComponentThemeMode};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -29,7 +31,10 @@ pub struct GitVeinColors {
 #[derive(Debug, Clone)]
 pub struct AppearanceSettings {
     pub colors: GitVeinColors,
+    pub ui_scale: f32,
     pub font_size: f32,
+    pub effective_code_px: f32,
+    pub code_line_height_px: f32,
     pub ui_font_family: Option<SharedString>,
     pub mono_font_family: Option<SharedString>,
     pub density: UiDensity,
@@ -37,13 +42,87 @@ pub struct AppearanceSettings {
 
 impl Default for AppearanceSettings {
     fn default() -> Self {
+        Self::from_metrics(
+            DARK_COLORS,
+            DEFAULT_UI_SCALE,
+            13.0,
+            None,
+            None,
+            UiDensity::Comfortable,
+        )
+    }
+}
+
+impl AppearanceSettings {
+    pub fn from_metrics(
+        colors: GitVeinColors,
+        ui_scale: f32,
+        font_size: f32,
+        ui_font_family: Option<SharedString>,
+        mono_font_family: Option<SharedString>,
+        density: UiDensity,
+    ) -> Self {
+        let ui_scale = if ui_scale.is_finite() {
+            (ui_scale.clamp(MIN_UI_SCALE, MAX_UI_SCALE) * 100.0).round() / 100.0
+        } else {
+            DEFAULT_UI_SCALE
+        };
+        let font_size = if font_size.is_finite() {
+            font_size.clamp(10.0, 24.0)
+        } else {
+            13.0
+        };
+        let effective_code_px = (font_size * ui_scale).clamp(9.0, 36.0).round();
+        let code_line_height_px = (effective_code_px * 1.48).round().max(effective_code_px + 4.0);
         Self {
-            colors: DARK_COLORS,
-            font_size: 13.0,
-            ui_font_family: None,
-            mono_font_family: None,
-            density: UiDensity::Comfortable,
+            colors,
+            ui_scale,
+            font_size,
+            effective_code_px,
+            code_line_height_px,
+            ui_font_family,
+            mono_font_family,
+            density,
         }
+    }
+
+    #[inline]
+    pub fn scale(&self, base_px: f32) -> f32 {
+        (base_px * self.ui_scale).round()
+    }
+
+    #[inline]
+    pub fn rem_px(&self) -> f32 {
+        (16.0 * self.ui_scale).round()
+    }
+
+    #[inline]
+    pub fn titlebar_height(&self) -> f32 {
+        self.scale(32.0).max(30.0)
+    }
+
+    #[inline]
+    pub fn rail_width(&self) -> f32 {
+        self.scale(48.0).max(40.0)
+    }
+
+    #[inline]
+    pub fn statusbar_height(&self) -> f32 {
+        self.scale(24.0).max(20.0)
+    }
+
+    #[inline]
+    pub fn tree_row_height(&self) -> f32 {
+        let ui_text_px = 13.0 * self.ui_scale;
+        self.scale(self.density.tree_row_height())
+            .max((ui_text_px + 10.0).round())
+    }
+
+    #[inline]
+    pub fn graph_row_height(&self) -> f32 {
+        let ui_text_px = 13.0 * self.ui_scale;
+        self.scale(self.density.graph_row_height())
+            .max((ui_text_px + 12.0).round())
     }
 }
 
@@ -454,11 +533,11 @@ pub fn resolve_is_dark(mode: ThemeMode, window: Option<&Window>) -> bool {
     }
 }
 
-/// Applies theme mode, color preset, typography, and density to `gpui-component` and returns
-/// the resolved appearance snapshot for GitVein's custom views.
+/// Applies theme mode, color preset, UI scale, typography, and density to `gpui-component`
+/// and returns the resolved appearance snapshot for GitVein's custom views.
 pub fn apply_appearance(
     ui: &UiConfig,
-    window: Option<&mut Window>,
+    mut window: Option<&mut Window>,
     cx: &mut App,
 ) -> AppearanceSettings {
     let is_dark = resolve_is_dark(ui.theme, window.as_deref());
@@ -469,7 +548,6 @@ pub fn apply_appearance(
     };
 
     let colors = GitVeinColors::for_preset(ui.theme_preset, is_dark);
-    let font_size = ui.font_size.clamp(10.0, 22.0);
     let ui_font = ui
         .ui_font_family
         .as_deref()
@@ -483,9 +561,26 @@ pub fn apply_appearance(
         .filter(|s| !s.is_empty())
         .map(|s| SharedString::from(s.to_string()));
 
+    let settings = AppearanceSettings::from_metrics(
+        colors,
+        ui.ui_scale,
+        ui.font_size,
+        ui_font.clone(),
+        mono_font.clone(),
+        ui.density,
+    );
+
+    if let Some(win) = window.as_deref_mut() {
+        win.set_rem_size(px(settings.rem_px()));
+        if cfg!(target_os = "macos") {
+            let y = ((settings.titlebar_height() - 14.0) * 0.5).max(6.0);
+            win.set_traffic_light_position(point(px(12.0), px(y)));
+        }
+    }
+
     Theme::change(comp_mode, window, cx);
-    let ui_font_clone = ui_font.clone();
-    let mono_font_clone = mono_font.clone();
+    let rem_px = settings.rem_px();
+    let effective_code_px = settings.effective_code_px;
     Theme::update(cx, |theme| {
         let c = &mut theme.colors;
         c.background = rgb(colors.background).into();
@@ -525,23 +620,17 @@ pub fn apply_appearance(
         c.status_bar_border = rgb(colors.border).into();
         c.selection = GitVeinColors::with_alpha(colors.primary, 0.28);
 
-        theme.mono_font_size = px(font_size);
-        theme.font_size = px((font_size + 1.0).clamp(11.0, 24.0));
-        if let Some(f) = ui_font_clone {
+        theme.font_size = px(rem_px);
+        theme.mono_font_size = px(effective_code_px);
+        if let Some(f) = ui_font {
             theme.font_family = f;
         }
-        if let Some(f) = mono_font_clone {
+        if let Some(f) = mono_font {
             theme.mono_font_family = f;
         }
     });
 
-    AppearanceSettings {
-        colors,
-        font_size,
-        ui_font_family: ui_font,
-        mono_font_family: mono_font,
-        density: ui.density,
-    }
+    settings
 }
 
 #[cfg(test)]
@@ -562,5 +651,47 @@ mod tests {
                 assert_ne!(*color, 0);
             }
         }
+    }
+
+    #[test]
+    fn appearance_scaling_bounds_and_row_height_safety() {
+        let base = AppearanceSettings::from_metrics(
+            DARK_COLORS,
+            1.0,
+            13.0,
+            None,
+            None,
+            UiDensity::Comfortable,
+        );
+        assert_eq!(base.rem_px(), 16.0);
+        assert_eq!(base.effective_code_px, 13.0);
+        assert!(base.code_line_height_px >= base.effective_code_px + 4.0);
+        assert_eq!(base.tree_row_height(), 26.0);
+        assert_eq!(base.graph_row_height(), 28.0);
+
+        let zoomed = AppearanceSettings::from_metrics(
+            DARK_COLORS,
+            1.5,
+            20.0,
+            None,
+            None,
+            UiDensity::Compact,
+        );
+        assert_eq!(zoomed.rem_px(), 24.0);
+        assert_eq!(zoomed.effective_code_px, 30.0);
+        assert!(zoomed.code_line_height_px >= 44.0);
+        assert!(zoomed.tree_row_height() >= 30.0);
+        assert!(zoomed.graph_row_height() >= 32.0);
+
+        let small = AppearanceSettings::from_metrics(
+            DARK_COLORS,
+            0.8,
+            12.0,
+            None,
+            None,
+            UiDensity::Compact,
+        );
+        assert_eq!(small.titlebar_height(), 30.0);
+        assert_eq!(small.effective_code_px, 10.0);
     }
 }

@@ -112,6 +112,7 @@ hdiutil create \
   -imagekey zlib-level=9 \
   "$DMG_OUT"
 
+rm -rf "$DMG_STAGE"
 hdiutil verify "$DMG_OUT"
 echo "[package-macos] Created verified DMG: $DMG_OUT"
 ls -lh "$DMG_OUT"

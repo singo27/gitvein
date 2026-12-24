@@ -29,7 +29,15 @@ pub const MIN_GRAPH_COL_WIDTH: f32 = 64.0;
 pub const ROW_HEIGHT_PX: f32 = 28.0;
 
 pub fn graph_column_width(layout: &GraphLayout) -> f32 {
-    layout.column_width(LANE_INSET, LANE_SPACING, MIN_GRAPH_COL_WIDTH)
+    graph_column_width_scaled(layout, 1.0)
+}
+
+pub fn graph_column_width_scaled(layout: &GraphLayout, ui_scale: f32) -> f32 {
+    layout.column_width(
+        LANE_INSET * ui_scale,
+        LANE_SPACING * ui_scale,
+        MIN_GRAPH_COL_WIDTH * ui_scale,
+    )
 }
 
 struct LaneStroke {
@@ -38,10 +46,10 @@ struct LaneStroke {
 }
 
 impl LaneStroke {
-    fn new(scale: f32) -> Self {
+    fn new(scale: f32, ui_scale: f32) -> Self {
         Self {
             scale,
-            width: px((1.6 * scale).round().max(1.0) / scale),
+            width: px((1.6 * ui_scale * scale).round().max(1.0) / scale),
         }
     }
 
@@ -304,11 +312,12 @@ fn paint_ring(
     });
 }
 
-/// Renders one 28px-tall graph lane cell for `row_index` inside `uniform_list`.
+/// Renders one scaled graph lane cell for `row_index` inside `uniform_list`.
 pub fn render_graph_cell(
     layout: Arc<GraphLayout>,
     row_index: usize,
     width: f32,
+    ui_scale: f32,
     colors: GitVeinColors,
 ) -> impl IntoElement {
     canvas(
@@ -319,14 +328,16 @@ pub fn render_graph_cell(
             };
             let palette = colors.graph_colors;
             let mid = bounds.center().y;
-            let stroke = LaneStroke::new(window.scale_factor());
+            let stroke = LaneStroke::new(window.scale_factor(), ui_scale);
             let top = stroke.snap(bounds.top());
             let bottom = stroke.snap(bounds.bottom());
 
-            let natural_span = ((layout.max_lanes.saturating_sub(1)) as f32 * LANE_SPACING).max(1.0);
-            let avail_span = (width - LANE_INSET * 2.0 - 8.0).max(1.0);
-            let spacing = px(LANE_SPACING * (avail_span / natural_span).min(1.0));
-            let at = |lane: usize| stroke.center(bounds.left() + px(LANE_INSET) + spacing * lane as f32);
+            let lane_spacing = LANE_SPACING * ui_scale;
+            let lane_inset = LANE_INSET * ui_scale;
+            let natural_span = ((layout.max_lanes.saturating_sub(1)) as f32 * lane_spacing).max(1.0);
+            let avail_span = (width - lane_inset * 2.0 - 8.0 * ui_scale).max(1.0);
+            let spacing = px(lane_spacing * (avail_span / natural_span).min(1.0));
+            let at = |lane: usize| stroke.center(bounds.left() + px(lane_inset) + spacing * lane as f32);
 
             let row_color = palette[row.color_idx % palette.len()];
             let x = at(row.lane);
@@ -374,10 +385,10 @@ pub fn render_graph_cell(
                     paint_ring(
                         window,
                         point(x, mid),
-                        px(9.5),
+                        px(9.5 * ui_scale),
                         bg,
                         rgb(colors.warning).into(),
-                        px(1.8),
+                        px(1.8 * ui_scale),
                         true,
                     );
                 }
@@ -385,21 +396,21 @@ pub fn render_graph_cell(
                     paint_ring(
                         window,
                         point(x, mid),
-                        px(9.2),
+                        px(9.2 * ui_scale),
                         bg,
                         rgb(row_color).into(),
-                        px(2.0),
+                        px(2.0 * ui_scale),
                         false,
                     );
                 }
                 GraphNodeKind::Head => {
-                    paint_dot(window, point(x, mid), px(10.5), rgb(row_color).into());
-                    paint_dot(window, point(x, mid), px(6.8), bg);
-                    paint_dot(window, point(x, mid), px(3.8), rgb(row_color).into());
+                    paint_dot(window, point(x, mid), px(10.5 * ui_scale), rgb(row_color).into());
+                    paint_dot(window, point(x, mid), px(6.8 * ui_scale), bg);
+                    paint_dot(window, point(x, mid), px(3.8 * ui_scale), rgb(row_color).into());
                 }
                 GraphNodeKind::Normal => {
-                    paint_dot(window, point(x, mid), px(9.0), bg);
-                    paint_dot(window, point(x, mid), px(6.6), rgb(row_color).into());
+                    paint_dot(window, point(x, mid), px(9.0 * ui_scale), bg);
+                    paint_dot(window, point(x, mid), px(6.6 * ui_scale), rgb(row_color).into());
                 }
             }
         },
@@ -416,20 +427,22 @@ mod tests {
     #[test]
     fn curves_land_on_pixel_aligned_edges() {
         for scale in [1.0_f32, 1.25, 1.5, 2.0] {
-            let stroke = LaneStroke::new(scale);
-            let seam = stroke.snap(px(71.3));
-            let left = stroke.center(px(18.35));
-            let right = stroke.center(px(41.6));
-            for (start_x, end_x) in [(left, right), (right, left)] {
-                let path = stroke
-                    .branch_path(point(start_x, px(54.3)), point(end_x, seam))
-                    .unwrap();
-                let half = stroke.width / 2.0;
-                for edge in [end_x - half, end_x + half] {
-                    let device_x = f32::from(edge) * scale;
-                    assert!((device_x - device_x.round()).abs() < 0.001);
+            for ui_scale in [0.8_f32, 1.0, 1.25, 1.5] {
+                let stroke = LaneStroke::new(scale, ui_scale);
+                let seam = stroke.snap(px(71.3));
+                let left = stroke.center(px(18.35));
+                let right = stroke.center(px(41.6));
+                for (start_x, end_x) in [(left, right), (right, left)] {
+                    let path = stroke
+                        .branch_path(point(start_x, px(54.3)), point(end_x, seam))
+                        .unwrap();
+                    let half = stroke.width / 2.0;
+                    for edge in [end_x - half, end_x + half] {
+                        let device_x = f32::from(edge) * scale;
+                        assert!((device_x - device_x.round()).abs() < 0.001);
+                    }
+                    let _ = path;
                 }
-                let _ = path;
             }
         }
     }

@@ -6,13 +6,14 @@ use std::fs;
 use std::path::PathBuf;
 
 use gitvein_config::{
-    AppConfig, DEFAULT_EXCLUDE_DIRS, DiffMode, InspectorPos, ThemeMode, ThemePreset, UiDensity,
-    WorkspaceConfig, shorten_home_path,
+    AppConfig, DEFAULT_EXCLUDE_DIRS, DEFAULT_UI_SCALE, DiffMode, InspectorPos, MAX_UI_SCALE,
+    MIN_UI_SCALE, ThemeMode, ThemePreset, UI_SCALE_STEP, UiDensity, WorkspaceConfig,
+    shorten_home_path,
 };
 use gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement,
     MouseButton, PathPromptOptions, Render, ScrollHandle, Subscription, Window, div, prelude::*,
-    px, rgb,
+    px, rems, rgb,
 };
 use gpui_component::Sizable as _;
 use gpui_component::input::{Input, InputEvent, InputState};
@@ -61,7 +62,7 @@ impl SettingsSection {
 #[derive(Debug, Clone)]
 pub enum SettingsEvent {
     ConfigChanged {
-        config: AppConfig,
+        config: Box<AppConfig>,
         reload_active_workspace: bool,
         activate_workspace_id: Option<String>,
     },
@@ -267,7 +268,7 @@ impl SettingsModal {
     ) {
         self.config.sanitize();
         cx.emit(SettingsEvent::ConfigChanged {
-            config: self.config.clone(),
+            config: Box::new(self.config.clone()),
             reload_active_workspace,
             activate_workspace_id,
         });
@@ -540,14 +541,28 @@ impl SettingsModal {
     /* ---------- Section Renderers ---------- */
 
     fn render_appearance_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let c = self.appearance.colors;
+        let app = &self.appearance;
+        let c = app.colors;
         let is_dark_preview = c.is_dark;
         let current_mode = self.config.ui.theme;
         let current_preset = self.config.ui.theme_preset;
         let current_density = self.config.ui.density;
+        let ui_scale_pct = (self.config.ui.ui_scale * 100.0).round() as i32;
         let font_size = self.config.ui.font_size;
+        let effective_code_px = app.effective_code_px;
         let diff_mode = self.config.ui.default_diff_mode;
         let inspector_pos = self.config.ui.default_inspector_pos;
+        let preset_card_w = app.scale(142.0);
+        let zoom_hint = if cfg!(target_os = "macos") {
+            "整窗等比缩放（快捷键 ⌘= / ⌘- / ⌘0）"
+        } else {
+            "整窗等比缩放（快捷键 Ctrl+= / Ctrl+- / Ctrl+0）"
+        };
+        let code_size_label = if ui_scale_pct == 100 {
+            format!("{font_size:.0} px")
+        } else {
+            format!("{font_size:.0} px → {effective_code_px:.0} px")
+        };
 
         div()
             .flex()
@@ -605,7 +620,7 @@ impl SettingsModal {
                             let selected = current_preset == preset;
                             div()
                                 .id(("theme-preset-card", i))
-                                .w(px(142.0))
+                                .w(px(preset_card_w))
                                 .p_2()
                                 .rounded(px(7.0))
                                 .bg(rgb(pal.background))
@@ -684,32 +699,98 @@ impl SettingsModal {
                         })),
                 ),
             )
-            // 3. Density & Font size
+            // 3. UI Scale, Typography & Density
             .child(
                 section_block(
-                    "排版与界面密度",
-                    "调节代码/Diff 字号、列表行高以及界面/等宽字体",
+                    "UI 缩放、字号与界面密度",
+                    "UI 缩放等比缩放整窗界面与代码；代码字号独立控制编辑器、Diff 与 Markdown 基准大小",
                     c,
                 )
                 .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .justify_between()
-                        .gap_3()
+                    setting_row("全局 UI 缩放 (ui_scale)", zoom_hint, c).child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
+                            .child(stepper_btn("scale-dec", "−", c).on_click(cx.listener(
+                                |this, _, _, cx| {
+                                    let next = ((this.config.ui.ui_scale - UI_SCALE_STEP) * 100.0)
+                                        .round()
+                                        / 100.0;
+                                    this.config.ui.ui_scale = next.clamp(MIN_UI_SCALE, MAX_UI_SCALE);
+                                    this.emit_change(false, None, cx);
+                                },
+                            )))
+                            .child(
+                                div()
+                                    .w(px(app.scale(54.0)))
+                                    .text_center()
+                                    .text_xs()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(rgb(c.foreground))
+                                    .child(format!("{ui_scale_pct}%")),
+                            )
+                            .child(stepper_btn("scale-inc", "+", c).on_click(cx.listener(
+                                |this, _, _, cx| {
+                                    let next = ((this.config.ui.ui_scale + UI_SCALE_STEP) * 100.0)
+                                        .round()
+                                        / 100.0;
+                                    this.config.ui.ui_scale = next.clamp(MIN_UI_SCALE, MAX_UI_SCALE);
+                                    this.emit_change(false, None, cx);
+                                },
+                            )))
+                            .when(ui_scale_pct != 100, |d| {
+                                d.child(action_btn("scale-reset", "重置 100%", c).on_click(
+                                    cx.listener(|this, _, _, cx| {
+                                        this.config.ui.ui_scale = DEFAULT_UI_SCALE;
+                                        this.emit_change(false, None, cx);
+                                    }),
+                                ))
+                            }),
+                    ),
+                )
+                .child(
+                    setting_row(
+                        "代码 / Diff 基准字号 (font_size)",
+                        "基准 10–24 px，实际渲染按当前 UI 缩放比例联动",
+                        c,
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
+                            .child(stepper_btn("font-dec", "−", c).on_click(cx.listener(
+                                |this, _, _, cx| {
+                                    this.config.ui.font_size =
+                                        (this.config.ui.font_size - 1.0).clamp(10.0, 24.0);
+                                    this.emit_change(false, None, cx);
+                                },
+                            )))
+                            .child(
+                                div()
+                                    .min_w(px(app.scale(56.0)))
+                                    .px_1()
+                                    .text_center()
+                                    .text_xs()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(rgb(c.foreground))
+                                    .child(code_size_label),
+                            )
+                            .child(stepper_btn("font-inc", "+", c).on_click(cx.listener(
+                                |this, _, _, cx| {
+                                    this.config.ui.font_size =
+                                        (this.config.ui.font_size + 1.0).clamp(10.0, 24.0);
+                                    this.emit_change(false, None, cx);
+                                },
+                            ))),
+                    ),
+                )
+                .child(
+                    setting_row("列表行高密度", "控制文件树与 Commit 图谱列表行距疏密", c)
                         .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_2()
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(rgb(c.muted_foreground))
-                                        .child("列表密度"),
-                                )
-                                .children(UiDensity::ALL.into_iter().enumerate().map(|(i, d)| {
+                            div().flex().items_center().gap_1p5().children(
+                                UiDensity::ALL.into_iter().enumerate().map(|(i, d)| {
                                     seg_button(
                                         ("set-density", i),
                                         d.display_name(),
@@ -724,42 +805,8 @@ impl SettingsModal {
                                             }
                                         },
                                     ))
-                                })),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap_1p5()
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(rgb(c.muted_foreground))
-                                        .child("基础字号"),
-                                )
-                                .child(stepper_btn("font-dec", "−", c).on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        this.config.ui.font_size =
-                                            (this.config.ui.font_size - 1.0).clamp(10.0, 22.0);
-                                        this.emit_change(false, None, cx);
-                                    },
-                                )))
-                                .child(
-                                    div()
-                                        .w(px(50.0))
-                                        .text_center()
-                                        .text_xs()
-                                        .font_weight(gpui::FontWeight::SEMIBOLD)
-                                        .text_color(rgb(c.foreground))
-                                        .child(format!("{font_size:.0} px")),
-                                )
-                                .child(stepper_btn("font-inc", "+", c).on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        this.config.ui.font_size =
-                                            (this.config.ui.font_size + 1.0).clamp(10.0, 22.0);
-                                        this.emit_change(false, None, cx);
-                                    },
-                                ))),
+                                }),
+                            ),
                         ),
                 )
                 .child(
@@ -1068,13 +1115,13 @@ impl SettingsModal {
                                                             .rounded(px(3.0))
                                                             .bg(rgb(c.secondary))
                                                             .text_color(rgb(c.muted_foreground))
-                                                            .text_size(px(10.0))
+                                                            .text_size(rems(0.6875))
                                                             .child(shortcut_badge),
                                                     ),
                                             )
                                             .child(
                                                 div()
-                                                    .text_size(px(11.0))
+                                                    .text_size(rems(0.6875))
                                                     .text_color(rgb(c.muted_foreground))
                                                     .truncate()
                                                     .child(path_preview),
@@ -1951,9 +1998,9 @@ impl Render for SettingsModal {
             .child(
                 div()
                     .id("settings-modal-card")
-                    .w(px(820.0))
+                    .w(px(self.appearance.scale(820.0)))
                     .max_w(gpui::relative(0.94))
-                    .h(px(600.0))
+                    .h(px(self.appearance.scale(600.0)))
                     .max_h(gpui::relative(0.88))
                     .rounded(px(10.0))
                     .bg(rgb(c.card))
@@ -1967,7 +2014,7 @@ impl Render for SettingsModal {
                     // Header
                     .child(
                         div()
-                            .h(px(44.0))
+                            .h(px(self.appearance.scale(44.0)))
                             .flex_shrink_0()
                             .px_4()
                             .bg(rgb(c.sidebar))
@@ -2036,7 +2083,7 @@ impl Render for SettingsModal {
                             .overflow_hidden()
                             .child(
                                 div()
-                                    .w(px(176.0))
+                                    .w(px(self.appearance.scale(176.0)))
                                     .flex_shrink_0()
                                     .h_full()
                                     .bg(rgb(c.sidebar))
@@ -2049,9 +2096,10 @@ impl Render for SettingsModal {
                                     .children(SettingsSection::ALL.into_iter().enumerate().map(
                                         |(i, sec)| {
                                             let is_active = sec == active_section;
+                                            let nav_h = self.appearance.scale(32.0);
                                             div()
                                                 .id(("settings-nav", i))
-                                                .h(px(32.0))
+                                                .h(px(nav_h))
                                                 .px_2p5()
                                                 .rounded(px(6.0))
                                                 .bg(if is_active {
@@ -2112,7 +2160,7 @@ impl Render for SettingsModal {
                     // Footer
                     .child(
                         div()
-                            .h(px(40.0))
+                            .h(px(self.appearance.scale(40.0)))
                             .flex_shrink_0()
                             .px_4()
                             .bg(rgb(c.sidebar))
@@ -2187,14 +2235,14 @@ fn setting_row(title: &'static str, desc: &'static str, c: GitVeinColors) -> gpu
                 .gap_0p5()
                 .child(
                     div()
-                        .text_xs()
+                        .text_size(rems(0.8125))
                         .font_weight(gpui::FontWeight::MEDIUM)
                         .text_color(rgb(c.foreground))
                         .child(title),
                 )
                 .child(
                     div()
-                        .text_size(px(11.0))
+                        .text_size(rems(0.6875))
                         .text_color(rgb(c.muted_foreground))
                         .child(desc),
                 ),
@@ -2209,7 +2257,7 @@ fn seg_button(
 ) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
-        .h(px(26.0))
+        .py_1()
         .px_2p5()
         .rounded(px(5.0))
         .border_1()
@@ -2249,7 +2297,8 @@ fn stepper_btn(
 ) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
-        .size(px(24.0))
+        .min_w(rems(1.5))
+        .h(rems(1.5))
         .rounded(px(4.0))
         .border_1()
         .border_color(rgb(c.border))
@@ -2271,7 +2320,7 @@ fn action_btn(
 ) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
-        .h(px(26.0))
+        .py_1()
         .px_2p5()
         .rounded(px(5.0))
         .border_1()
@@ -2294,7 +2343,7 @@ fn primary_btn(
 ) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
-        .h(px(26.0))
+        .py_1()
         .px_3()
         .rounded(px(5.0))
         .bg(rgb(c.primary))
@@ -2316,9 +2365,9 @@ fn chip_tag(
 ) -> gpui::Stateful<gpui::Div> {
     div()
         .id(id)
-        .h(px(22.0))
+        .py_0p5()
         .px_2()
-        .rounded(px(11.0))
+        .rounded_full()
         .bg(rgb(c.background))
         .border_1()
         .border_color(rgb(c.border))

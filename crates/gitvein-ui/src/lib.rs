@@ -34,6 +34,9 @@ actions!(
         ToggleMarkdownMode,
         FocusGraphFilter,
         OpenSettings,
+        ZoomIn,
+        ZoomOut,
+        ResetZoom,
         DismissOverlay,
     ]
 );
@@ -65,6 +68,10 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("ctrl-h", ReplaceInDocument, None),
         KeyBinding::new("ctrl-shift-v", ToggleMarkdownMode, None),
         KeyBinding::new("ctrl-,", OpenSettings, None),
+        KeyBinding::new("ctrl-=", ZoomIn, None),
+        KeyBinding::new("ctrl-+", ZoomIn, None),
+        KeyBinding::new("ctrl--", ZoomOut, None),
+        KeyBinding::new("ctrl-0", ResetZoom, None),
         KeyBinding::new("escape", DismissOverlay, None),
         // macOS
         KeyBinding::new("cmd-p", QuickOpenFile, None),
@@ -90,6 +97,10 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("cmd-alt-f", ReplaceInDocument, None),
         KeyBinding::new("cmd-shift-v", ToggleMarkdownMode, None),
         KeyBinding::new("cmd-,", OpenSettings, None),
+        KeyBinding::new("cmd-=", ZoomIn, None),
+        KeyBinding::new("cmd-+", ZoomIn, None),
+        KeyBinding::new("cmd--", ZoomOut, None),
+        KeyBinding::new("cmd-0", ResetZoom, None),
     ]);
 }
 
