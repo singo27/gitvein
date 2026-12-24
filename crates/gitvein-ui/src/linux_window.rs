@@ -38,7 +38,7 @@ impl WindowFrame {
         let controls = window.window_controls();
         let mut buttons = cx
             .button_layout()
-            .unwrap_or_else(WindowButtonLayout::linux_default);
+            .unwrap_or_else(fallback_button_layout);
         for slot in buttons.left.iter_mut().chain(&mut buttons.right) {
             match slot {
                 Some(WindowButton::Minimize) if !controls.minimize || !window.is_minimizable() => {
@@ -168,6 +168,24 @@ impl WindowFrame {
             return root;
         };
         root.children(resize_edges(tiling).map(resize_handle))
+    }
+}
+
+fn fallback_button_layout() -> WindowButtonLayout {
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    {
+        WindowButtonLayout::linux_default()
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "freebsd")))]
+    {
+        WindowButtonLayout {
+            left: [None; 3],
+            right: [
+                Some(WindowButton::Minimize),
+                Some(WindowButton::Maximize),
+                Some(WindowButton::Close),
+            ],
+        }
     }
 }
 

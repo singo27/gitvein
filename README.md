@@ -11,6 +11,7 @@ GitVein is designed for daily multi-repo inspection and lightweight document edi
 - **Read-Only Git Graph Engine**: Powered by pure-Rust `git-graph-core` (`gix` + `imara-diff`) with GPU-rendered anti-aliased Bezier commit graphs, uncommitted working-tree row, branch/remote filtering, file history, commit-to-commit comparison, and unified / side-by-side diff inspection.
 - **Lightweight Code & Markdown Workbench**: Syntax-highlighted code editing (`gpui-component` + `syntect`), Markdown preview/edit toggle, dual split-pane docking, and external file-change conflict protection.
 - **Fast Search & Replace**: Fuzzy Quick Open (`nucleo-matcher` + `ignore`) and workspace-wide ripgrep content search (`grep-searcher` + `grep-regex`) with safe previewed replacement.
+- **Visual Settings Center & Themes (`Cmd+,` / `Ctrl+,`)**: Modal settings center with 8 built-in dark/light theme presets (`GitVein`, `Tokyo Night`, `Catppuccin`, `Nord`, `One Dark`, `Gruvbox`, `GitHub`, `Rosé Pine`), live OS appearance sync (`Dark` / `Light` / `System`), font & density controls, and native folder / `.code-workspace` pickers backed directly by symlink-safe `config.toml`.
 - **Symlink-Safe External Config**: Static config lives in `~/.config/gitvein/config.toml` (override via `GITVEIN_CONFIG_PATH`) and volatile session state in `~/.local/state/gitvein/state.json`. Atomic writes preserve symlinks for dotfiles management.
 
 ## Keyboard Shortcuts
@@ -28,6 +29,7 @@ GitVein is designed for daily multi-repo inspection and lightweight document edi
 | Find in document / filter Git Graph | `Ctrl+F` | `Cmd+F` |
 | Replace in document | `Ctrl+H` | `Cmd+Opt+F` |
 | Toggle Markdown preview/edit | `Ctrl+Shift+V` | `Cmd+Shift+V` |
+| Open Settings Center | `Ctrl+,` | `Cmd+,` |
 | Dismiss modal / dropdown | `Esc` | `Esc` |
 
 ## Build & Run
@@ -46,6 +48,21 @@ cargo build --release -p gitvein-app
 ./target/release/gitvein /path/to/project.code-workspace
 ```
 
+### Packaging & Releases
+
+```bash
+# macOS (.app + ad-hoc signed .dmg; auto-falls back to runtime_shaders if Xcode Metal toolchain is absent)
+./scripts/package-macos.sh
+
+# Linux (.tar.gz + .deb)
+./scripts/package-linux.sh
+
+# Windows (portable .zip)
+pwsh -File scripts/package-windows.ps1
+```
+
+Pushing a `v*` tag triggers [`.github/workflows/release.yml`](.github/workflows/release.yml) to build and publish macOS (ARM64 + x86_64, ad-hoc signed `.dmg`), Linux (`.tar.gz` + `.deb`), and Windows (`.zip`) release artifacts with `SHA256SUMS.txt`.
+
 ### Run Tests & Lints
 
 ```bash
@@ -61,8 +78,10 @@ On first launch, GitVein creates `~/.config/gitvein/config.toml` (or the path sp
 version = 1
 
 [ui]
-theme = "dark"                  # "dark" | "light" | "system"
+theme = "dark"                      # "dark" | "light" | "system"
+theme_preset = "gitvein"            # "gitvein" | "tokyo_night" | "catppuccin" | "nord" | "one_dark" | "gruvbox" | "github" | "rose_pine"
 font_size = 13.0
+density = "comfortable"             # "compact" | "comfortable" | "spacious"
 default_diff_mode = "side_by_side"  # "side_by_side" | "inline"
 default_inspector_pos = "bottom"    # "bottom" | "right"
 sidebar_width = 280.0

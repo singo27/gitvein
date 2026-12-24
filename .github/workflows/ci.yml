@@ -1,0 +1,67 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check-and-test:
+    name: Test & Clippy (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-22.04, macos-14, windows-latest]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux GUI build dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config \
+            libwayland-dev \
+            libxkbcommon-dev \
+            libxkbcommon-x11-dev \
+            libxcb1-dev \
+            libxcb-render0-dev \
+            libxcb-shape0-dev \
+            libxcb-xfixes0-dev \
+            libfontconfig1-dev \
+            libvulkan-dev
+
+      - name: Setup Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+
+      - name: Cache Cargo artifacts
+        uses: Swatinem/rust-cache@v2
+
+      - name: Run workspace unit tests
+        shell: bash
+        run: |
+          if [[ "${RUNNER_OS}" == "macOS" ]] && ! xcrun -sdk macosx metal --version >/dev/null 2>&1; then
+            cargo test --workspace --exclude gitvein-app
+            cargo test -p gitvein-app --features gpui_platform/runtime_shaders
+          else
+            cargo test --workspace
+          fi
+
+      - name: Run Clippy lints
+        shell: bash
+        run: |
+          if [[ "${RUNNER_OS}" == "macOS" ]] && ! xcrun -sdk macosx metal --version >/dev/null 2>&1; then
+            cargo clippy --workspace --exclude gitvein-app --all-targets -- -D warnings
+            cargo clippy -p gitvein-app --all-targets --features gpui_platform/runtime_shaders -- -D warnings
+          else
+            cargo clippy --workspace --all-targets -- -D warnings
+          fi

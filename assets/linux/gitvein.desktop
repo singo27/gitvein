@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=GitVein
+GenericName=Git Graph & Workspace Workbench
+Comment=Fast, lightweight, read-only Git graph viewer and multi-workspace code/Markdown workbench
+Exec=gitvein %F
+Icon=gitvein
+Terminal=false
+Categories=Development;RevisionControl;TextEditor;
+StartupWMClass=gitvein
+Keywords=git;graph;diff;markdown;workspace;

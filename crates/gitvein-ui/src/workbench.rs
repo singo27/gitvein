@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use gpui::{
     App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement as _,
-    IntoElement, MouseButton, MouseMoveEvent, ParentElement as _, Render,
+    IntoElement, MouseButton, MouseMoveEvent, ParentElement as _, PathPromptOptions, Render,
     StatefulInteractiveElement as _, Styled, Subscription, Task, UniformListScrollHandle, Window,
     div, prelude::FluentBuilder as _, px, rgb, uniform_list,
 };
@@ -17,7 +17,8 @@ use gpui_component::{h_resizable, resizable_panel};
 use tracing::{info, warn};
 use gitvein_config::{
     AppConfig, AppSessionState, PersistedTab, ResolvedRoot, ThemeMode, WindowBoundsState,
-    WorkspaceConfig, WorkspaceSessionState, load_config, save_session_state,
+    WorkspaceConfig, WorkspaceSessionState, load_config, save_config, save_session_state,
+    shorten_home_path,
 };
 use gitvein_git::{GitService, RepoSummary};
 use gitvein_search::{IndexedFile, build_file_index, build_replace_regex, replace_in_files};
@@ -31,13 +32,14 @@ use crate::editor::{DocumentEvent, DocumentView};
 use crate::git_graph::{GitGraphEvent, GitGraphView, RepoOption};
 use crate::linux_window::WindowFrame;
 use crate::search::{ContentSearchEvent, ContentSearchView, QuickOpenEvent, QuickOpenModal};
-use crate::theme::{GitVeinColors, apply_theme_mode};
+use crate::settings::{SettingsEvent, SettingsModal, SettingsSection};
+use crate::theme::{AppearanceSettings, GitVeinColors, apply_appearance};
 use crate::{
     CloseActiveTab, DismissOverlay, FindInDocument, FocusGraphFilter, OpenContentSearch,
-    QuickOpenFile, ReplaceInDocument, SaveDocument, SwitchWorkspace1, SwitchWorkspace2,
-    SwitchWorkspace3, SwitchWorkspace4, SwitchWorkspace5, SwitchWorkspace6, SwitchWorkspace7,
-    SwitchWorkspace8, SwitchWorkspace9, ToggleGitGraph, ToggleMarkdownMode, ToggleSidebar,
-    ToggleSplitPane,
+    OpenSettings, QuickOpenFile, ReplaceInDocument, SaveDocument, SwitchWorkspace1,
+    SwitchWorkspace2, SwitchWorkspace3, SwitchWorkspace4, SwitchWorkspace5, SwitchWorkspace6,
+    SwitchWorkspace7, SwitchWorkspace8, SwitchWorkspace9, ToggleGitGraph, ToggleMarkdownMode,
+    ToggleSidebar, ToggleSplitPane,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -215,7 +217,7 @@ pub struct WorkbenchWindow {
     state_path: PathBuf,
     config: AppConfig,
     session_state: AppSessionState,
-    theme_mode: ThemeMode,
+    appearance: AppearanceSettings,
     colors: GitVeinColors,
 
     active_workspace_id: String,
@@ -232,6 +234,8 @@ pub struct WorkbenchWindow {
     search_view: Entity<ContentSearchView>,
     quick_open: Option<Entity<QuickOpenModal>>,
     _quick_open_sub: Option<Subscription>,
+    settings_modal: Option<Entity<SettingsModal>>,
+    _settings_sub: Option<Subscription>,
 
     watcher: Option<WorkspaceWatcher>,
     watcher_mode: Option<WatchMode>,
@@ -258,13 +262,14 @@ impl WorkbenchWindow {
     pub fn new(
         config_path: PathBuf,
         state_path: PathBuf,
-        config: AppConfig,
+        mut config: AppConfig,
         session_state: AppSessionState,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let theme_mode = config.ui.theme;
-        let colors = apply_theme_mode(theme_mode, Some(window), cx);
+        config.sanitize();
+        let appearance = apply_appearance(&config.ui, Some(window), cx);
+        let colors = appearance.colors;
         let git_service = Arc::new(GitService::new(config.git.max_diff_file_bytes));
 
         let active_workspace_id = session_state
@@ -309,13 +314,19 @@ impl WorkbenchWindow {
             }
         });
 
+        let appearance_sub = cx.observe_window_appearance(window, |this, window, cx| {
+            if this.config.ui.theme == ThemeMode::System {
+                this.apply_appearance_everywhere(window, cx);
+            }
+        });
+
         let sidebar_open = session_state.sidebar_open;
         let mut wb = Self {
             config_path,
             state_path,
             config,
             session_state,
-            theme_mode,
+            appearance,
             colors,
             active_workspace_id: active_workspace_id.clone(),
             runtimes: HashMap::new(),
@@ -329,6 +340,8 @@ impl WorkbenchWindow {
             search_view,
             quick_open: None,
             _quick_open_sub: None,
+            settings_modal: None,
+            _settings_sub: None,
             watcher: None,
             watcher_mode: None,
             _watcher_task: None,
@@ -339,7 +352,7 @@ impl WorkbenchWindow {
             tree_scroll: UniformListScrollHandle::new(),
             window_frame: WindowFrame::default(),
             focus_handle: cx.focus_handle(),
-            _subscriptions: vec![search_sub],
+            _subscriptions: vec![search_sub, appearance_sub],
         };
 
         // Ensure global shortcuts (Ctrl+P, Ctrl+G, Ctrl+Shift+F, Ctrl+1..9) work immediately on startup.
@@ -1020,7 +1033,7 @@ impl WorkbenchWindow {
 
         let title = repo.name.clone();
         let git_service = Arc::clone(&self.git_service);
-        let colors = self.colors;
+        let appearance = self.appearance.clone();
         let initial_batch = self.config.git.initial_commit_batch;
         let page_size = self.config.git.commit_page_size;
         let diff_mode = self.config.ui.default_diff_mode;
@@ -1032,7 +1045,7 @@ impl WorkbenchWindow {
                 children,
                 opts,
                 git_service,
-                colors,
+                appearance,
                 initial_batch,
                 page_size,
                 diff_mode,
@@ -1188,7 +1201,7 @@ impl WorkbenchWindow {
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
             .unwrap_or_else(|| rel_path.clone());
-        let colors = self.colors;
+        let appearance = self.appearance.clone();
         let path_for_doc = canonical.clone();
 
         let view = cx.new(|cx| {
@@ -1197,7 +1210,7 @@ impl WorkbenchWindow {
                 rel_path,
                 repo_id,
                 repo_name,
-                colors,
+                appearance,
                 force_edit,
                 jump_line,
                 window,
@@ -1236,41 +1249,112 @@ impl WorkbenchWindow {
 
     fn hot_reload_config(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         match load_config(&self.config_path) {
-            Ok(new_cfg) => {
-                self.config = new_cfg;
-                let valid_ids: HashSet<String> = self
-                    .config
-                    .workspaces
-                    .iter()
-                    .map(|w| w.id.clone())
-                    .collect();
-                self.runtimes.retain(|k, _| valid_ids.contains(k));
-                let new_theme = self.config.ui.theme;
-                if new_theme != self.theme_mode {
-                    self.theme_mode = new_theme;
-                    self.apply_colors_everywhere(window, cx);
+            Ok(mut new_cfg) => {
+                new_cfg.sanitize();
+                self.apply_config_in_memory(new_cfg, true, None, window, cx);
+                if let Some(modal) = &self.settings_modal {
+                    let cfg = self.config.clone();
+                    let app = self.appearance.clone();
+                    modal.update(cx, |m, cx| m.sync_config(cfg, app, window, cx));
                 }
-                if !self
-                    .config
-                    .workspaces
-                    .iter()
-                    .any(|w| w.id == self.active_workspace_id)
-                {
-                    if let Some(first) = self.config.workspaces.first() {
-                        self.active_workspace_id = first.id.clone();
-                    }
-                }
-                let active_id = self.active_workspace_id.clone();
-                if !active_id.is_empty() {
-                    self.load_workspace(active_id, false, window, cx);
-                }
-                self.preload_rail_dirty_dots(window, cx);
                 self.show_toast("config.toml 已热重载", window, cx);
             }
             Err(err) => {
                 self.show_toast(format!("config.toml 解析失败: {err}"), window, cx);
             }
         }
+    }
+
+    fn apply_and_save_config(
+        &mut self,
+        mut new_cfg: AppConfig,
+        reload_active_workspace: bool,
+        activate_workspace_id: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        new_cfg.sanitize();
+        if let Err(err) = save_config(&self.config_path, &new_cfg) {
+            warn!("failed to save config.toml: {err}");
+            self.show_toast(format!("保存 config.toml 失败: {err}"), window, cx);
+            return;
+        }
+        self.apply_config_in_memory(
+            new_cfg,
+            reload_active_workspace,
+            activate_workspace_id,
+            window,
+            cx,
+        );
+    }
+
+    fn apply_config_in_memory(
+        &mut self,
+        new_cfg: AppConfig,
+        reload_active_workspace: bool,
+        activate_workspace_id: Option<String>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let diff_limit_changed =
+            self.config.git.max_diff_file_bytes != new_cfg.git.max_diff_file_bytes;
+        let page_size_changed = self.config.git.commit_page_size != new_cfg.git.commit_page_size;
+
+        self.config = new_cfg;
+        let valid_ids: HashSet<String> = self
+            .config
+            .workspaces
+            .iter()
+            .map(|w| w.id.clone())
+            .collect();
+        self.runtimes.retain(|k, _| valid_ids.contains(k));
+
+        if diff_limit_changed {
+            self.git_service = Arc::new(GitService::new(self.config.git.max_diff_file_bytes));
+        }
+        if diff_limit_changed || page_size_changed {
+            let svc = Arc::clone(&self.git_service);
+            let page_size = self.config.git.commit_page_size;
+            for pane in [&self.left_pane, &self.right_pane] {
+                for tab in &pane.tabs {
+                    if let TabItem::GitGraph { view, .. } = tab {
+                        view.update(cx, |v, cx| {
+                            v.update_git_preferences(Arc::clone(&svc), page_size, cx);
+                        });
+                    }
+                }
+            }
+        }
+
+        self.apply_appearance_everywhere(window, cx);
+
+        if let Some(target_id) = activate_workspace_id {
+            if valid_ids.contains(&target_id) {
+                self.active_workspace_id = target_id.clone();
+                self.load_workspace(target_id, false, window, cx);
+                self.preload_rail_dirty_dots(window, cx);
+                return;
+            }
+        }
+
+        if !valid_ids.contains(&self.active_workspace_id) {
+            if let Some(first) = self.config.workspaces.first() {
+                self.active_workspace_id = first.id.clone();
+                let id = self.active_workspace_id.clone();
+                self.load_workspace(id, false, window, cx);
+            } else {
+                self.active_workspace_id.clear();
+                self.watcher = None;
+                self.watcher_mode = None;
+                self._watcher_task = None;
+            }
+        } else if reload_active_workspace && !self.active_workspace_id.is_empty() {
+            let active_id = self.active_workspace_id.clone();
+            self.load_workspace(active_id, false, window, cx);
+        }
+
+        self.preload_rail_dirty_dots(window, cx);
+        cx.notify();
     }
 
     fn close_tab(&mut self, side: PaneSide, idx: usize, cx: &mut Context<Self>) {
@@ -1311,27 +1395,136 @@ impl WorkbenchWindow {
     }
 
     fn toggle_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.theme_mode = if self.colors.is_dark {
+        let next_mode = if self.colors.is_dark {
             ThemeMode::Light
         } else {
             ThemeMode::Dark
         };
-        self.apply_colors_everywhere(window, cx);
+        let mut new_cfg = self.config.clone();
+        new_cfg.ui.theme = next_mode;
+        self.apply_and_save_config(new_cfg, false, None, window, cx);
+        if let Some(modal) = &self.settings_modal {
+            let cfg = self.config.clone();
+            let app = self.appearance.clone();
+            modal.update(cx, |m, cx| m.sync_config(cfg, app, window, cx));
+        }
     }
 
-    fn apply_colors_everywhere(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.colors = apply_theme_mode(self.theme_mode, Some(window), cx);
+    fn apply_appearance_everywhere(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.appearance = apply_appearance(&self.config.ui, Some(window), cx);
+        self.colors = self.appearance.colors;
         let c = self.colors;
+        let app = self.appearance.clone();
         self.search_view.update(cx, |sv, cx| sv.set_colors(c, cx));
         for pane in [&self.left_pane, &self.right_pane] {
             for tab in &pane.tabs {
                 match tab {
-                    TabItem::GitGraph { view, .. } => view.update(cx, |v, cx| v.set_colors(c, cx)),
-                    TabItem::Document { view, .. } => view.update(cx, |v, cx| v.set_colors(c, cx)),
+                    TabItem::GitGraph { view, .. } => {
+                        view.update(cx, |v, cx| v.set_appearance(app.clone(), cx))
+                    }
+                    TabItem::Document { view, .. } => {
+                        view.update(cx, |v, cx| v.set_appearance(app.clone(), cx))
+                    }
                 }
             }
         }
+        if let Some(modal) = &self.settings_modal {
+            modal.update(cx, |m, cx| m.set_appearance(app, cx));
+        }
         cx.notify();
+    }
+
+    fn open_settings(
+        &mut self,
+        initial_section: SettingsSection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.quick_open = None;
+        self._quick_open_sub = None;
+        let cfg = self.config.clone();
+        let cfg_path = self.config_path.clone();
+        let state_path = self.state_path.clone();
+        let app = self.appearance.clone();
+        let modal = cx.new(|cx| {
+            SettingsModal::new(initial_section, cfg, cfg_path, state_path, app, window, cx)
+        });
+        let sub = cx.subscribe_in(&modal, window, |wb, _, ev, window, cx| match ev {
+            SettingsEvent::ConfigChanged {
+                config,
+                reload_active_workspace,
+                activate_workspace_id,
+            } => {
+                wb.apply_and_save_config(
+                    config.clone(),
+                    *reload_active_workspace,
+                    activate_workspace_id.clone(),
+                    window,
+                    cx,
+                );
+            }
+            SettingsEvent::OpenRawConfig => {
+                wb.settings_modal = None;
+                wb._settings_sub = None;
+                let p = wb.config_path.clone();
+                wb.open_document(p, Some(wb.active_pane), true, None, window, cx);
+            }
+            SettingsEvent::ReloadFromDisk => {
+                wb.hot_reload_config(window, cx);
+            }
+            SettingsEvent::Close => {
+                wb.settings_modal = None;
+                wb._settings_sub = None;
+                window.focus(&wb.focus_handle, cx);
+                cx.notify();
+            }
+        });
+        self.settings_modal = Some(modal);
+        self._settings_sub = Some(sub);
+        cx.notify();
+    }
+
+    fn prompt_quick_add_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: true,
+            prompt: Some("选择工作区文件夹".into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await {
+                let _ = this.update_in(cx, |wb, window, cx| {
+                    let mut new_cfg = wb.config.clone();
+                    let mut existing: HashSet<String> =
+                        new_cfg.workspaces.iter().map(|w| w.id.clone()).collect();
+                    let mut last_id = None;
+                    for path in paths {
+                        let name = path
+                            .file_name()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or_else(|| "Workspace".to_string());
+                        let id = WorkspaceConfig::unique_id(&name, &existing);
+                        existing.insert(id.clone());
+                        new_cfg.workspaces.push(WorkspaceConfig {
+                            id: id.clone(),
+                            name,
+                            short_label: None,
+                            roots: vec![shorten_home_path(&path)],
+                            code_workspace: None,
+                            max_depth: None,
+                            exclude_dirs: Vec::new(),
+                        });
+                        last_id = Some(id);
+                    }
+                    if let Some(id) = last_id {
+                        wb.apply_and_save_config(new_cfg, true, Some(id), window, cx);
+                        wb.show_toast("已添加工作区并保存至 config.toml", window, cx);
+                    }
+                });
+            }
+        })
+        .detach();
     }
 
     fn open_quick_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1455,7 +1648,7 @@ impl WorkbenchWindow {
 
     /* ---------- Renderers ---------- */
 
-    fn render_titlebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render_titlebar(&self, is_fullscreen: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let c = self.colors;
         let ws_name = self
             .active_ws_config()
@@ -1502,6 +1695,12 @@ impl WorkbenchWindow {
                 ),
         );
 
+        let titlebar_pl = if cfg!(target_os = "macos") && !is_fullscreen {
+            px(78.0)
+        } else {
+            px(8.0)
+        };
+
         div()
             .h(px(32.0))
             .w_full()
@@ -1509,7 +1708,8 @@ impl WorkbenchWindow {
             .bg(rgb(c.sidebar))
             .border_b_1()
             .border_color(rgb(c.border))
-            .px_2()
+            .pl(titlebar_pl)
+            .pr_2()
             .flex()
             .items_center()
             .justify_between()
@@ -1707,7 +1907,31 @@ impl WorkbenchWindow {
                                         .border_color(rgb(c.sidebar)),
                                 )
                             })
-                    })),
+                    }))
+                    .child(
+                        div()
+                            .id("rail-add-workspace")
+                            .size(px(34.0))
+                            .rounded(px(8.0))
+                            .border_1()
+                            .border_color(rgb(c.border))
+                            .bg(gpui::transparent_black())
+                            .text_color(rgb(c.muted_foreground))
+                            .hover(move |s| {
+                                s.border_color(rgb(c.primary))
+                                    .bg(rgb(c.card))
+                                    .text_color(rgb(c.foreground))
+                            })
+                            .text_sm()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.prompt_quick_add_workspace(window, cx);
+                            }))
+                            .child("+"),
+                    ),
             )
             .child(
                 div()
@@ -1756,15 +1980,7 @@ impl WorkbenchWindow {
                             .justify_center()
                             .cursor_pointer()
                             .on_click(cx.listener(|this, _, window, cx| {
-                                let cfg_path = this.config_path.clone();
-                                this.open_document(
-                                    cfg_path,
-                                    Some(this.active_pane),
-                                    true,
-                                    None,
-                                    window,
-                                    cx,
-                                );
+                                this.open_settings(SettingsSection::Appearance, window, cx);
                             }))
                             .child("⚙"),
                     ),
@@ -1999,7 +2215,22 @@ impl WorkbenchWindow {
                     .flex()
                     .flex_col()
                     .gap_2()
-                    .child("尚未配置工作区，点击左下角 ⚙ 编辑 config.toml")
+                    .child("尚未配置工作区，点击左侧 + 或打开设置中心添加文件夹 / .code-workspace")
+                    .child(
+                        div()
+                            .id("empty-open-settings")
+                            .px_2p5()
+                            .py_1p5()
+                            .rounded(px(5.0))
+                            .bg(rgb(c.primary))
+                            .text_color(rgb(c.primary_foreground))
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_settings(SettingsSection::Workspaces, window, cx);
+                            }))
+                            .child("打开设置 / 添加工作区"),
+                    )
                     .child(
                         div()
                             .id("empty-open-config")
@@ -2009,7 +2240,8 @@ impl WorkbenchWindow {
                             .bg(rgb(c.card))
                             .border_1()
                             .border_color(rgb(c.border))
-                            .text_color(rgb(c.foreground))
+                            .text_color(rgb(c.muted_foreground))
+                            .hover(move |s| s.text_color(rgb(c.foreground)))
                             .cursor_pointer()
                             .on_click(cx.listener(|this, _, window, cx| {
                                 let p = this.config_path.clone();
@@ -2022,7 +2254,7 @@ impl WorkbenchWindow {
                                     cx,
                                 );
                             }))
-                            .child("打开 config.toml"),
+                            .child("编辑 config.toml"),
                     )
                     .into_any_element()
             } else {
@@ -2039,6 +2271,7 @@ impl WorkbenchWindow {
                         uniform_list("file-tree-list", row_count, move |range, _window, cx| {
                             let wb = ent_list.read(cx);
                             let c = wb.colors;
+                            let tree_row_h = wb.appearance.density.tree_row_height();
                             let active_left_doc = wb
                                 .left_pane
                                 .active_tab()
@@ -2059,12 +2292,12 @@ impl WorkbenchWindow {
                             range
                                 .map(|idx| {
                                     let Some(node) = rt.visible_rows.get(idx) else {
-                                        return div().h(px(26.0)).into_any_element();
+                                        return div().h(px(tree_row_h)).into_any_element();
                                     };
                                     let indent = (node.depth as f32) * 12.0 + 6.0;
                                     if node.is_truncation_placeholder {
                                         return div()
-                                            .h(px(26.0))
+                                            .h(px(tree_row_h))
                                             .pl(px(indent + 12.0))
                                             .flex()
                                             .items_center()
@@ -2081,7 +2314,7 @@ impl WorkbenchWindow {
                                         let ent_dir = ent_list.clone();
                                         div()
                                             .id(("tree-dir", idx))
-                                            .h(px(26.0))
+                                            .h(px(tree_row_h))
                                             .w_full()
                                             .pl(px(indent))
                                             .pr_1p5()
@@ -2159,7 +2392,7 @@ impl WorkbenchWindow {
                                         let ent_split = ent_list.clone();
                                         div()
                                             .id(("tree-file", idx))
-                                            .h(px(26.0))
+                                            .h(px(tree_row_h))
                                             .w_full()
                                             .pl(px(indent + 14.0))
                                             .pr_1p5()
@@ -2543,11 +2776,15 @@ impl Render for WorkbenchWindow {
             .size_full()
             .bg(rgb(c.background))
             .text_color(rgb(c.foreground))
+            .when_some(self.appearance.ui_font_family.clone(), |d, f| d.font_family(f))
             .flex()
             .flex_col()
             .overflow_hidden()
             .on_mouse_move(cx.listener(|this, ev: &MouseMoveEvent, window, _| {
                 this.window_frame.handle_drag(ev, window);
+            }))
+            .on_action(cx.listener(|this, _: &OpenSettings, window, cx| {
+                this.open_settings(SettingsSection::Appearance, window, cx);
             }))
             .on_action(cx.listener(|this, _: &QuickOpenFile, window, cx| {
                 this.open_quick_open(window, cx);
@@ -2628,7 +2865,14 @@ impl Render for WorkbenchWindow {
                     view.update(cx, |doc, cx| doc.toggle_markdown_mode(cx));
                 }
             }))
-            .on_action(cx.listener(|this, _: &DismissOverlay, _, cx| {
+            .on_action(cx.listener(|this, _: &DismissOverlay, window, cx| {
+                if this.settings_modal.is_some() {
+                    this.settings_modal = None;
+                    this._settings_sub = None;
+                    window.focus(&this.focus_handle, cx);
+                    cx.notify();
+                    return;
+                }
                 if this.quick_open.is_some() {
                     this.quick_open = None;
                     this._quick_open_sub = None;
@@ -2654,7 +2898,7 @@ impl Render for WorkbenchWindow {
                     });
                 }
             }))
-            .child(self.render_titlebar(cx))
+            .child(self.render_titlebar(window.is_fullscreen(), cx))
             .child(
                 div()
                     .flex_1()
@@ -2712,6 +2956,7 @@ impl Render for WorkbenchWindow {
             )
             .child(self.render_statusbar())
             .when_some(self.quick_open.clone(), |this, modal| this.child(modal))
+            .when_some(self.settings_modal.clone(), |this, modal| this.child(modal))
             .when_some(self.toast_message.clone(), |this, msg| {
                 this.child(
                     div()

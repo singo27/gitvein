@@ -30,8 +30,8 @@ gitvein-search = { path = "crates/gitvein-search" }
 gitvein-ui = { path = "crates/gitvein-ui" }
 
 # Native GUI
-gpui = { version = "=0.3.0", default-features = false, features = ["font-kit", "wayland", "windows-manifest"] }
-gpui_platform = { version = "=0.3.0", default-features = false, features = ["multithreaded", "wayland"] }
+gpui = { version = "=0.3.0", default-features = false, features = ["font-kit", "wayland", "x11", "windows-manifest"] }
+gpui_platform = { version = "=0.3.0", default-features = false, features = ["font-kit", "multithreaded", "wayland", "x11"] }
 gpui-component = { version = "1.1.0", features = ["syntect"] }
 
 # Git / Diff

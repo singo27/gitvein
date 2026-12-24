@@ -25,8 +25,8 @@ use gitvein_git::{
 use gitvein_graph::GraphLayout;
 use gitvein_workspace::{DiscoveredRepo, RepoId};
 
-use crate::theme::GitVeinColors;
-use graph_canvas::{ROW_HEIGHT_PX, graph_column_width, render_graph_cell};
+use crate::theme::{AppearanceSettings, GitVeinColors};
+use graph_canvas::{graph_column_width, render_graph_cell};
 
 #[derive(Debug, Clone)]
 pub struct RepoOption {
@@ -46,6 +46,7 @@ pub struct GitGraphView {
     child_repo_roots: Vec<PathBuf>,
     available_repos: Vec<RepoOption>,
     git_service: Arc<GitService>,
+    appearance: AppearanceSettings,
     colors: GitVeinColors,
     page_size: u32,
 
@@ -97,7 +98,7 @@ impl GitGraphView {
         child_repo_roots: Vec<PathBuf>,
         available_repos: Vec<RepoOption>,
         git_service: Arc<GitService>,
-        colors: GitVeinColors,
+        appearance: AppearanceSettings,
         initial_batch: u32,
         page_size: u32,
         default_diff_mode: DiffMode,
@@ -105,6 +106,7 @@ impl GitGraphView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let colors = appearance.colors;
         let filter_input = cx.new(|cx| InputState::new(window, cx).placeholder("过滤本仓提交..."));
         let sub = cx.subscribe_in(&filter_input, window, |this, input, ev, window, cx| {
             if matches!(ev, InputEvent::Change) {
@@ -126,6 +128,7 @@ impl GitGraphView {
             child_repo_roots,
             available_repos,
             git_service,
+            appearance,
             colors,
             page_size,
             query,
@@ -168,8 +171,20 @@ impl GitGraphView {
         &self.repo.name
     }
 
-    pub fn set_colors(&mut self, colors: GitVeinColors, cx: &mut Context<Self>) {
-        self.colors = colors;
+    pub fn set_appearance(&mut self, appearance: AppearanceSettings, cx: &mut Context<Self>) {
+        self.colors = appearance.colors;
+        self.appearance = appearance;
+        cx.notify();
+    }
+
+    pub fn update_git_preferences(
+        &mut self,
+        git_service: Arc<GitService>,
+        page_size: u32,
+        cx: &mut Context<Self>,
+    ) {
+        self.git_service = git_service;
+        self.page_size = page_size;
         cx.notify();
     }
 
@@ -1083,6 +1098,7 @@ impl GitGraphView {
                         uniform_list("git-graph-rows", row_count, move |range, _window, cx| {
                             let view = entity.read(cx);
                             let c = view.colors;
+                            let row_h = view.appearance.density.graph_row_height();
                             let layout = Arc::clone(&view.layout);
                             let gw = graph_column_width(&layout);
                             let show_remotes = view.query.show_remote_branches;
@@ -1092,7 +1108,7 @@ impl GitGraphView {
                             range
                                 .map(|idx| {
                                     let Some(entry) = view.row_commit_at(idx) else {
-                                        return div().h(px(ROW_HEIGHT_PX)).into_any_element();
+                                        return div().h(px(row_h)).into_any_element();
                                     };
                                     let (hash_owned, subject, date_str, author, short, is_uncommitted, refs) =
                                         match entry {
@@ -1135,7 +1151,7 @@ impl GitGraphView {
 
                                     div()
                                         .id(("commit-row", idx))
-                                        .h(px(ROW_HEIGHT_PX))
+                                        .h(px(row_h))
                                         .w_full()
                                         .px_2()
                                         .flex()
@@ -1703,7 +1719,10 @@ impl GitGraphView {
                     .flex_1()
                     .min_h_0()
                     .overflow_scroll()
-                    .text_xs()
+                    .text_size(px(self.appearance.font_size))
+                    .when_some(self.appearance.mono_font_family.clone(), |d, f| {
+                        d.font_family(f)
+                    })
                     .child(if self.diff_loading {
                         div()
                             .p_4()

@@ -23,7 +23,7 @@ use gitvein_config::write_file_atomic_preserving_symlink;
 use gitvein_git::is_binary_bytes;
 use gitvein_workspace::RepoId;
 
-use crate::theme::GitVeinColors;
+use crate::theme::{AppearanceSettings, GitVeinColors};
 
 struct HighlightLineProvider {
     row_zero_based: usize,
@@ -93,6 +93,7 @@ pub struct DocumentView {
     external_conflict: bool,
     highlight_line: Option<usize>,
 
+    appearance: AppearanceSettings,
     colors: GitVeinColors,
     preview_scroll: ScrollHandle,
     focus_handle: FocusHandle,
@@ -114,12 +115,13 @@ impl DocumentView {
         rel_path: String,
         repo_id: Option<RepoId>,
         repo_name: Option<String>,
-        colors: GitVeinColors,
+        appearance: AppearanceSettings,
         force_edit: bool,
         jump_line: Option<usize>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let colors = appearance.colors;
         let title = path
             .file_name()
             .map(|n| n.to_string_lossy().into_owned())
@@ -189,6 +191,7 @@ impl DocumentView {
             soft_wrap: false,
             external_conflict: false,
             highlight_line: jump_line,
+            appearance,
             colors,
             preview_scroll: ScrollHandle::new(),
             focus_handle: cx.focus_handle(),
@@ -216,8 +219,9 @@ impl DocumentView {
         self.is_markdown
     }
 
-    pub fn set_colors(&mut self, colors: GitVeinColors, cx: &mut Context<Self>) {
-        self.colors = colors;
+    pub fn set_appearance(&mut self, appearance: AppearanceSettings, cx: &mut Context<Self>) {
+        self.colors = appearance.colors;
+        self.appearance = appearance;
         if let Some(ln) = self.highlight_line {
             self.apply_highlight_line_decoration(ln, cx);
         }
@@ -801,7 +805,10 @@ impl Render for DocumentView {
                                     .min_h_0()
                                     .overflow_scroll()
                                     .p_4()
-                                    .text_xs()
+                                    .text_size(px(self.appearance.font_size))
+                                    .when_some(self.appearance.mono_font_family.clone(), |d, f| {
+                                        d.font_family(f)
+                                    })
                                     .text_color(rgb(c.foreground))
                                     .child(SharedString::from(snippet)),
                             )
@@ -825,6 +832,7 @@ impl Render for DocumentView {
                             .min_h_0()
                             .overflow_y_scroll()
                             .p_6()
+                            .text_size(px(self.appearance.font_size))
                             .child(
                                 div().max_w(px(820.0)).child(
                                     TextView::markdown(md_id, current_text)

@@ -1,10 +1,10 @@
-//! Color tokens and theme synchronization matching `docs/ui-prototype.html`.
+//! Color palettes, typography, density, and `gpui-component` theme synchronization.
 
-use gpui::{App, Hsla, Window, rgb};
+use gitvein_config::{ThemeMode, ThemePreset, UiConfig, UiDensity};
+use gpui::{App, Hsla, SharedString, Window, px, rgb};
 use gpui_component::{Theme, ThemeMode as ComponentThemeMode};
-use gitvein_config::ThemeMode;
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GitVeinColors {
     pub is_dark: bool,
     pub background: u32,
@@ -25,6 +25,28 @@ pub struct GitVeinColors {
     pub graph_colors: [u32; 8],
 }
 
+/// Snapshot of active visual appearance settings broadcast to all workbench views.
+#[derive(Debug, Clone)]
+pub struct AppearanceSettings {
+    pub colors: GitVeinColors,
+    pub font_size: f32,
+    pub ui_font_family: Option<SharedString>,
+    pub mono_font_family: Option<SharedString>,
+    pub density: UiDensity,
+}
+
+impl Default for AppearanceSettings {
+    fn default() -> Self {
+        Self {
+            colors: DARK_COLORS,
+            font_size: 13.0,
+            ui_font_family: None,
+            mono_font_family: None,
+            density: UiDensity::Comfortable,
+        }
+    }
+}
+
 pub const DARK_COLORS: GitVeinColors = GitVeinColors {
     is_dark: true,
     background: 0x14161b,
@@ -43,12 +65,12 @@ pub const DARK_COLORS: GitVeinColors = GitVeinColors {
     warning: 0xe5a93c,
     error: 0xef6b73,
     graph_colors: [
-        0x5b9cf6, // chart-1 blue
-        0x4cc38a, // chart-2 green
-        0xb084f5, // chart-3 purple
-        0xe5a93c, // chart-4 amber
-        0xf0719b, // chart-5 pink
-        0x39c5cf, // chart-6 cyan
+        0x5b9cf6, // blue
+        0x4cc38a, // green
+        0xb084f5, // purple
+        0xe5a93c, // amber
+        0xf0719b, // pink
+        0x39c5cf, // cyan
         0xf78c6c, // orange
         0x89ddff, // sky
     ],
@@ -72,20 +94,342 @@ pub const LIGHT_COLORS: GitVeinColors = GitVeinColors {
     warning: 0xb45309,
     error: 0xdc2626,
     graph_colors: [
-        0x2563eb,
-        0x16a34a,
-        0x7c3aed,
-        0xd97706,
-        0xdb2777,
-        0x0891b2,
-        0xea580c,
-        0x0284c7,
+        0x2563eb, 0x16a34a, 0x7c3aed, 0xd97706, 0xdb2777, 0x0891b2, 0xea580c, 0x0284c7,
+    ],
+};
+
+const TOKYO_NIGHT_DARK: GitVeinColors = GitVeinColors {
+    is_dark: true,
+    background: 0x1a1b26,
+    sidebar: 0x16161e,
+    card: 0x24283b,
+    border: 0x3b4261,
+    foreground: 0xc0caf5,
+    muted_foreground: 0x7aa2f7,
+    placeholder: 0x565f89,
+    primary: 0x7aa2f7,
+    primary_foreground: 0x15161e,
+    secondary: 0x292e42,
+    accent: 0x33467c,
+    link: 0x7dcfff,
+    success: 0x9ece6a,
+    warning: 0xe0af68,
+    error: 0xf7768e,
+    graph_colors: [
+        0x7aa2f7, 0x9ece6a, 0xbb9af7, 0xe0af68, 0xf7768e, 0x7dcfff, 0xff9e64, 0x73daca,
+    ],
+};
+
+const TOKYO_NIGHT_LIGHT: GitVeinColors = GitVeinColors {
+    is_dark: false,
+    background: 0xe1e2e7,
+    sidebar: 0xd5d6db,
+    card: 0xf1f2f5,
+    border: 0xb4b5b9,
+    foreground: 0x3760bf,
+    muted_foreground: 0x6172b0,
+    placeholder: 0x848cb5,
+    primary: 0x2e7de9,
+    primary_foreground: 0xffffff,
+    secondary: 0xc4c8da,
+    accent: 0xd0d5e3,
+    link: 0x007197,
+    success: 0x587539,
+    warning: 0x8c6c3e,
+    error: 0xf52a65,
+    graph_colors: [
+        0x2e7de9, 0x587539, 0x9854f1, 0x8c6c3e, 0xf52a65, 0x007197, 0xb15c00, 0x387068,
+    ],
+};
+
+const CATPPUCCIN_DARK: GitVeinColors = GitVeinColors {
+    is_dark: true,
+    background: 0x1e1e2e,
+    sidebar: 0x181825,
+    card: 0x262637,
+    border: 0x313244,
+    foreground: 0xcdd6f4,
+    muted_foreground: 0xa6adc8,
+    placeholder: 0x6c7086,
+    primary: 0x89b4fa,
+    primary_foreground: 0x11111b,
+    secondary: 0x313244,
+    accent: 0x45475a,
+    link: 0x89dceb,
+    success: 0xa6e3a1,
+    warning: 0xf9e2af,
+    error: 0xf38ba8,
+    graph_colors: [
+        0x89b4fa, 0xa6e3a1, 0xcba6f7, 0xf9e2af, 0xf38ba8, 0x94e2d5, 0xfab387, 0x74c7ec,
+    ],
+};
+
+const CATPPUCCIN_LIGHT: GitVeinColors = GitVeinColors {
+    is_dark: false,
+    background: 0xeff1f5,
+    sidebar: 0xe6e9ef,
+    card: 0xffffff,
+    border: 0xccd0da,
+    foreground: 0x4c4f69,
+    muted_foreground: 0x6c6f85,
+    placeholder: 0x8c8fa1,
+    primary: 0x1e66f5,
+    primary_foreground: 0xffffff,
+    secondary: 0xdce0e8,
+    accent: 0xe4e8f0,
+    link: 0x04a5e5,
+    success: 0x40a02b,
+    warning: 0xdf8e1d,
+    error: 0xd20f39,
+    graph_colors: [
+        0x1e66f5, 0x40a02b, 0x8839ef, 0xdf8e1d, 0xea76cb, 0x179299, 0xfe640b, 0x209fb5,
+    ],
+};
+
+const NORD_DARK: GitVeinColors = GitVeinColors {
+    is_dark: true,
+    background: 0x2e3440,
+    sidebar: 0x272c36,
+    card: 0x3b4252,
+    border: 0x4c566a,
+    foreground: 0xeceff4,
+    muted_foreground: 0xd8dee9,
+    placeholder: 0x7b88a1,
+    primary: 0x88c0d0,
+    primary_foreground: 0x242933,
+    secondary: 0x434c5e,
+    accent: 0x4c566a,
+    link: 0x81a1c1,
+    success: 0xa3be8c,
+    warning: 0xebcb8b,
+    error: 0xbf616a,
+    graph_colors: [
+        0x88c0d0, 0xa3be8c, 0xb48ead, 0xebcb8b, 0xbf616a, 0x8fbcbb, 0xd08770, 0x81a1c1,
+    ],
+};
+
+const NORD_LIGHT: GitVeinColors = GitVeinColors {
+    is_dark: false,
+    background: 0xeceff4,
+    sidebar: 0xe5e9f0,
+    card: 0xf8fafc,
+    border: 0xcbd5e1,
+    foreground: 0x2e3440,
+    muted_foreground: 0x4c566a,
+    placeholder: 0x7b88a1,
+    primary: 0x5e81ac,
+    primary_foreground: 0xffffff,
+    secondary: 0xd8dee9,
+    accent: 0xe0e6f0,
+    link: 0x4c6f9c,
+    success: 0x5c8549,
+    warning: 0xb78428,
+    error: 0xb04853,
+    graph_colors: [
+        0x5e81ac, 0x5c8549, 0x8f6188, 0xb78428, 0xb04853, 0x3b8686, 0xb86649, 0x4b779e,
+    ],
+};
+
+const ONE_DARK: GitVeinColors = GitVeinColors {
+    is_dark: true,
+    background: 0x21252b,
+    sidebar: 0x1b1e24,
+    card: 0x282c34,
+    border: 0x3a404c,
+    foreground: 0xabb2bf,
+    muted_foreground: 0x828997,
+    placeholder: 0x5c6370,
+    primary: 0x61afef,
+    primary_foreground: 0x181a1f,
+    secondary: 0x2c313c,
+    accent: 0x353b45,
+    link: 0x56b6c2,
+    success: 0x98c379,
+    warning: 0xe5c07b,
+    error: 0xe06c75,
+    graph_colors: [
+        0x61afef, 0x98c379, 0xc678dd, 0xe5c07b, 0xe06c75, 0x56b6c2, 0xd19a66, 0x73c2fb,
+    ],
+};
+
+const ONE_LIGHT: GitVeinColors = GitVeinColors {
+    is_dark: false,
+    background: 0xfafafa,
+    sidebar: 0xf0f0f1,
+    card: 0xffffff,
+    border: 0xd8d9dc,
+    foreground: 0x383a42,
+    muted_foreground: 0x696c77,
+    placeholder: 0xa0a1a7,
+    primary: 0x4078f2,
+    primary_foreground: 0xffffff,
+    secondary: 0xeaeaeb,
+    accent: 0xe5e7ee,
+    link: 0x0184bc,
+    success: 0x50a14f,
+    warning: 0xc18401,
+    error: 0xe45649,
+    graph_colors: [
+        0x4078f2, 0x50a14f, 0xa626a4, 0xc18401, 0xe45649, 0x0184bc, 0x986801, 0x3b82f6,
+    ],
+};
+
+const GRUVBOX_DARK: GitVeinColors = GitVeinColors {
+    is_dark: true,
+    background: 0x282828,
+    sidebar: 0x1d2021,
+    card: 0x32302f,
+    border: 0x504945,
+    foreground: 0xebdbb2,
+    muted_foreground: 0xbdae93,
+    placeholder: 0x928374,
+    primary: 0x83a598,
+    primary_foreground: 0x1d2021,
+    secondary: 0x3c3836,
+    accent: 0x504945,
+    link: 0x8ec07c,
+    success: 0xb8bb26,
+    warning: 0xfabd2f,
+    error: 0xfb4934,
+    graph_colors: [
+        0x83a598, 0xb8bb26, 0xd3869b, 0xfabd2f, 0xfb4934, 0x8ec07c, 0xfe8019, 0x458588,
+    ],
+};
+
+const GRUVBOX_LIGHT: GitVeinColors = GitVeinColors {
+    is_dark: false,
+    background: 0xfbf1c7,
+    sidebar: 0xf2e5bc,
+    card: 0xf9f5d7,
+    border: 0xd5c4a1,
+    foreground: 0x3c3836,
+    muted_foreground: 0x665c54,
+    placeholder: 0x928374,
+    primary: 0x076678,
+    primary_foreground: 0xfbf1c7,
+    secondary: 0xebdbb2,
+    accent: 0xe6d6ad,
+    link: 0x427b58,
+    success: 0x79740e,
+    warning: 0xb57614,
+    error: 0x9d0006,
+    graph_colors: [
+        0x076678, 0x79740e, 0x8f3f71, 0xb57614, 0x9d0006, 0x427b58, 0xaf3a03, 0x458588,
+    ],
+};
+
+const GITHUB_DARK: GitVeinColors = GitVeinColors {
+    is_dark: true,
+    background: 0x0d1117,
+    sidebar: 0x161b22,
+    card: 0x1c2128,
+    border: 0x30363d,
+    foreground: 0xe6edf3,
+    muted_foreground: 0x8b949e,
+    placeholder: 0x6e7681,
+    primary: 0x2f81f7,
+    primary_foreground: 0xffffff,
+    secondary: 0x21262d,
+    accent: 0x283240,
+    link: 0x58a6ff,
+    success: 0x3fb950,
+    warning: 0xd29922,
+    error: 0xf85149,
+    graph_colors: [
+        0x58a6ff, 0x3fb950, 0xbc8cff, 0xd29922, 0xf778ba, 0x39c5cf, 0xffa657, 0x79c0ff,
+    ],
+};
+
+const GITHUB_LIGHT: GitVeinColors = GitVeinColors {
+    is_dark: false,
+    background: 0xffffff,
+    sidebar: 0xf6f8fa,
+    card: 0xffffff,
+    border: 0xd0d7de,
+    foreground: 0x1f2328,
+    muted_foreground: 0x656d76,
+    placeholder: 0x8c959f,
+    primary: 0x0969da,
+    primary_foreground: 0xffffff,
+    secondary: 0xeef1f5,
+    accent: 0xeaf2fb,
+    link: 0x0969da,
+    success: 0x1a7f37,
+    warning: 0x9a6700,
+    error: 0xcf222e,
+    graph_colors: [
+        0x0969da, 0x1a7f37, 0x8250df, 0x9a6700, 0xbf3989, 0x1b7c83, 0xbc4c00, 0x0550ae,
+    ],
+};
+
+const ROSE_PINE_DARK: GitVeinColors = GitVeinColors {
+    is_dark: true,
+    background: 0x191724,
+    sidebar: 0x1f1d2e,
+    card: 0x26233a,
+    border: 0x403d52,
+    foreground: 0xe0def4,
+    muted_foreground: 0x908caa,
+    placeholder: 0x6e6a86,
+    primary: 0xc4a7e7,
+    primary_foreground: 0x191724,
+    secondary: 0x2a273f,
+    accent: 0x393552,
+    link: 0x9ccfd8,
+    success: 0x31748f,
+    warning: 0xf6c177,
+    error: 0xeb6f92,
+    graph_colors: [
+        0xc4a7e7, 0x9ccfd8, 0xebbcba, 0xf6c177, 0xeb6f92, 0x31748f, 0xea9a97, 0x908caa,
+    ],
+};
+
+const ROSE_PINE_LIGHT: GitVeinColors = GitVeinColors {
+    is_dark: false,
+    background: 0xfaf4ed,
+    sidebar: 0xfffaf3,
+    card: 0xf2e9e1,
+    border: 0xdfdad9,
+    foreground: 0x575279,
+    muted_foreground: 0x797593,
+    placeholder: 0x9893a5,
+    primary: 0x907aa9,
+    primary_foreground: 0xfaf4ed,
+    secondary: 0xeee5dc,
+    accent: 0xe7dcd3,
+    link: 0x286983,
+    success: 0x56949f,
+    warning: 0xea9d34,
+    error: 0xb4637a,
+    graph_colors: [
+        0x907aa9, 0x286983, 0xd7827e, 0xea9d34, 0xb4637a, 0x56949f, 0xc4755b, 0x6e6a86,
     ],
 };
 
 impl GitVeinColors {
     pub fn for_dark(is_dark: bool) -> Self {
         if is_dark { DARK_COLORS } else { LIGHT_COLORS }
+    }
+
+    pub fn for_preset(preset: ThemePreset, is_dark: bool) -> Self {
+        match (preset, is_dark) {
+            (ThemePreset::Gitvein, true) => DARK_COLORS,
+            (ThemePreset::Gitvein, false) => LIGHT_COLORS,
+            (ThemePreset::TokyoNight, true) => TOKYO_NIGHT_DARK,
+            (ThemePreset::TokyoNight, false) => TOKYO_NIGHT_LIGHT,
+            (ThemePreset::Catppuccin, true) => CATPPUCCIN_DARK,
+            (ThemePreset::Catppuccin, false) => CATPPUCCIN_LIGHT,
+            (ThemePreset::Nord, true) => NORD_DARK,
+            (ThemePreset::Nord, false) => NORD_LIGHT,
+            (ThemePreset::OneDark, true) => ONE_DARK,
+            (ThemePreset::OneDark, false) => ONE_LIGHT,
+            (ThemePreset::Gruvbox, true) => GRUVBOX_DARK,
+            (ThemePreset::Gruvbox, false) => GRUVBOX_LIGHT,
+            (ThemePreset::Github, true) => GITHUB_DARK,
+            (ThemePreset::Github, false) => GITHUB_LIGHT,
+            (ThemePreset::RosePine, true) => ROSE_PINE_DARK,
+            (ThemePreset::RosePine, false) => ROSE_PINE_LIGHT,
+        }
     }
 
     pub fn with_alpha(hex: u32, alpha: f32) -> Hsla {
@@ -95,20 +439,128 @@ impl GitVeinColors {
     }
 }
 
-pub fn apply_theme_mode(mode: ThemeMode, window: Option<&mut Window>, cx: &mut App) -> GitVeinColors {
-    let is_dark = match mode {
+pub fn resolve_is_dark(mode: ThemeMode, window: Option<&Window>) -> bool {
+    match mode {
         ThemeMode::Dark => true,
         ThemeMode::Light => false,
         ThemeMode::System => window
-            .as_deref()
-            .map(|w| matches!(w.appearance(), gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark))
+            .map(|w| {
+                matches!(
+                    w.appearance(),
+                    gpui::WindowAppearance::Dark | gpui::WindowAppearance::VibrantDark
+                )
+            })
             .unwrap_or(true),
-    };
+    }
+}
+
+/// Applies theme mode, color preset, typography, and density to `gpui-component` and returns
+/// the resolved appearance snapshot for GitVein's custom views.
+pub fn apply_appearance(
+    ui: &UiConfig,
+    window: Option<&mut Window>,
+    cx: &mut App,
+) -> AppearanceSettings {
+    let is_dark = resolve_is_dark(ui.theme, window.as_deref());
     let comp_mode = if is_dark {
         ComponentThemeMode::Dark
     } else {
         ComponentThemeMode::Light
     };
+
+    let colors = GitVeinColors::for_preset(ui.theme_preset, is_dark);
+    let font_size = ui.font_size.clamp(10.0, 22.0);
+    let ui_font = ui
+        .ui_font_family
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| SharedString::from(s.to_string()));
+    let mono_font = ui
+        .font_family
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| SharedString::from(s.to_string()));
+
     Theme::change(comp_mode, window, cx);
-    GitVeinColors::for_dark(is_dark)
+    let ui_font_clone = ui_font.clone();
+    let mono_font_clone = mono_font.clone();
+    Theme::update(cx, |theme| {
+        let c = &mut theme.colors;
+        c.background = rgb(colors.background).into();
+        c.foreground = rgb(colors.foreground).into();
+        c.sidebar = rgb(colors.sidebar).into();
+        c.sidebar_foreground = rgb(colors.foreground).into();
+        c.sidebar_border = rgb(colors.border).into();
+        c.sidebar_accent = rgb(colors.accent).into();
+        c.sidebar_accent_foreground = rgb(colors.foreground).into();
+        c.sidebar_primary = rgb(colors.primary).into();
+        c.sidebar_primary_foreground = rgb(colors.primary_foreground).into();
+        c.border = rgb(colors.border).into();
+        c.input = rgb(colors.border).into();
+        c.ring = rgb(colors.primary).into();
+        c.caret = rgb(colors.primary).into();
+        c.primary = rgb(colors.primary).into();
+        c.primary_foreground = rgb(colors.primary_foreground).into();
+        c.secondary = rgb(colors.secondary).into();
+        c.secondary_foreground = rgb(colors.foreground).into();
+        c.accent = rgb(colors.accent).into();
+        c.accent_foreground = rgb(colors.foreground).into();
+        c.muted = rgb(colors.secondary).into();
+        c.muted_foreground = rgb(colors.muted_foreground).into();
+        c.popover = rgb(colors.card).into();
+        c.popover_foreground = rgb(colors.foreground).into();
+        c.list = rgb(colors.background).into();
+        c.list_hover = rgb(colors.accent).into();
+        c.list_active = rgb(colors.accent).into();
+        c.list_active_border = rgb(colors.primary).into();
+        c.link = rgb(colors.link).into();
+        c.success = rgb(colors.success).into();
+        c.warning = rgb(colors.warning).into();
+        c.danger = rgb(colors.error).into();
+        c.title_bar = rgb(colors.sidebar).into();
+        c.title_bar_border = rgb(colors.border).into();
+        c.status_bar = rgb(colors.sidebar).into();
+        c.status_bar_border = rgb(colors.border).into();
+        c.selection = GitVeinColors::with_alpha(colors.primary, 0.28);
+
+        theme.mono_font_size = px(font_size);
+        theme.font_size = px((font_size + 1.0).clamp(11.0, 24.0));
+        if let Some(f) = ui_font_clone {
+            theme.font_family = f;
+        }
+        if let Some(f) = mono_font_clone {
+            theme.mono_font_family = f;
+        }
+    });
+
+    AppearanceSettings {
+        colors,
+        font_size,
+        ui_font_family: ui_font,
+        mono_font_family: mono_font,
+        density: ui.density,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn all_presets_have_valid_dark_and_light_palettes() {
+        for preset in ThemePreset::ALL {
+            let dark = GitVeinColors::for_preset(preset, true);
+            let light = GitVeinColors::for_preset(preset, false);
+            assert!(dark.is_dark);
+            assert!(!light.is_dark);
+            assert_ne!(dark.background, dark.foreground);
+            assert_ne!(light.background, light.foreground);
+            assert_ne!(dark.background, light.background);
+            for color in dark.graph_colors.iter().chain(light.graph_colors.iter()) {
+                assert_ne!(*color, 0);
+            }
+        }
+    }
 }

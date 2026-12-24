@@ -4,6 +4,7 @@ pub mod editor;
 pub mod git_graph;
 pub mod linux_window;
 pub mod search;
+pub mod settings;
 pub mod theme;
 pub mod workbench;
 
@@ -32,6 +33,7 @@ actions!(
         ReplaceInDocument,
         ToggleMarkdownMode,
         FocusGraphFilter,
+        OpenSettings,
         DismissOverlay,
     ]
 );
@@ -62,6 +64,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("ctrl-f", FocusGraphFilter, Some("GitGraph")),
         KeyBinding::new("ctrl-h", ReplaceInDocument, None),
         KeyBinding::new("ctrl-shift-v", ToggleMarkdownMode, None),
+        KeyBinding::new("ctrl-,", OpenSettings, None),
         KeyBinding::new("escape", DismissOverlay, None),
         // macOS
         KeyBinding::new("cmd-p", QuickOpenFile, None),
@@ -86,6 +89,7 @@ pub fn init(cx: &mut App) {
         KeyBinding::new("cmd-f", FocusGraphFilter, Some("GitGraph")),
         KeyBinding::new("cmd-alt-f", ReplaceInDocument, None),
         KeyBinding::new("cmd-shift-v", ToggleMarkdownMode, None),
+        KeyBinding::new("cmd-,", OpenSettings, None),
     ]);
 }
 

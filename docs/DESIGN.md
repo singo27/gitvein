@@ -21,6 +21,7 @@
 | [03-editor-search.md](./sdd/03-editor-search.md) | 极简代码编辑器（`syntect` ~200 语言高亮、外部变更冲突横幅）、Markdown 基础只读预览、ripgrep 类 VS Code 全局内容搜索与替换（`Ctrl+Shift+F`）、`nucleo` 文件快开（`Ctrl+P`） |
 | [04-ui-layout-state.md](./sdd/04-ui-layout-state.md) | 32px 极简快捷键驱动顶栏、纯文件树 + 三位一体 Git Graph 开关（行内 `[⎇]` / `Ctrl+G` / Graph 内仓库下拉）、GPUI Entity 状态树、`DockArea` 多标签分屏与全套快捷键 |
 | [05-delivery-plan.md](./sdd/05-delivery-plan.md) | M0（环境验坑与垂直 Spike）→ M1（核心工作台 MVP）→ M2（全局内容搜索、会话持久化与跨平台打磨）逐项任务与退出门禁 |
+| [06-settings-themes-ci.md](./sdd/06-settings-themes-ci.md) | 主题与外观系统（8 套暗/亮双态预设 + 字体/字号/密度 + 系统跟随）、弹窗式设置中心（原生文件选择器 + 原子写回 `config.toml`）与跨平台 GitHub Actions 自动打包 |
 
 ---
 

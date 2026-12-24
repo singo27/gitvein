@@ -93,6 +93,83 @@ pub enum ThemeMode {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
+pub enum ThemePreset {
+    #[default]
+    Gitvein,
+    TokyoNight,
+    Catppuccin,
+    Nord,
+    OneDark,
+    Gruvbox,
+    Github,
+    RosePine,
+}
+
+impl ThemePreset {
+    pub const ALL: [Self; 8] = [
+        Self::Gitvein,
+        Self::TokyoNight,
+        Self::Catppuccin,
+        Self::Nord,
+        Self::OneDark,
+        Self::Gruvbox,
+        Self::Github,
+        Self::RosePine,
+    ];
+
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::Gitvein => "GitVein",
+            Self::TokyoNight => "Tokyo Night",
+            Self::Catppuccin => "Catppuccin",
+            Self::Nord => "Nord",
+            Self::OneDark => "One Dark",
+            Self::Gruvbox => "Gruvbox",
+            Self::Github => "GitHub",
+            Self::RosePine => "Rosé Pine",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum UiDensity {
+    Compact,
+    #[default]
+    Comfortable,
+    Spacious,
+}
+
+impl UiDensity {
+    pub const ALL: [Self; 3] = [Self::Compact, Self::Comfortable, Self::Spacious];
+
+    pub fn display_name(self) -> &'static str {
+        match self {
+            Self::Compact => "紧凑",
+            Self::Comfortable => "默认",
+            Self::Spacious => "宽松",
+        }
+    }
+
+    pub fn graph_row_height(self) -> f32 {
+        match self {
+            Self::Compact => 24.0,
+            Self::Comfortable => 28.0,
+            Self::Spacious => 32.0,
+        }
+    }
+
+    pub fn tree_row_height(self) -> f32 {
+        match self {
+            Self::Compact => 24.0,
+            Self::Comfortable => 26.0,
+            Self::Spacious => 30.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
 pub enum DiffMode {
     #[default]
     SideBySide,
@@ -129,12 +206,99 @@ impl Default for AppConfig {
     }
 }
 
+impl AppConfig {
+    /// Clamps numeric fields to safe bounds and trims blank optional strings.
+    pub fn sanitize(&mut self) {
+        self.version = CONFIG_VERSION;
+        self.ui.font_size = self.ui.font_size.clamp(10.0, 22.0);
+        self.ui.sidebar_width = self.ui.sidebar_width.clamp(180.0, 520.0);
+        if let Some(f) = &self.ui.ui_font_family {
+            let trimmed = f.trim();
+            if trimmed.is_empty() {
+                self.ui.ui_font_family = None;
+            } else if trimmed.len() != f.len() {
+                self.ui.ui_font_family = Some(trimmed.to_string());
+            }
+        }
+        if let Some(f) = &self.ui.font_family {
+            let trimmed = f.trim();
+            if trimmed.is_empty() {
+                self.ui.font_family = None;
+            } else if trimmed.len() != f.len() {
+                self.ui.font_family = Some(trimmed.to_string());
+            }
+        }
+
+        self.discovery.max_depth = self.discovery.max_depth.clamp(1, 12);
+        self.discovery.max_dirs = self.discovery.max_dirs.clamp(100, 100_000);
+        self.discovery.exclude_dirs = dedup_clean_strings(&self.discovery.exclude_dirs);
+
+        self.git.initial_commit_batch = self.git.initial_commit_batch.clamp(50, 5_000);
+        self.git.commit_page_size = self.git.commit_page_size.clamp(50, 5_000);
+        self.git.watch_debounce_ms = self.git.watch_debounce_ms.clamp(50, 5_000);
+        self.git.max_diff_file_bytes = self
+            .git
+            .max_diff_file_bytes
+            .clamp(64 * 1024, 50 * 1024 * 1024);
+
+        for ws in &mut self.workspaces {
+            ws.name = ws.name.trim().to_string();
+            if ws.name.is_empty() {
+                ws.name = ws.id.clone();
+            }
+            if let Some(sl) = &ws.short_label {
+                let t = sl.trim();
+                if t.is_empty() {
+                    ws.short_label = None;
+                } else {
+                    ws.short_label = Some(t.chars().take(2).collect());
+                }
+            }
+            if let Some(md) = ws.max_depth {
+                ws.max_depth = Some(md.clamp(1, 12));
+            }
+            if let Some(cw) = &ws.code_workspace {
+                let t = cw.trim();
+                if t.is_empty() {
+                    ws.code_workspace = None;
+                } else if t.len() != cw.len() {
+                    ws.code_workspace = Some(t.to_string());
+                }
+            }
+            ws.roots = dedup_clean_strings(&ws.roots);
+            ws.exclude_dirs = dedup_clean_strings(&ws.exclude_dirs);
+        }
+    }
+
+    /// Resets UI, discovery, and Git preferences to defaults while keeping configured workspaces.
+    pub fn reset_preferences_keep_workspaces(&mut self) {
+        self.ui = UiConfig::default();
+        self.discovery = DiscoveryConfig::default();
+        self.git = GitViewConfig::default();
+    }
+}
+
+fn dedup_clean_strings(items: &[String]) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for item in items {
+        let trimmed = item.trim();
+        if !trimmed.is_empty() && seen.insert(trimmed.to_string()) {
+            out.push(trimmed.to_string());
+        }
+    }
+    out
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct UiConfig {
     pub theme: ThemeMode,
+    pub theme_preset: ThemePreset,
+    pub ui_font_family: Option<String>,
     pub font_family: Option<String>,
     pub font_size: f32,
+    pub density: UiDensity,
     pub default_diff_mode: DiffMode,
     pub default_inspector_pos: InspectorPos,
     pub sidebar_width: f32,
@@ -144,8 +308,11 @@ impl Default for UiConfig {
     fn default() -> Self {
         Self {
             theme: ThemeMode::Dark,
+            theme_preset: ThemePreset::Gitvein,
+            ui_font_family: None,
             font_family: None,
             font_size: 13.0,
+            density: UiDensity::Comfortable,
             default_diff_mode: DiffMode::SideBySide,
             default_inspector_pos: InspectorPos::Bottom,
             sidebar_width: 280.0,
@@ -216,6 +383,33 @@ pub struct ResolvedRoot {
 }
 
 impl WorkspaceConfig {
+    /// Generates a unique ASCII slug ID for a newly added workspace.
+    pub fn unique_id(name: &str, existing: &HashSet<String>) -> String {
+        let mut slug = String::new();
+        let mut prev_dash = false;
+        for ch in name.chars() {
+            if ch.is_ascii_alphanumeric() {
+                slug.push(ch.to_ascii_lowercase());
+                prev_dash = false;
+            } else if !prev_dash && !slug.is_empty() {
+                slug.push('-');
+                prev_dash = true;
+            }
+        }
+        let base = slug.trim_matches('-');
+        let base = if base.is_empty() { "workspace" } else { base };
+        if !existing.contains(base) {
+            return base.to_string();
+        }
+        for n in 2..=9_999 {
+            let candidate = format!("{base}-{n}");
+            if !existing.contains(&candidate) {
+                return candidate;
+            }
+        }
+        format!("{base}-{}", existing.len() + 1)
+    }
+
     /// Returns the 2-character badge label for the left Workspace Rail.
     pub fn effective_short_label(&self) -> String {
         if let Some(label) = &self.short_label {
@@ -372,6 +566,23 @@ pub fn expand_tilde_with_home(input: &str, home: Option<&Path>) -> PathBuf {
         }
     }
     PathBuf::from(input)
+}
+
+/// Replaces `$HOME` prefix with `~` so saved `config.toml` remains portable across machines.
+pub fn shorten_home_path(path: &Path) -> String {
+    shorten_home_path_with_home(path, user_home_dir().as_deref())
+}
+
+pub fn shorten_home_path_with_home(path: &Path, home: Option<&Path>) -> String {
+    if let Some(h) = home {
+        if let Ok(rel) = path.strip_prefix(h) {
+            if rel.as_os_str().is_empty() {
+                return "~".to_string();
+            }
+            return format!("~/{}", rel.display());
+        }
+    }
+    path.display().to_string()
 }
 
 fn user_home_dir() -> Option<PathBuf> {
@@ -663,6 +874,11 @@ mod tests {
             expand_tilde_with_home("/abs/path", Some(&home)),
             PathBuf::from("/abs/path")
         );
+        assert_eq!(
+            shorten_home_path_with_home(&home.join("Share/lib"), Some(&home)),
+            "~/Share/lib"
+        );
+        assert_eq!(shorten_home_path_with_home(&home, Some(&home)), "~");
 
         let override_path = dir.path().join("custom/config.toml");
         assert_eq!(ENV_CONFIG_PATH, "GITVEIN_CONFIG_PATH");
@@ -797,5 +1013,58 @@ mod tests {
         write_file_atomic_preserving_symlink(&link, b"version = 1\n# updated\n").unwrap();
         assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
         assert_eq!(fs::read_to_string(&target).unwrap(), "version = 1\n# updated\n");
+    }
+
+    #[test]
+    fn backward_compatible_ui_config_and_sanitize() {
+        let legacy_toml = r#"
+version = 1
+
+[ui]
+theme = "light"
+font_size = 42.0
+sidebar_width = 50.0
+font_family = "   "
+"#;
+        let mut cfg: AppConfig = toml::from_str(legacy_toml).unwrap();
+        assert_eq!(cfg.ui.theme, ThemeMode::Light);
+        assert_eq!(cfg.ui.theme_preset, ThemePreset::Gitvein);
+        assert_eq!(cfg.ui.density, UiDensity::Comfortable);
+        assert_eq!(cfg.ui.ui_font_family, None);
+
+        cfg.discovery.max_depth = 0;
+        cfg.discovery.max_dirs = 10;
+        cfg.git.watch_debounce_ms = 5;
+        cfg.sanitize();
+
+        assert_eq!(cfg.ui.font_size, 22.0);
+        assert_eq!(cfg.ui.sidebar_width, 180.0);
+        assert_eq!(cfg.ui.font_family, None);
+        assert_eq!(cfg.discovery.max_depth, 1);
+        assert_eq!(cfg.discovery.max_dirs, 100);
+        assert_eq!(cfg.git.watch_debounce_ms, 50);
+
+        let mut existing = HashSet::new();
+        let id1 = WorkspaceConfig::unique_id("My Repo!", &existing);
+        assert_eq!(id1, "my-repo");
+        existing.insert(id1);
+        let id2 = WorkspaceConfig::unique_id("My Repo!", &existing);
+        assert_eq!(id2, "my-repo-2");
+        let id3 = WorkspaceConfig::unique_id("中文工作区", &existing);
+        assert_eq!(id3, "workspace");
+
+        cfg.workspaces.push(WorkspaceConfig {
+            id: "ws1".into(),
+            name: "WS1".into(),
+            short_label: None,
+            roots: vec!["/tmp".into()],
+            code_workspace: None,
+            max_depth: None,
+            exclude_dirs: Vec::new(),
+        });
+        cfg.ui.theme_preset = ThemePreset::TokyoNight;
+        cfg.reset_preferences_keep_workspaces();
+        assert_eq!(cfg.ui.theme_preset, ThemePreset::Gitvein);
+        assert_eq!(cfg.workspaces.len(), 1);
     }
 }

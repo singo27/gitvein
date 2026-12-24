@@ -1,8 +1,8 @@
 //! GitVein desktop application entrypoint.
 
 use gpui::{
-    AppContext as _, Bounds, TitlebarOptions, WindowBounds, WindowDecorations, WindowOptions,
-    point, px, size,
+    AppContext as _, Bounds, KeyBinding, Menu, MenuItem, TitlebarOptions, WindowBounds,
+    WindowDecorations, WindowOptions, actions, point, px, size,
 };
 use gpui_component::Root;
 use tracing::{info, warn};
@@ -12,6 +12,8 @@ use gitvein_config::{
     resolve_state_path,
 };
 use gitvein_ui::WorkbenchWindow;
+
+actions!(gitvein_app, [Quit]);
 
 fn main() {
     tracing_subscriber::fmt()
@@ -40,7 +42,7 @@ fn main() {
     };
 
     // Optional CLI argument: `gitvein <dir-or-.code-workspace>` opens that path immediately
-    if let Some(arg) = std::env::args().nth(1) {
+    if let Some(arg) = std::env::args().nth(1).filter(|a| !a.starts_with("-psn_")) {
         let p = gitvein_config::expand_tilde(&arg);
         let abs = std::fs::canonicalize(&p).unwrap_or(p);
         let is_code_ws = abs
@@ -115,6 +117,19 @@ fn main() {
         gpui_component::init(cx);
         gitvein_ui::init(cx);
 
+        cx.on_action(|_: &Quit, cx| cx.quit());
+        cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
+        cx.set_menus(vec![Menu {
+            name: "GitVein".into(),
+            items: vec![
+                MenuItem::action("Settings…", gitvein_ui::OpenSettings),
+                MenuItem::separator(),
+                MenuItem::action("Quit GitVein", Quit),
+            ],
+            disabled: false,
+        }]);
+        cx.activate(true);
+
         let window_bounds = session_state
             .window_bounds
             .as_ref()
@@ -138,7 +153,8 @@ fn main() {
             titlebar: Some(TitlebarOptions {
                 title: Some("GitVein".into()),
                 appears_transparent: true,
-                ..Default::default()
+                traffic_light_position: cfg!(target_os = "macos")
+                    .then(|| point(px(12.0), px(9.0))),
             }),
             window_decorations: Some(WindowDecorations::Client),
             app_id: Some("gitvein".to_string()),
