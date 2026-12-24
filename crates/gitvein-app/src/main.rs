@@ -184,8 +184,7 @@ fn main() {
                     cx.new(|cx| WorkbenchWindow::new(cfg_path, st_path, cfg, st, window, cx));
                 let wb_for_close = workbench.clone();
                 window.on_window_should_close(cx, move |window, cx| {
-                    gitvein_ui::workbench::save_on_close(&wb_for_close, window, cx);
-                    true
+                    gitvein_ui::workbench::handle_window_should_close(&wb_for_close, window, cx)
                 });
                 cx.new(|cx| Root::new(workbench, window, cx))
             })
