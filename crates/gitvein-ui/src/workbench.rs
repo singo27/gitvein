@@ -434,6 +434,7 @@ impl WorkbenchWindow {
                     .map(TabItem::to_persisted)
                     .collect(),
                 right_active_tab: self.right_pane.active_idx,
+                dock_layout: None,
             };
             self.session_state
                 .workspace_states
@@ -1544,6 +1545,7 @@ impl WorkbenchWindow {
                             code_workspace: None,
                             max_depth: None,
                             exclude_dirs: Vec::new(),
+                            ephemeral: false,
                         });
                         last_id = Some(id);
                     }

@@ -95,6 +95,7 @@ pub struct ContentSearchResult {
 pub struct ReplaceSummary {
     pub files_modified: usize,
     pub replacements: usize,
+    pub modified_paths: Vec<PathBuf>,
     pub failed_files: Vec<(PathBuf, String)>,
 }
 
@@ -285,9 +286,22 @@ pub fn search_workspace_content(
 }
 
 /// Performs safe regex/literal replacement across the given file paths (skipping `open_dirty_paths`,
-/// which the UI updates in-memory so Undo is preserved). Resolves symlinks before writing.
+/// which the UI updates in-memory so Undo is preserved). Resolves symlinks and writes atomically.
 pub fn replace_in_files(
     paths: &[PathBuf],
+    open_dirty_paths: &HashSet<PathBuf>,
+    query: &ContentSearchQuery,
+    replacement: &str,
+) -> Result<ReplaceSummary, SearchError> {
+    replace_in_files_within_roots(paths, &[], open_dirty_paths, query, replacement)
+}
+
+/// Performs safe regex/literal replacement across the given file paths (skipping `open_dirty_paths`,
+/// which the UI updates in-memory so Undo is preserved). When `allowed_roots` is non-empty,
+/// refuses to write any file whose canonical symlink target escapes all allowed roots.
+pub fn replace_in_files_within_roots(
+    paths: &[PathBuf],
+    allowed_roots: &[PathBuf],
     open_dirty_paths: &HashSet<PathBuf>,
     query: &ContentSearchQuery,
     replacement: &str,
@@ -296,11 +310,36 @@ pub fn replace_in_files(
         return Ok(ReplaceSummary::default());
     }
     let re = build_replace_regex(query)?;
+    let canonical_roots: Vec<PathBuf> = allowed_roots
+        .iter()
+        .map(|r| fs::canonicalize(r).unwrap_or_else(|_| r.clone()))
+        .collect();
     let mut summary = ReplaceSummary::default();
 
     for path in paths {
-        let canonical = fs::canonicalize(path).unwrap_or_else(|_| path.clone());
-        if open_dirty_paths.contains(&canonical) || open_dirty_paths.contains(path) {
+        if open_dirty_paths.contains(path) {
+            continue;
+        }
+        let canonical = match fs::canonicalize(path) {
+            Ok(c) => c,
+            Err(e) => {
+                summary.failed_files.push((path.clone(), e.to_string()));
+                continue;
+            }
+        };
+        if open_dirty_paths.contains(&canonical) {
+            continue;
+        }
+        if !canonical_roots.is_empty()
+            && !canonical_roots.iter().any(|root| canonical.starts_with(root))
+        {
+            summary.failed_files.push((
+                path.clone(),
+                format!(
+                    "refused to modify path outside allowed workspace roots: {}",
+                    canonical.display()
+                ),
+            ));
             continue;
         }
         let bytes = match fs::read(&canonical) {
@@ -331,6 +370,7 @@ pub fn replace_in_files(
             Ok(()) => {
                 summary.files_modified += 1;
                 summary.replacements += count;
+                summary.modified_paths.push(canonical);
             }
             Err(e) => {
                 summary.failed_files.push((path.clone(), e.to_string()));
@@ -358,14 +398,8 @@ pub fn build_replace_regex(query: &ContentSearchQuery) -> Result<regex::Regex, S
         .map_err(|e| SearchError::InvalidRegex(e.to_string()))
 }
 
-fn write_preserving_symlink(target: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    let real_target = match fs::symlink_metadata(target) {
-        Ok(meta) if meta.file_type().is_symlink() => {
-            fs::canonicalize(target).unwrap_or_else(|_| target.to_path_buf())
-        }
-        _ => target.to_path_buf(),
-    };
-    fs::write(&real_target, bytes)
+fn write_preserving_symlink(target: &Path, bytes: &[u8]) -> Result<(), gitvein_config::ConfigError> {
+    gitvein_config::write_file_atomic_preserving_symlink(target, bytes)
 }
 
 fn build_overrides(
@@ -824,6 +858,108 @@ mod tests {
         assert!(!hits.is_empty());
         assert_eq!(hits[0].file.rel_path, "fusion-server/src/auth.rs");
         assert!(hits[0].file.repo_id.is_some());
+    }
+
+    #[test]
+    fn replace_in_files_atomic_and_tracks_modified_paths() {
+        let dir = tempdir().unwrap();
+        let root = fs::canonicalize(dir.path()).unwrap();
+        let f1 = root.join("one.rs");
+        let f2 = root.join("two.rs");
+        let dirty = root.join("dirty.rs");
+        fs::write(&f1, "let old_val = 1;\nlet x = old_val;\n").unwrap();
+        fs::write(&f2, "let unrelated = 2;\n").unwrap();
+        fs::write(&dirty, "let old_val = 3;\n").unwrap();
+
+        let query = ContentSearchQuery {
+            pattern: "old_val".into(),
+            ..Default::default()
+        };
+        let open_dirty: HashSet<PathBuf> = [dirty.clone()].into_iter().collect();
+
+        let summary = replace_in_files_within_roots(
+            &[f1.clone(), f2.clone(), dirty.clone()],
+            std::slice::from_ref(&root),
+            &open_dirty,
+            &query,
+            "new_val",
+        )
+        .unwrap();
+
+        assert_eq!(summary.files_modified, 1);
+        assert_eq!(summary.replacements, 2);
+        assert_eq!(summary.modified_paths, vec![f1.clone()]);
+        assert!(summary.failed_files.is_empty());
+        assert_eq!(
+            fs::read_to_string(&f1).unwrap(),
+            "let new_val = 1;\nlet x = new_val;\n"
+        );
+        // Unmatched and dirty files untouched
+        assert_eq!(fs::read_to_string(&f2).unwrap(), "let unrelated = 2;\n");
+        assert_eq!(fs::read_to_string(&dirty).unwrap(), "let old_val = 3;\n");
+        // No lingering temp files left behind by atomic rename
+        let entries: Vec<String> = fs::read_dir(&root)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert!(!entries.iter().any(|n| n.contains(".tmp.")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn replace_in_files_preserves_in_root_symlink_and_rejects_escape() {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempdir().unwrap();
+        let ws_root = dir.path().join("workspace");
+        let outside_dir = dir.path().join("outside");
+        fs::create_dir_all(&ws_root).unwrap();
+        fs::create_dir_all(&outside_dir).unwrap();
+        let ws_root = fs::canonicalize(&ws_root).unwrap();
+        let outside_dir = fs::canonicalize(&outside_dir).unwrap();
+
+        // In-root symlink: allowed, symlink itself must be preserved after atomic write
+        let real_inside = ws_root.join("real.txt");
+        fs::write(&real_inside, "hello secret\n").unwrap();
+        let link_inside = ws_root.join("link_inside.txt");
+        symlink(&real_inside, &link_inside).unwrap();
+
+        // Escaping symlink: points outside ws_root, MUST be rejected without modifying target
+        let outside_file = outside_dir.join("secret.txt");
+        fs::write(&outside_file, "hello secret\n").unwrap();
+        let escaping_link = ws_root.join("escape.txt");
+        symlink(&outside_file, &escaping_link).unwrap();
+
+        let query = ContentSearchQuery {
+            pattern: "secret".into(),
+            ..Default::default()
+        };
+        let summary = replace_in_files_within_roots(
+            &[link_inside.clone(), escaping_link.clone()],
+            std::slice::from_ref(&ws_root),
+            &HashSet::new(),
+            &query,
+            "REDACTED",
+        )
+        .unwrap();
+
+        assert_eq!(summary.files_modified, 1);
+        assert_eq!(summary.replacements, 1);
+        assert_eq!(summary.modified_paths, vec![real_inside.clone()]);
+        assert_eq!(summary.failed_files.len(), 1);
+        assert_eq!(summary.failed_files[0].0, escaping_link);
+        assert!(summary.failed_files[0].1.contains("outside"));
+
+        // In-root symlink preserved and target updated atomically
+        assert!(fs::symlink_metadata(&link_inside)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(fs::read_to_string(&real_inside).unwrap(), "hello REDACTED\n");
+
+        // Outside file MUST remain completely untouched
+        assert_eq!(fs::read_to_string(&outside_file).unwrap(), "hello secret\n");
     }
 
     #[test]

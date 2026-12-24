@@ -62,6 +62,9 @@ pub struct GraphOptions {
     pub hide_remotes: Vec<String>,
     /// Only commits touching one of these repository-relative paths.
     pub paths: Vec<String>,
+    /// Whether to scan the working tree and include a synthetic uncommitted-changes row.
+    /// Defaults to `true` for backward compatibility.
+    pub include_uncommitted: bool,
 }
 
 impl Default for GraphOptions {
@@ -76,6 +79,7 @@ impl Default for GraphOptions {
             ordering: CommitOrdering::Date,
             hide_remotes: Vec::new(),
             paths: Vec::new(),
+            include_uncommitted: true,
         }
     }
 }
@@ -100,8 +104,8 @@ impl GraphOptions {
             gerrit_show_change_refs: false,
             filter_paths: self.paths.clone(),
             defer_uncommitted_changes: false,
-            show_uncommitted_changes: true,
-            show_untracked_files: true,
+            show_uncommitted_changes: self.include_uncommitted,
+            show_untracked_files: self.include_uncommitted,
             show_commits_only_referenced_by_tags: true,
             show_stashes: true,
             use_mailmap: false,
@@ -139,6 +143,15 @@ impl Engine {
         let root = crate::repository::repo_root(&path.as_ref().to_string_lossy())?;
         Ok(Engine {
             repo: RepoManager::global().get(root)?,
+        })
+    }
+
+    /// Open the repository rooted exactly at `root`, without searching upwards.
+    /// Eliminates the redundant discovery pass performed by [`Engine::open`] when the
+    /// caller already has the canonical repository root.
+    pub fn open_exact(root: impl AsRef<Path>) -> Result<Engine> {
+        Ok(Engine {
+            repo: RepoManager::global().get_exact(root)?,
         })
     }
 
@@ -199,6 +212,21 @@ impl Engine {
     /// A commit in full: message, author, signature, parents and the files it changed.
     pub fn commit(&self, hash: &str) -> Result<GitCommitDetails> {
         crate::details::commit_details(&self.repo, hash)
+    }
+
+    /// The commit's parent hashes (respecting shallow clone boundaries), without computing its
+    /// tree diff.
+    pub fn commit_parents(&self, hash: &str) -> Result<Vec<String>> {
+        use crate::error::ResultExt;
+        self.repo.reject_replace_refs()?;
+        let id = self.repo.resolve_commit(hash)?;
+        let git = self.repo.borrow();
+        let commit = git.find_commit(id).git_ctx("Could not read the commit")?;
+        Ok(crate::repository::Shallow::of(&git)
+            .parents(&commit)
+            .iter()
+            .map(ToString::to_string)
+            .collect())
     }
 
     /// The full message bodies of several commits at once.
@@ -349,14 +377,25 @@ mod tests {
         let options = GraphOptions::default();
         assert_eq!(options.max_commits, 300);
         assert!(options.show_tags && options.show_remote_branches);
+        assert!(options.include_uncommitted);
         let log = options.to_log_options(vec!["origin".into()]);
         assert_eq!(log.remotes, ["origin"]);
+        assert!(log.show_uncommitted_changes && log.show_untracked_files);
         assert!(!log.defer_remote_refs && log.gerrit_refs.is_none());
+
+        let no_uncommitted = GraphOptions {
+            include_uncommitted: false,
+            ..GraphOptions::default()
+        };
+        let log_no_uncommitted = no_uncommitted.to_log_options(vec![]);
+        assert!(!log_no_uncommitted.show_uncommitted_changes);
+        assert!(!log_no_uncommitted.show_untracked_files);
     }
 
     #[test]
     fn opening_a_folder_outside_any_repository_fails() {
         let dir = tempfile::tempdir().unwrap();
         assert!(Engine::open(dir.path()).is_err());
+        assert!(Engine::open_exact(dir.path()).is_err());
     }
 }

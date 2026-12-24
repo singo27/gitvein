@@ -43,14 +43,19 @@ pub fn build_workspace_tree(
 
     if roots.len() == 1 {
         let root_path = fs::canonicalize(&roots[0].path).unwrap_or_else(|_| roots[0].path.clone());
-        return load_children(&root_path, 0, &repo_map, &exclude_set);
+        let mut ancestors = HashSet::new();
+        ancestors.insert(root_path.clone());
+        return load_children_with_ancestors(&root_path, 0, &repo_map, &exclude_set, &ancestors);
     }
 
     let mut top = Vec::with_capacity(roots.len());
     for root in roots {
         let canonical = fs::canonicalize(&root.path).unwrap_or_else(|_| root.path.clone());
         let repo_root = repo_map.get(&canonical).cloned();
-        let children = load_children(&canonical, 1, &repo_map, &exclude_set);
+        let mut ancestors = HashSet::new();
+        ancestors.insert(canonical.clone());
+        let children =
+            load_children_with_ancestors(&canonical, 1, &repo_map, &exclude_set, &ancestors);
         top.push(FileTreeNode {
             path: canonical,
             name: root.display_name.clone(),
@@ -73,9 +78,26 @@ pub fn load_children(
     repo_map: &HashMap<PathBuf, RepoId>,
     exclude_dirs: &HashSet<String>,
 ) -> Vec<FileTreeNode> {
+    let mut ancestors = HashSet::new();
+    let canonical_dir = fs::canonicalize(dir_path).unwrap_or_else(|_| dir_path.to_path_buf());
+    ancestors.insert(canonical_dir);
+    load_children_with_ancestors(dir_path, depth, repo_map, exclude_dirs, &ancestors)
+}
+
+fn load_children_with_ancestors(
+    dir_path: &Path,
+    depth: usize,
+    repo_map: &HashMap<PathBuf, RepoId>,
+    exclude_dirs: &HashSet<String>,
+    ancestors: &HashSet<PathBuf>,
+) -> Vec<FileTreeNode> {
     let Ok(read_dir) = fs::read_dir(dir_path) else {
         return Vec::new();
     };
+
+    let canonical_dir = fs::canonicalize(dir_path).unwrap_or_else(|_| dir_path.to_path_buf());
+    let mut active_ancestors = ancestors.clone();
+    active_ancestors.insert(canonical_dir.clone());
 
     let mut dirs: Vec<FileTreeNode> = Vec::new();
     let mut files: Vec<FileTreeNode> = Vec::new();
@@ -89,8 +111,9 @@ pub fn load_children(
             continue;
         }
         let path = entry.path();
-        let is_dir = entry
-            .file_type()
+        let file_type = entry.file_type().ok();
+        let is_symlink = file_type.as_ref().is_some_and(|ft| ft.is_symlink());
+        let is_dir = file_type
             .map(|ft| ft.is_dir() || (ft.is_symlink() && path.is_dir()))
             .unwrap_or(false);
 
@@ -104,26 +127,45 @@ pub fn load_children(
             break;
         }
 
-        let canonical_or_raw = if is_dir {
-            fs::canonicalize(&path).unwrap_or(path)
+        let canonical_target = if is_dir {
+            fs::canonicalize(&path).ok()
+        } else {
+            None
+        };
+
+        let is_symlink_cycle = if is_dir && is_symlink {
+            match &canonical_target {
+                Some(target) => {
+                    active_ancestors.contains(target) || canonical_dir.starts_with(target)
+                }
+                None => true,
+            }
+        } else {
+            false
+        };
+
+        let node_path = if is_dir && !is_symlink {
+            canonical_target.clone().unwrap_or(path)
         } else {
             path
         };
         let repo_root = if is_dir {
-            repo_map.get(&canonical_or_raw).cloned()
+            canonical_target
+                .as_ref()
+                .and_then(|c| repo_map.get(c).cloned())
         } else {
             None
         };
 
         let node = FileTreeNode {
-            path: canonical_or_raw,
+            path: node_path,
             name,
             is_dir,
             depth,
             repo_root,
             is_truncation_placeholder: false,
             expanded: false,
-            children_loaded: !is_dir,
+            children_loaded: !is_dir || is_symlink_cycle,
             children: Vec::new(),
         };
 
@@ -151,7 +193,7 @@ pub fn load_children(
     if truncated {
         dirs.push(FileTreeNode {
             path: dir_path.join("__gitvein_truncated__"),
-            name: "目录包含过多文件，请使用 Ctrl+P 搜索".to_string(),
+            name: "目录包含过多文件，请使用快速打开搜索".to_string(),
             is_dir: false,
             depth,
             repo_root: None,
@@ -181,26 +223,76 @@ pub fn flatten_visible_nodes(nodes: &[FileTreeNode]) -> Vec<&FileTreeNode> {
 }
 
 /// Toggles expansion of the directory node matching `target_path`, lazily loading children if needed.
+/// Tracks ancestor canonical paths along the tree to prevent circular symlinks from expanding infinitely.
 pub fn toggle_dir_node(
     nodes: &mut [FileTreeNode],
     target_path: &Path,
     repo_map: &HashMap<PathBuf, RepoId>,
     exclude_dirs: &HashSet<String>,
 ) -> bool {
+    let mut ancestors = HashSet::new();
+    // Seed with the enclosing workspace root when top-level nodes are depth 0 children of a single root.
+    if let Some(first) = nodes.first() {
+        if first.depth == 0 {
+            if let Some(parent) = first.path.parent() {
+                if let Ok(canonical_parent) = fs::canonicalize(parent) {
+                    ancestors.insert(canonical_parent);
+                }
+            }
+        }
+    }
+    toggle_dir_node_with_ancestors(nodes, target_path, repo_map, exclude_dirs, &ancestors)
+}
+
+fn toggle_dir_node_with_ancestors(
+    nodes: &mut [FileTreeNode],
+    target_path: &Path,
+    repo_map: &HashMap<PathBuf, RepoId>,
+    exclude_dirs: &HashSet<String>,
+    ancestors: &HashSet<PathBuf>,
+) -> bool {
     for node in nodes.iter_mut() {
-        if node.is_dir && node.path == target_path {
+        if !node.is_dir {
+            continue;
+        }
+        let canonical_node = fs::canonicalize(&node.path).unwrap_or_else(|_| node.path.clone());
+        let is_symlink = fs::symlink_metadata(&node.path)
+            .map(|m| m.file_type().is_symlink())
+            .unwrap_or(false);
+
+        if node.path == target_path {
             node.expanded = !node.expanded;
             if node.expanded && !node.children_loaded {
-                node.children = load_children(&node.path, node.depth + 1, repo_map, exclude_dirs);
-                node.children_loaded = true;
+                if is_symlink && ancestors.contains(&canonical_node) {
+                    node.children.clear();
+                    node.children_loaded = true;
+                } else {
+                    let mut next_ancestors = ancestors.clone();
+                    next_ancestors.insert(canonical_node);
+                    node.children = load_children_with_ancestors(
+                        &node.path,
+                        node.depth + 1,
+                        repo_map,
+                        exclude_dirs,
+                        &next_ancestors,
+                    );
+                    node.children_loaded = true;
+                }
             }
             return true;
         }
-        if node.is_dir
-            && node.expanded
-            && toggle_dir_node(&mut node.children, target_path, repo_map, exclude_dirs)
-        {
-            return true;
+        if node.expanded {
+            let mut next_ancestors = ancestors.clone();
+            next_ancestors.insert(canonical_node);
+            if toggle_dir_node_with_ancestors(
+                &mut node.children,
+                target_path,
+                repo_map,
+                exclude_dirs,
+                &next_ancestors,
+            ) {
+                return true;
+            }
         }
     }
     false
@@ -214,26 +306,85 @@ pub fn refresh_dir_node(
     repo_map: &HashMap<PathBuf, RepoId>,
     exclude_dirs: &HashSet<String>,
 ) -> bool {
+    let mut ancestors = HashSet::new();
+    if let Some(ws_root) = workspace_root {
+        let canonical_root = fs::canonicalize(ws_root).unwrap_or_else(|_| ws_root.to_path_buf());
+        ancestors.insert(canonical_root);
+    } else if let Some(first) = nodes.first() {
+        if first.depth == 0 {
+            if let Some(parent) = first.path.parent() {
+                if let Ok(canonical_parent) = fs::canonicalize(parent) {
+                    ancestors.insert(canonical_parent);
+                }
+            }
+        }
+    }
+    refresh_dir_node_with_ancestors(
+        nodes,
+        workspace_root,
+        parent_dir,
+        repo_map,
+        exclude_dirs,
+        &ancestors,
+    )
+}
+
+fn refresh_dir_node_with_ancestors(
+    nodes: &mut Vec<FileTreeNode>,
+    workspace_root: Option<&Path>,
+    parent_dir: &Path,
+    repo_map: &HashMap<PathBuf, RepoId>,
+    exclude_dirs: &HashSet<String>,
+    ancestors: &HashSet<PathBuf>,
+) -> bool {
     if workspace_root == Some(parent_dir) {
-        let fresh = load_children(parent_dir, 0, repo_map, exclude_dirs);
+        let fresh = load_children_with_ancestors(parent_dir, 0, repo_map, exclude_dirs, ancestors);
         *nodes = merge_preserving_expansion(std::mem::take(nodes), fresh);
         return true;
     }
 
     for node in nodes.iter_mut() {
-        if node.is_dir && node.path == parent_dir {
+        if !node.is_dir {
+            continue;
+        }
+        let canonical_node = fs::canonicalize(&node.path).unwrap_or_else(|_| node.path.clone());
+        let is_symlink = fs::symlink_metadata(&node.path)
+            .map(|m| m.file_type().is_symlink())
+            .unwrap_or(false);
+
+        if node.path == parent_dir {
             if node.children_loaded {
-                let fresh = load_children(&node.path, node.depth + 1, repo_map, exclude_dirs);
-                node.children =
-                    merge_preserving_expansion(std::mem::take(&mut node.children), fresh);
+                if is_symlink && ancestors.contains(&canonical_node) {
+                    node.children.clear();
+                } else {
+                    let mut next_ancestors = ancestors.clone();
+                    next_ancestors.insert(canonical_node);
+                    let fresh = load_children_with_ancestors(
+                        &node.path,
+                        node.depth + 1,
+                        repo_map,
+                        exclude_dirs,
+                        &next_ancestors,
+                    );
+                    node.children =
+                        merge_preserving_expansion(std::mem::take(&mut node.children), fresh);
+                }
             }
             return true;
         }
-        if node.is_dir
-            && node.children_loaded
-            && refresh_dir_node(&mut node.children, None, parent_dir, repo_map, exclude_dirs)
-        {
-            return true;
+        if node.children_loaded {
+            let mut next_ancestors = ancestors.clone();
+            next_ancestors.insert(canonical_node);
+            if refresh_dir_node_with_ancestors(
+                &mut node.children,
+                None,
+                parent_dir,
+                repo_map,
+                exclude_dirs,
+                &next_ancestors,
+            ) {
+                return true;
+            }
         }
     }
     false
@@ -293,5 +444,80 @@ mod tests {
         assert!(tree[0].children_loaded);
         assert_eq!(tree[0].children.len(), 1);
         assert_eq!(tree[0].children[0].name, "inner.rs");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlink_cycle_protection_prevents_infinite_expansion() {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempdir().unwrap();
+        let root = fs::canonicalize(dir.path()).unwrap();
+        fs::create_dir_all(root.join("a")).unwrap();
+        fs::create_dir_all(root.join("b")).unwrap();
+        fs::write(root.join("b/file_in_b.txt"), "hello").unwrap();
+
+        // Direct ancestor cycle: root/a/loop_to_root -> root
+        symlink(&root, root.join("a/loop_to_root")).unwrap();
+        // Mutual sibling cycle: root/a/to_b -> root/b and root/b/to_a -> root/a
+        symlink(root.join("b"), root.join("a/to_b")).unwrap();
+        symlink(root.join("a"), root.join("b/to_a")).unwrap();
+
+        let resolved = vec![ResolvedRoot {
+            path: root.clone(),
+            display_name: "ws".into(),
+        }];
+        let mut tree = build_workspace_tree(&resolved, &[], &[]);
+        let repo_map = HashMap::new();
+        let exclude_set = HashSet::new();
+
+        // Expand `a`
+        assert!(toggle_dir_node(&mut tree, &root.join("a"), &repo_map, &exclude_set));
+        let a_node = tree.iter().find(|n| n.name == "a").unwrap();
+        let loop_node = a_node
+            .children
+            .iter()
+            .find(|n| n.name == "loop_to_root")
+            .unwrap();
+        // Direct cycle is detected immediately and cannot expand infinitely
+        assert!(loop_node.children_loaded);
+        assert!(loop_node.children.is_empty());
+        let loop_path = loop_node.path.clone();
+
+        // Non-cyclic sibling symlink `to_b` is expandable once
+        let to_b_path = a_node
+            .children
+            .iter()
+            .find(|n| n.name == "to_b")
+            .unwrap()
+            .path
+            .clone();
+        assert!(toggle_dir_node(&mut tree, &loop_path, &repo_map, &exclude_set));
+        assert!(toggle_dir_node(&mut tree, &to_b_path, &repo_map, &exclude_set));
+
+        // Inside `a/to_b`, `file_in_b.txt` is visible, while `to_a` (pointing back to ancestor `a`) is cycle-stopped
+        let a_node = tree.iter().find(|n| n.name == "a").unwrap();
+        let loop_node = a_node
+            .children
+            .iter()
+            .find(|n| n.name == "loop_to_root")
+            .unwrap();
+        assert!(loop_node.children.is_empty());
+
+        let to_b_node = a_node.children.iter().find(|n| n.name == "to_b").unwrap();
+        assert!(to_b_node.children.iter().any(|n| n.name == "file_in_b.txt"));
+        let to_a_node = to_b_node.children.iter().find(|n| n.name == "to_a").unwrap();
+        assert!(to_a_node.children_loaded);
+        assert!(to_a_node.children.is_empty());
+        let to_a_path = to_a_node.path.clone();
+
+        // Toggling `a/to_b/to_a` does NOT load any children
+        assert!(toggle_dir_node(&mut tree, &to_a_path, &repo_map, &exclude_set));
+        let visible = flatten_visible_nodes(&tree);
+        assert!(visible.len() < 20);
+        let a_node = tree.iter().find(|n| n.name == "a").unwrap();
+        let to_b_node = a_node.children.iter().find(|n| n.name == "to_b").unwrap();
+        let to_a_node = to_b_node.children.iter().find(|n| n.name == "to_a").unwrap();
+        assert!(to_a_node.children.is_empty());
     }
 }

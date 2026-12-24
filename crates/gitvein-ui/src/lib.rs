@@ -2,6 +2,7 @@
 
 pub mod editor;
 pub mod git_graph;
+pub mod i18n;
 pub mod linux_window;
 pub mod search;
 pub mod settings;

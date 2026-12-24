@@ -929,18 +929,26 @@ fn repo_manager_normalizes_keys_and_bounds_open_handles() {
     manager.close(&with_slash);
     assert_eq!(manager.open_count(), 0);
 
-    // Opening more repositories than the LRU cap evicts the oldest handles.
+    // Default manager holds multi-repo workspaces (up to DEFAULT_MAX_OPEN_REPOS = 24) without
+    // thrashing, while a smaller cap evicts the oldest handles via LRU.
+    assert_eq!(
+        manager.max_open(),
+        git_graph_core::repository::DEFAULT_MAX_OPEN_REPOS
+    );
+    let bounded = git_graph_core::RepoManager::with_max_open(2);
     let mut repos = Vec::new();
-    for i in 0..10 {
+    for i in 0..5 {
         let mut r = TestRepo::new();
         r.commit_file("f.txt", &i.to_string(), "init");
         manager.get(r.path()).unwrap();
+        bounded.get(r.path()).unwrap();
         repos.push(r);
     }
+    assert_eq!(manager.open_count(), 5);
     assert!(
-        manager.open_count() <= 2,
-        "RepoManager should bound open handles (got {})",
-        manager.open_count()
+        bounded.open_count() <= 2,
+        "RepoManager should bound open handles to configured cap (got {})",
+        bounded.open_count()
     );
 }
 

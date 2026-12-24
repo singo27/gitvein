@@ -76,6 +76,52 @@ pub fn is_binary_bytes(bytes: &[u8]) -> bool {
     bytes[..check_len].contains(&0)
 }
 
+/// Decodes raw file bytes into a UTF-8 `String`, returning `None` if the bytes appear
+/// to be binary.
+///
+/// Decoding order:
+/// 1. **UTF-16LE (`FF FE`) / UTF-16BE (`FE FF`) BOM** — checked before NUL-byte sniffing
+///    because UTF-16 text legitimately contains NUL bytes. Requires even byte length,
+///    error-free decoding via `encoding_rs`, and no embedded NUL code points (which also
+///    rejects UTF-32LE `FF FE 00 00` and corrupt binary data).
+/// 2. **Binary guard** — returns `None` if a NUL byte occurs within the first 8,000 bytes
+///    ([`is_binary_bytes`]).
+/// 3. **UTF-8 fast path** — returns immediately when `bytes` is valid UTF-8.
+/// 4. **Legacy text fallback** — when invalid UTF-8 with no NUL bytes:
+///    - Tries `GB18030` (strict superset of GBK/GB2312) and uses it if error-free.
+///    - Otherwise decodes losslessly via `WINDOWS_1252` (Latin-1 / Western European).
+pub fn decode_text_bytes(bytes: &[u8]) -> Option<String> {
+    if bytes.starts_with(&[0xFF, 0xFE]) && bytes.len().is_multiple_of(2) {
+        let (decoded, had_errors) =
+            encoding_rs::UTF_16LE.decode_without_bom_handling(&bytes[2..]);
+        if !had_errors && !decoded.contains('\0') {
+            return Some(decoded.into_owned());
+        }
+    } else if bytes.starts_with(&[0xFE, 0xFF]) && bytes.len().is_multiple_of(2) {
+        let (decoded, had_errors) =
+            encoding_rs::UTF_16BE.decode_without_bom_handling(&bytes[2..]);
+        if !had_errors && !decoded.contains('\0') {
+            return Some(decoded.into_owned());
+        }
+    }
+
+    if is_binary_bytes(bytes) {
+        return None;
+    }
+
+    if let Ok(utf8) = std::str::from_utf8(bytes) {
+        return Some(utf8.to_string());
+    }
+
+    let (gb_decoded, gb_errors) = encoding_rs::GB18030.decode_without_bom_handling(bytes);
+    if !gb_errors {
+        return Some(gb_decoded.into_owned());
+    }
+
+    let (win_decoded, _) = encoding_rs::WINDOWS_1252.decode_without_bom_handling(bytes);
+    Some(win_decoded.into_owned())
+}
+
 /// Computes a structured `DiffDocument` from raw old/new file bytes, enforcing
 /// size and binary safety guards before diffing.
 pub fn diff_bytes_structured(
@@ -95,39 +141,32 @@ pub fn diff_bytes_structured(
         };
     }
 
-    if old_bytes.is_some_and(is_binary_bytes) || new_bytes.is_some_and(is_binary_bytes) {
-        return DiffDocument::Binary {
-            path: path.to_string(),
-            size_bytes: Some(largest as u64),
-        };
-    }
-
     let old_text = match old_bytes {
-        Some(b) => match std::str::from_utf8(b) {
-            Ok(s) => s,
-            Err(_) => {
+        Some(b) => match decode_text_bytes(b) {
+            Some(s) => s,
+            None => {
                 return DiffDocument::Binary {
                     path: path.to_string(),
                     size_bytes: Some(largest as u64),
                 };
             }
         },
-        None => "",
+        None => String::new(),
     };
     let new_text = match new_bytes {
-        Some(b) => match std::str::from_utf8(b) {
-            Ok(s) => s,
-            Err(_) => {
+        Some(b) => match decode_text_bytes(b) {
+            Some(s) => s,
+            None => {
                 return DiffDocument::Binary {
                     path: path.to_string(),
                     size_bytes: Some(largest as u64),
                 };
             }
         },
-        None => "",
+        None => String::new(),
     };
 
-    compute_text_diff(path, old_text, new_text)
+    compute_text_diff(path, &old_text, &new_text)
 }
 
 /// Computes a structured diff with unified hunks and aligned split rows using `imara-diff`.
@@ -139,7 +178,6 @@ pub fn compute_text_diff(path: &str, old_text: &str, new_text: &str) -> DiffDocu
     let old_lines: Vec<&str> = old_text.lines().collect();
     let new_lines: Vec<&str> = new_text.lines().collect();
 
-    let mut raw_hunks: Vec<Range<u32>> = Vec::new();
     let mut change_blocks: Vec<(Range<u32>, Range<u32>)> = Vec::new();
     for hunk in diff.hunks() {
         change_blocks.push((hunk.before.clone(), hunk.after.clone()));
@@ -168,7 +206,6 @@ pub fn compute_text_diff(path: &str, old_text: &str, new_text: &str) -> DiffDocu
         }
         grouped.push(vec![block]);
     }
-    let _ = &mut raw_hunks;
 
     let mut hunks = Vec::with_capacity(grouped.len());
     let mut total_additions = 0usize;
@@ -520,5 +557,68 @@ mod tests {
             }
             other => panic!("expected text diff, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn decode_text_bytes_handles_utf8_gbk_windows1252_utf16_and_binary() {
+        // UTF-8 fast path
+        assert_eq!(decode_text_bytes("hello 世界\n".as_bytes()).as_deref(), Some("hello 世界\n"));
+
+        // GBK / GB18030 text
+        let (gbk_old, _, _) = encoding_rs::GB18030.encode("第一行\n你好世界\n");
+        let (gbk_new, _, _) = encoding_rs::GB18030.encode("第一行\n你好中国\n");
+        assert_eq!(decode_text_bytes(&gbk_old).as_deref(), Some("第一行\n你好世界\n"));
+        let gbk_diff = diff_bytes_structured("legacy_gbk.txt", Some(&gbk_old), Some(&gbk_new), 4096);
+        match gbk_diff {
+            DiffDocument::Text {
+                hunks,
+                total_additions,
+                total_deletions,
+                ..
+            } => {
+                assert_eq!(total_additions, 1);
+                assert_eq!(total_deletions, 1);
+                assert!(hunks[0].lines.iter().any(|l| l.content == "你好中国"));
+            }
+            other => panic!("expected text diff for GBK, got {other:?}"),
+        }
+
+        // Windows-1252 / Latin-1 fallback (0xE9 followed by '\n' is invalid in UTF-8 & GB18030)
+        assert_eq!(decode_text_bytes(b"caf\xe9\n").as_deref(), Some("café\n"));
+
+        // UTF-16LE with BOM (contains NUL bytes, must still decode as text!)
+        let mut utf16le_old = vec![0xFF, 0xFE];
+        for unit in "line1\nhello\n".encode_utf16() {
+            utf16le_old.extend_from_slice(&unit.to_le_bytes());
+        }
+        let mut utf16le_new = vec![0xFF, 0xFE];
+        for unit in "line1\nworld\n".encode_utf16() {
+            utf16le_new.extend_from_slice(&unit.to_le_bytes());
+        }
+        assert_eq!(decode_text_bytes(&utf16le_old).as_deref(), Some("line1\nhello\n"));
+        let u16_diff =
+            diff_bytes_structured("win_utf16.txt", Some(&utf16le_old), Some(&utf16le_new), 4096);
+        match u16_diff {
+            DiffDocument::Text {
+                total_additions,
+                total_deletions,
+                ..
+            } => {
+                assert_eq!(total_additions, 1);
+                assert_eq!(total_deletions, 1);
+            }
+            other => panic!("expected text diff for UTF-16LE, got {other:?}"),
+        }
+
+        // UTF-16BE with BOM
+        let mut utf16be = vec![0xFE, 0xFF];
+        for unit in "你好\n".encode_utf16() {
+            utf16be.extend_from_slice(&unit.to_be_bytes());
+        }
+        assert_eq!(decode_text_bytes(&utf16be).as_deref(), Some("你好\n"));
+
+        // UTF-32LE BOM / binary with NULs must still be rejected as binary
+        assert!(decode_text_bytes(&[0xFF, 0xFE, 0x00, 0x00, 0x41, 0x00, 0x00, 0x00]).is_none());
+        assert!(decode_text_bytes(b"\x89PNG\r\n\x1a\n\x00\x00\x00").is_none());
     }
 }

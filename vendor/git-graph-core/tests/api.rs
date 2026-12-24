@@ -96,3 +96,31 @@ fn the_engine_facade_covers_the_host_workflow() {
 
     engine.close();
 }
+
+#[test]
+fn open_exact_and_include_uncommitted_false() {
+    require_git!();
+    let mut repo = TestRepo::new();
+    let first = repo.commit_file("a.txt", "one\n", "first commit");
+    repo.write("a.txt", "one\nmodified\n");
+    repo.write("untracked.txt", "hello\n");
+    std::fs::create_dir_all(repo.path().join("sub")).unwrap();
+
+    // open_exact rejects a subdirectory and opens the exact root cleanly.
+    assert!(Engine::open_exact(repo.path().join("sub")).is_err());
+    let engine = Engine::open_exact(repo.path()).unwrap();
+
+    // With include_uncommitted = false, the synthetic "*" row is omitted even when dirty.
+    let opts = GraphOptions {
+        include_uncommitted: false,
+        ..GraphOptions::default()
+    };
+    let page = engine.graph(&opts).unwrap();
+    let hashes: Vec<&str> = page.commits.iter().map(|c| c.hash.as_str()).collect();
+    assert_eq!(hashes, [first.as_str()]);
+
+    // Root commit has no parents.
+    assert!(engine.commit_parents(&first).unwrap().is_empty());
+
+    engine.close();
+}

@@ -15,8 +15,8 @@ regex.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
+gitvein-config.workspace = true
 gitvein-workspace.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
-gitvein-config.workspace = true

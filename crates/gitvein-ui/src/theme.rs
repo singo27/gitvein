@@ -1,7 +1,8 @@
 //! Color palettes, typography, density, and `gpui-component` theme synchronization.
 
 use gitvein_config::{
-    DEFAULT_UI_SCALE, MAX_UI_SCALE, MIN_UI_SCALE, ThemeMode, ThemePreset, UiConfig, UiDensity,
+    DEFAULT_UI_SCALE, Locale, MAX_UI_SCALE, MIN_UI_SCALE, ThemeMode, ThemePreset, UiConfig,
+    UiDensity,
 };
 use gpui::{App, Hsla, SharedString, Window, point, px, rgb};
 use gpui_component::{Theme, ThemeMode as ComponentThemeMode};
@@ -38,6 +39,7 @@ pub struct AppearanceSettings {
     pub ui_font_family: Option<SharedString>,
     pub mono_font_family: Option<SharedString>,
     pub density: UiDensity,
+    pub locale: Locale,
 }
 
 impl Default for AppearanceSettings {
@@ -83,6 +85,7 @@ impl AppearanceSettings {
             ui_font_family,
             mono_font_family,
             density,
+            locale: Locale::default(),
         }
     }
 
@@ -561,7 +564,7 @@ pub fn apply_appearance(
         .filter(|s| !s.is_empty())
         .map(|s| SharedString::from(s.to_string()));
 
-    let settings = AppearanceSettings::from_metrics(
+    let mut settings = AppearanceSettings::from_metrics(
         colors,
         ui.ui_scale,
         ui.font_size,
@@ -569,6 +572,7 @@ pub fn apply_appearance(
         mono_font.clone(),
         ui.density,
     );
+    settings.locale = ui.locale;
 
     if let Some(win) = window.as_deref_mut() {
         win.set_rem_size(px(settings.rem_px()));
@@ -629,6 +633,8 @@ pub fn apply_appearance(
             theme.mono_font_family = f;
         }
     });
+
+    crate::git_graph::graph_canvas::reset_branch_sprite_budget(cx);
 
     settings
 }

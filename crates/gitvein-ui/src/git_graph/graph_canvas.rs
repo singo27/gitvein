@@ -266,6 +266,19 @@ impl BranchSpriteBudget {
         self.pixels.set(pixels);
         true
     }
+
+    fn reset(&self) {
+        self.admitted.borrow_mut().clear();
+        self.pixels.set(0);
+    }
+}
+
+/// Clears the admitted branch sprite budget so newly colored or scaled sprites can be cached
+/// after a theme or UI scale update.
+pub fn reset_branch_sprite_budget(cx: &mut App) {
+    if let Some(budget) = cx.try_global::<BranchSpriteBudget>() {
+        budget.reset();
+    }
 }
 
 fn paint_dot(window: &mut Window, center: Point<Pixels>, diameter: Pixels, color: Hsla) {
@@ -460,5 +473,54 @@ mod tests {
         budget.in_flight.store(8, Ordering::Relaxed);
         assert!(!budget.admit(BranchSprite { span: 28, ..sprite }));
         assert!(budget.admit(sprite));
+    }
+
+    #[test]
+    fn branch_sprite_budget_reset_restores_capacity_after_limit() {
+        let budget = BranchSpriteBudget::default();
+        for i in 0..192_u32 {
+            let sprite = BranchSprite {
+                span: 14,
+                height: 14,
+                stroke: 2,
+                color: 0x100000 + i,
+            };
+            assert!(budget.admit(sprite), "sprite {i} should be admitted");
+        }
+        assert_eq!(budget.admitted.borrow().len(), 192);
+        assert!(budget.pixels.get() > 0);
+
+        let overflow = BranchSprite {
+            span: 14,
+            height: 14,
+            stroke: 2,
+            color: 0x200000,
+        };
+        assert!(
+            !budget.admit(overflow),
+            "193rd unique sprite must be rejected once budget reaches 192"
+        );
+
+        budget.reset();
+        assert!(budget.admitted.borrow().is_empty());
+        assert_eq!(budget.pixels.get(), 0);
+
+        assert!(
+            budget.admit(overflow),
+            "previously rejected sprite must be admitted after reset"
+        );
+        for i in 1..192_u32 {
+            let fresh = BranchSprite {
+                span: 28,
+                height: 16,
+                stroke: 2,
+                color: 0x300000 + i,
+            };
+            assert!(
+                budget.admit(fresh),
+                "fresh sprite {i} should be admitted after reset"
+            );
+        }
+        assert_eq!(budget.admitted.borrow().len(), 192);
     }
 }

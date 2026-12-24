@@ -1,12 +1,13 @@
 //! Debounced active-workspace filesystem and `.git` watcher with `inotify` fallback protection.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, RwLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
-use async_channel::{Receiver, Sender};
+use async_channel::{Receiver, Sender, TrySendError};
 use notify::{RecursiveMode, Watcher};
 use notify_debouncer_mini::{new_debouncer, DebounceEventResult, DebouncedEventBatch, Debouncer};
 use tracing::{debug, warn};
@@ -41,11 +42,23 @@ pub enum WatchSignal {
     OpenFileModified { paths: Vec<PathBuf> },
 }
 
+struct ActiveWatchState {
+    debouncer: Debouncer<notify::RecommendedWatcher>,
+    watched_paths: HashMap<PathBuf, RecursiveMode>,
+    watched_dir_count: usize,
+    max_watch_dirs: usize,
+}
+
 pub struct WorkspaceWatcher {
-    _debouncer: Debouncer<notify::RecommendedWatcher>,
+    state: Mutex<ActiveWatchState>,
+    tx: Sender<WatchSignal>,
     pub receiver: Receiver<WatchSignal>,
     pub mode: WatchMode,
     open_files: Arc<RwLock<HashSet<PathBuf>>>,
+    overflow: Arc<AtomicBool>,
+    exclude_dirs: HashSet<String>,
+    roots: Vec<PathBuf>,
+    repos: Vec<DiscoveredRepo>,
 }
 
 impl WorkspaceWatcher {
@@ -58,11 +71,30 @@ impl WorkspaceWatcher {
         exclude_dirs: Vec<String>,
         debounce_ms: u64,
     ) -> Result<Self, notify::Error> {
+        Self::start_with_max_watch_dirs(
+            roots,
+            repos,
+            exclude_dirs,
+            debounce_ms,
+            DEFAULT_MAX_WATCH_DIRS,
+        )
+    }
+
+    fn start_with_max_watch_dirs(
+        roots: &[ResolvedRoot],
+        repos: Vec<DiscoveredRepo>,
+        exclude_dirs: Vec<String>,
+        debounce_ms: u64,
+        max_watch_dirs: usize,
+    ) -> Result<Self, notify::Error> {
         let (tx, rx) = async_channel::bounded(256);
+        let tx_cb = tx.clone();
         let open_files: Arc<RwLock<HashSet<PathBuf>>> = Arc::new(RwLock::new(HashSet::new()));
         let open_files_cb = Arc::clone(&open_files);
+        let overflow = Arc::new(AtomicBool::new(false));
+        let overflow_cb = Arc::clone(&overflow);
         let exclude_set: HashSet<String> = exclude_dirs.into_iter().collect();
-        let exclude_set_for_plan = exclude_set.clone();
+        let exclude_set_for_cb = exclude_set.clone();
         let repos_cb = repos.clone();
 
         let roots_cb: Vec<PathBuf> = roots
@@ -84,24 +116,20 @@ impl WorkspaceWatcher {
                         &paths,
                         &roots_for_cb,
                         &repos_cb,
-                        &exclude_set,
+                        &exclude_set_for_cb,
                         &open_snapshot,
                     );
-                    for sig in signals {
-                        let _ = tx.try_send(sig);
-                    }
+                    dispatch_watch_signals(
+                        &tx_cb,
+                        signals,
+                        &repos_cb,
+                        &roots_for_cb,
+                        &overflow_cb,
+                    );
                 }
                 Ok(DebouncedEventBatch::Rescan) => {
-                    if !repos_cb.is_empty() {
-                        let _ = tx.try_send(WatchSignal::GitMetaChanged {
-                            repo_ids: repos_cb.iter().map(|r| r.id.clone()).collect(),
-                        });
-                    }
-                    if !roots_for_cb.is_empty() {
-                        let _ = tx.try_send(WatchSignal::TreeChanged {
-                            parent_dirs: roots_for_cb.clone(),
-                        });
-                    }
+                    overflow_cb.store(false, Ordering::Release);
+                    emit_rescan_signals(&tx_cb, &repos_cb, &roots_for_cb, &overflow_cb);
                 }
                 Ok(_) => {}
                 Err(err) => {
@@ -111,17 +139,18 @@ impl WorkspaceWatcher {
         )?;
 
         let mut mode = WatchMode::Full;
-        let mut watched_paths: Vec<PathBuf> = Vec::new();
+        let mut watched_paths: HashMap<PathBuf, RecursiveMode> = HashMap::new();
+        let mut watched_dir_count = 0usize;
 
-        match plan_filtered_watches(&roots_cb, &exclude_set_for_plan, DEFAULT_MAX_WATCH_DIRS) {
+        match plan_filtered_watches_counted(&roots_cb, &exclude_set, max_watch_dirs) {
             None => {
                 warn!(
-                    limit = DEFAULT_MAX_WATCH_DIRS,
+                    limit = max_watch_dirs,
                     "workspace exceeds watch dir threshold; using git-only fallback"
                 );
                 mode = WatchMode::GitOnlyFallback;
             }
-            Some(watch_entries) => {
+            Some((watch_entries, dir_count)) => {
                 let mut full_ok = true;
                 for (path, rec_mode) in watch_entries {
                     if let Err(err) = debouncer.watcher().watch(&path, rec_mode) {
@@ -132,13 +161,16 @@ impl WorkspaceWatcher {
                         full_ok = false;
                         break;
                     }
-                    watched_paths.push(path);
+                    watched_paths.insert(path, rec_mode);
                 }
                 if !full_ok {
-                    for p in watched_paths {
-                        let _ = debouncer.watcher().unwatch(&p);
+                    for p in watched_paths.keys() {
+                        let _ = debouncer.watcher().unwatch(p);
                     }
+                    watched_paths.clear();
                     mode = WatchMode::GitOnlyFallback;
+                } else {
+                    watched_dir_count = dir_count;
                 }
             }
         }
@@ -154,10 +186,20 @@ impl WorkspaceWatcher {
         debug!(?mode, repo_count = repos.len(), "workspace watcher started");
 
         Ok(Self {
-            _debouncer: debouncer,
+            state: Mutex::new(ActiveWatchState {
+                debouncer,
+                watched_paths,
+                watched_dir_count,
+                max_watch_dirs,
+            }),
+            tx,
             receiver: rx,
             mode,
             open_files,
+            overflow,
+            exclude_dirs: exclude_set,
+            roots: roots_cb,
+            repos,
         })
     }
 
@@ -170,6 +212,170 @@ impl WorkspaceWatcher {
                 let canonical = fs::canonicalize(&p).unwrap_or(p);
                 guard.insert(canonical);
             }
+        }
+    }
+
+    /// Dynamically watches any newly created, non-excluded subdirectories under `parent_dirs`
+    /// that are currently watched with `RecursiveMode::NonRecursive`.
+    /// Respects `DEFAULT_MAX_WATCH_DIRS` and `exclude_dirs`, and is a no-op in `GitOnlyFallback` mode.
+    /// Returns the number of newly registered watch entries.
+    pub fn watch_new_subdirs(&self, parent_dirs: &[PathBuf]) -> usize {
+        if self.mode == WatchMode::GitOnlyFallback {
+            return 0;
+        }
+        let Ok(mut state) = self.state.lock() else {
+            return 0;
+        };
+
+        let mut added = 0usize;
+        for raw_parent in parent_dirs {
+            let parent = fs::canonicalize(raw_parent).unwrap_or_else(|_| raw_parent.clone());
+            if state.watched_paths.get(&parent) != Some(&RecursiveMode::NonRecursive) {
+                continue;
+            }
+            let Ok(entries) = fs::read_dir(&parent) else {
+                continue;
+            };
+            for entry in entries.flatten() {
+                let Ok(ft) = entry.file_type() else {
+                    continue;
+                };
+                if !ft.is_dir() {
+                    continue;
+                }
+                let name = entry.file_name();
+                let name_str = name.to_string_lossy();
+                if name_str == ".git" || self.exclude_dirs.contains(name_str.as_ref()) {
+                    continue;
+                }
+                let child = fs::canonicalize(entry.path()).unwrap_or_else(|_| entry.path());
+                if state.watched_paths.contains_key(&child) {
+                    continue;
+                }
+
+                let remaining = state
+                    .max_watch_dirs
+                    .saturating_sub(state.watched_dir_count);
+                if remaining == 0 {
+                    warn!(
+                        limit = state.max_watch_dirs,
+                        path = %child.display(),
+                        "skipping dynamic watch for new subdir: watch dir limit reached"
+                    );
+                    break;
+                }
+
+                let Some((plan, dir_count)) = plan_filtered_watches_counted(
+                    std::slice::from_ref(&child),
+                    &self.exclude_dirs,
+                    remaining,
+                ) else {
+                    warn!(
+                        limit = state.max_watch_dirs,
+                        path = %child.display(),
+                        "skipping dynamic watch for new subdir: exceeds watch dir limit"
+                    );
+                    continue;
+                };
+
+                let mut registered_any = false;
+                for (watch_path, rec_mode) in plan {
+                    if state.watched_paths.contains_key(&watch_path) {
+                        continue;
+                    }
+                    match state.debouncer.watcher().watch(&watch_path, rec_mode) {
+                        Ok(()) => {
+                            state.watched_paths.insert(watch_path, rec_mode);
+                            added += 1;
+                            registered_any = true;
+                        }
+                        Err(err) => {
+                            warn!(
+                                path = %watch_path.display(),
+                                "failed to dynamically watch new subdir: {err}"
+                            );
+                        }
+                    }
+                }
+                if registered_any {
+                    state.watched_dir_count = state.watched_dir_count.saturating_add(dir_count);
+                }
+            }
+        }
+        added
+    }
+
+    /// Returns true if a previous batch overflowed the signal channel and a rescan is pending.
+    pub fn has_pending_overflow(&self) -> bool {
+        self.overflow.load(Ordering::Acquire)
+    }
+
+    /// Emits a coalesced rescan immediately if a prior batch overflowed the channel.
+    /// Returns true if a rescan was emitted without overflowing.
+    pub fn flush_overflow_if_needed(&self) -> bool {
+        if self.overflow.swap(false, Ordering::AcqRel) {
+            return emit_rescan_signals(&self.tx, &self.repos, &self.roots, &self.overflow);
+        }
+        false
+    }
+}
+
+fn emit_rescan_signals(
+    tx: &Sender<WatchSignal>,
+    repos: &[DiscoveredRepo],
+    roots: &[PathBuf],
+    overflow: &AtomicBool,
+) -> bool {
+    let mut all_sent = true;
+    if !repos.is_empty() {
+        match tx.try_send(WatchSignal::GitMetaChanged {
+            repo_ids: repos.iter().map(|r| r.id.clone()).collect(),
+        }) {
+            Ok(()) => {}
+            Err(TrySendError::Full(_)) => {
+                overflow.store(true, Ordering::Release);
+                all_sent = false;
+            }
+            Err(TrySendError::Closed(_)) => return false,
+        }
+    }
+    if !roots.is_empty() {
+        match tx.try_send(WatchSignal::TreeChanged {
+            parent_dirs: roots.to_vec(),
+        }) {
+            Ok(()) => {}
+            Err(TrySendError::Full(_)) => {
+                overflow.store(true, Ordering::Release);
+                all_sent = false;
+            }
+            Err(TrySendError::Closed(_)) => return false,
+        }
+    }
+    all_sent
+}
+
+fn dispatch_watch_signals(
+    tx: &Sender<WatchSignal>,
+    signals: Vec<WatchSignal>,
+    repos: &[DiscoveredRepo],
+    roots: &[PathBuf],
+    overflow: &AtomicBool,
+) {
+    if overflow.swap(false, Ordering::AcqRel)
+        && !emit_rescan_signals(tx, repos, roots, overflow)
+    {
+        return;
+    }
+
+    for sig in signals {
+        match tx.try_send(sig) {
+            Ok(()) => {}
+            Err(TrySendError::Full(_)) => {
+                overflow.store(true, Ordering::Release);
+                warn!("workspace watcher channel full; scheduling coalesced rescan");
+                break;
+            }
+            Err(TrySendError::Closed(_)) => break,
         }
     }
 }
@@ -190,11 +396,20 @@ fn register_git_only_watches(watcher: &mut dyn Watcher, repos: &[DiscoveredRepo]
 /// Plans watches across `roots` while completely skipping `.git` and `exclude_dirs`
 /// (e.g. `node_modules`, `target`, `dev-data`) so excluded subtrees never consume `inotify` watches.
 /// Returns `None` if the number of non-excluded directories exceeds `limit`.
+#[cfg(test)]
 fn plan_filtered_watches(
     roots: &[PathBuf],
     exclude_dirs: &HashSet<String>,
     limit: usize,
 ) -> Option<Vec<(PathBuf, RecursiveMode)>> {
+    plan_filtered_watches_counted(roots, exclude_dirs, limit).map(|(plan, _)| plan)
+}
+
+fn plan_filtered_watches_counted(
+    roots: &[PathBuf],
+    exclude_dirs: &HashSet<String>,
+    limit: usize,
+) -> Option<(Vec<(PathBuf, RecursiveMode)>, usize)> {
     fn walk_dir(
         dir: &Path,
         exclude_dirs: &HashSet<String>,
@@ -258,7 +473,7 @@ fn plan_filtered_watches(
         }
         walk_dir(root, exclude_dirs, limit, &mut dir_count, &mut plan)?;
     }
-    Some(plan)
+    Some((plan, dir_count))
 }
 
 /// Pure function that filters noise and classifies a debounced batch of changed paths
@@ -529,5 +744,149 @@ mod tests {
             std::thread::sleep(Duration::from_millis(25));
         }
         assert!(got_open, "expected OpenFileModified signal from live debouncer");
+    }
+
+    #[test]
+    fn channel_overflow_triggers_coalesced_rescan_on_next_batch() {
+        let dir = tempdir().unwrap();
+        let root = fs::canonicalize(dir.path()).unwrap();
+        let repo_id = RepoId::from_canonical_path(&root);
+        let repos = vec![DiscoveredRepo {
+            id: repo_id.clone(),
+            name: "demo".into(),
+            root_path: root.clone(),
+            git_dir: root.join(".git"),
+            kind: RepoKind::Normal,
+            parent_repo: None,
+        }];
+        let roots = vec![root.clone()];
+
+        // Tiny channel of capacity 2 to deterministically trigger TrySendError::Full
+        let (tx, rx) = async_channel::bounded(2);
+        let overflow = AtomicBool::new(false);
+
+        // Send 3 signals into a capacity-2 channel -> 3rd overflows and sets flag
+        let burst = vec![
+            WatchSignal::TreeChanged {
+                parent_dirs: vec![root.join("a")],
+            },
+            WatchSignal::TreeChanged {
+                parent_dirs: vec![root.join("b")],
+            },
+            WatchSignal::TreeChanged {
+                parent_dirs: vec![root.join("c")],
+            },
+        ];
+        dispatch_watch_signals(&tx, burst, &repos, &roots, &overflow);
+        assert!(overflow.load(Ordering::Acquire));
+
+        // Drain the 2 earlier signals
+        assert!(rx.try_recv().is_ok());
+        assert!(rx.try_recv().is_ok());
+        assert!(rx.try_recv().is_err());
+
+        // Next batch emits the coalesced rescan (GitMetaChanged for all repos + TreeChanged for roots)
+        dispatch_watch_signals(&tx, Vec::new(), &repos, &roots, &overflow);
+        assert!(!overflow.load(Ordering::Acquire));
+
+        let sig1 = rx.try_recv().expect("expected GitMetaChanged rescan");
+        let sig2 = rx.try_recv().expect("expected TreeChanged rescan");
+        assert_eq!(
+            sig1,
+            WatchSignal::GitMetaChanged {
+                repo_ids: vec![repo_id],
+            }
+        );
+        assert_eq!(
+            sig2,
+            WatchSignal::TreeChanged {
+                parent_dirs: vec![root],
+            }
+        );
+    }
+
+    #[test]
+    fn dynamic_subdir_watching_registers_new_non_excluded_dirs() {
+        let dir = tempdir().unwrap();
+        let root = fs::canonicalize(dir.path()).unwrap();
+        let git_dir = root.join(".git");
+        fs::create_dir_all(git_dir.join("refs/heads")).unwrap();
+        fs::write(git_dir.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+
+        let repo_id = RepoId::from_canonical_path(&root);
+        let repos = vec![DiscoveredRepo {
+            id: repo_id,
+            name: "demo".into(),
+            root_path: root.clone(),
+            git_dir,
+            kind: RepoKind::Normal,
+            parent_repo: None,
+        }];
+        let resolved = vec![ResolvedRoot {
+            path: root.clone(),
+            display_name: "demo".into(),
+        }];
+        let excludes = vec!["node_modules".to_string(), "target".to_string()];
+
+        // Because `root` has `.git`, `root` is watched with RecursiveMode::NonRecursive
+        let watcher = WorkspaceWatcher::start(&resolved, repos.clone(), excludes.clone(), 80).unwrap();
+        assert_eq!(watcher.mode, WatchMode::Full);
+
+        // Excluded subdir must NOT be watched
+        let excluded_dir = root.join("target");
+        fs::create_dir_all(&excluded_dir).unwrap();
+        assert_eq!(watcher.watch_new_subdirs(std::slice::from_ref(&root)), 0);
+
+        // New non-excluded subdir IS dynamically watched
+        let new_pkg = root.join("new_pkg");
+        fs::create_dir_all(&new_pkg).unwrap();
+        assert_eq!(watcher.watch_new_subdirs(std::slice::from_ref(&root)), 1);
+        // Calling again is idempotent (already watched)
+        assert_eq!(watcher.watch_new_subdirs(std::slice::from_ref(&root)), 0);
+
+        // Writing inside the dynamically watched subdir produces a live signal
+        let new_file = new_pkg.join("lib.rs");
+        fs::write(&new_file, "pub fn hi() {}\n").unwrap();
+        let mut got_signal = false;
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while std::time::Instant::now() < deadline {
+            if let Ok(sig) = watcher.receiver.try_recv() {
+                if matches!(sig, WatchSignal::WorktreeChanged { .. } | WatchSignal::TreeChanged { .. }) {
+                    got_signal = true;
+                    break;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(25));
+        }
+        assert!(got_signal, "expected watch signal from dynamically watched subdir");
+
+        // In GitOnlyFallback mode (triggered by tiny max_watch_dirs = 0), watch_new_subdirs is a no-op
+        let fallback_watcher = WorkspaceWatcher::start_with_max_watch_dirs(
+            &resolved,
+            repos.clone(),
+            excludes.clone(),
+            80,
+            0,
+        )
+        .unwrap();
+        assert_eq!(fallback_watcher.mode, WatchMode::GitOnlyFallback);
+        let another = root.join("another_pkg");
+        fs::create_dir_all(&another).unwrap();
+        assert_eq!(
+            fallback_watcher.watch_new_subdirs(std::slice::from_ref(&root)),
+            0
+        );
+
+        // Respects max_watch_dirs budget when adding new subdirs dynamically
+        // Currently root has 2 non-excluded subdirs (new_pkg, another_pkg) + root itself = 3 dirs.
+        let capped_watcher =
+            WorkspaceWatcher::start_with_max_watch_dirs(&resolved, repos, excludes, 80, 3).unwrap();
+        assert_eq!(capped_watcher.mode, WatchMode::Full);
+        let over_cap_dir = root.join("over_cap_pkg");
+        fs::create_dir_all(&over_cap_dir).unwrap();
+        assert_eq!(
+            capped_watcher.watch_new_subdirs(std::slice::from_ref(&root)),
+            0
+        );
     }
 }

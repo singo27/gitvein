@@ -60,6 +60,9 @@ pub struct GraphLayout {
     pub rows: Vec<GraphRowLayout>,
     pub max_lanes: usize,
     pub has_uncommitted_row: bool,
+    /// When `true`, rows are rendered as a flat compact list without DAG lanes
+    /// (e.g. while Commit Graph text filtering is active).
+    pub compact_mode: bool,
     tail_state: LaneStateSnapshot,
 }
 
@@ -72,6 +75,7 @@ impl GraphLayout {
             ),
             max_lanes: 1,
             has_uncommitted_row: page.uncommitted.is_some(),
+            compact_mode: false,
             tail_state: LaneStateSnapshot::default(),
         };
 
@@ -101,9 +105,68 @@ impl GraphLayout {
         layout
     }
 
+    /// Builds a flat compact list layout with zero DAG lane tracking (`max_lanes == 0`).
+    ///
+    /// Intended for filtered commit views (such as text search), where disconnected commits
+    /// would otherwise accumulate orphaned pass-through lanes and cause lane explosion.
+    /// Each row takes O(1) work with no active-lane state.
+    pub fn compact_list(row_count: usize, has_uncommitted_row: bool) -> Self {
+        let mut rows = Vec::with_capacity(row_count);
+        for idx in 0..row_count {
+            let row_kind = if has_uncommitted_row && idx == 0 {
+                GraphNodeKind::Uncommitted
+            } else {
+                GraphNodeKind::Normal
+            };
+            rows.push(GraphRowLayout {
+                row_kind,
+                lane: 0,
+                color_idx: 0,
+                incoming_from_top: false,
+                merge_in_lanes: Vec::new(),
+                through_lanes: Vec::new(),
+                parent_edges: Vec::new(),
+            });
+        }
+        Self {
+            rows,
+            max_lanes: 0,
+            has_uncommitted_row: has_uncommitted_row && row_count > 0,
+            compact_mode: true,
+            tail_state: LaneStateSnapshot::default(),
+        }
+    }
+
+    /// Total number of rows in the layout.
+    pub fn row_count(&self) -> usize {
+        self.rows.len()
+    }
+
     /// Incrementally extends the layout with additional commits (e.g. next page of 1000 commits)
     /// continuing cleanly from `tail_state`.
     pub fn extend_commits(&mut self, commits: &[CommitRow]) {
+        if self.compact_mode {
+            self.rows.reserve(commits.len());
+            for commit in commits {
+                let row_kind = if commit.is_head {
+                    GraphNodeKind::Head
+                } else if commit.parents.len() > 1 {
+                    GraphNodeKind::Merge
+                } else {
+                    GraphNodeKind::Normal
+                };
+                self.rows.push(GraphRowLayout {
+                    row_kind,
+                    lane: 0,
+                    color_idx: 0,
+                    incoming_from_top: false,
+                    merge_in_lanes: Vec::new(),
+                    through_lanes: Vec::new(),
+                    parent_edges: Vec::new(),
+                });
+            }
+            return;
+        }
         for commit in commits {
             let row = layout_one_commit(&mut self.tail_state, commit);
             let row_width = row
@@ -136,7 +199,11 @@ impl GraphLayout {
     }
 
     /// Computes dynamic pixel width for the graph column given `inset` and lane `spacing`.
+    /// Returns `0.0` in compact list mode so callers can collapse the graph column cleanly.
     pub fn column_width(&self, inset: f32, spacing: f32, min_width: f32) -> f32 {
+        if self.compact_mode {
+            return 0.0;
+        }
         let computed = inset * 2.0 + (self.max_lanes.saturating_sub(1)) as f32 * spacing + 16.0;
         computed.max(min_width)
     }
@@ -347,5 +414,43 @@ mod tests {
 
         assert_eq!(full.rows, incremental.rows);
         assert_eq!(full.max_lanes, incremental.max_lanes);
+        assert!(!full.compact_mode);
+    }
+
+    #[test]
+    fn compact_list_mode_has_zero_lanes_and_supports_extend() {
+        let mut compact = GraphLayout::compact_list(3, true);
+        assert!(compact.compact_mode);
+        assert!(compact.has_uncommitted_row);
+        assert_eq!(compact.max_lanes, 0);
+        assert_eq!(compact.row_count(), 3);
+        assert_eq!(compact.column_width(10.0, 14.0, 64.0), 0.0);
+        assert_eq!(compact.rows[0].row_kind, GraphNodeKind::Uncommitted);
+        assert_eq!(compact.rows[1].row_kind, GraphNodeKind::Normal);
+        assert_eq!(compact.rows[2].row_kind, GraphNodeKind::Normal);
+        for row in &compact.rows {
+            assert_eq!(row.lane, 0);
+            assert!(row.through_lanes.is_empty());
+            assert!(row.merge_in_lanes.is_empty());
+            assert!(row.parent_edges.is_empty());
+        }
+
+        // Extending in compact mode preserves compact_mode and zero lane explosion even for
+        // disconnected commits with unseen parents.
+        let extra = vec![
+            make_commit("x1", &["missing_a", "missing_b"], true),
+            make_commit("x2", &["missing_c"], false),
+        ];
+        compact.extend_commits(&extra);
+        assert_eq!(compact.row_count(), 5);
+        assert_eq!(compact.max_lanes, 0);
+        assert_eq!(compact.rows[3].row_kind, GraphNodeKind::Head);
+        assert_eq!(compact.rows[4].row_kind, GraphNodeKind::Normal);
+
+        // Empty compact list clears has_uncommitted_row.
+        let empty = GraphLayout::compact_list(0, true);
+        assert!(empty.compact_mode);
+        assert!(!empty.has_uncommitted_row);
+        assert_eq!(empty.row_count(), 0);
     }
 }

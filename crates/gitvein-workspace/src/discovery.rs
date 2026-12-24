@@ -315,10 +315,7 @@ pub fn discover_with_config(
 }
 
 fn should_skip_dir(name: &str, skip_set: &HashSet<&str>) -> bool {
-    if name == ".git" || name.starts_with('.') {
-        return true;
-    }
-    skip_set.contains(name)
+    name == ".git" || skip_set.contains(name)
 }
 
 /// Resolves the innermost Git repository enclosing `path` using longest path prefix matching.
@@ -448,5 +445,50 @@ mod tests {
         let broken = base.join("broken-lib");
         fs::create_dir_all(broken.join(".git/logs")).unwrap();
         assert!(parse_git_pointer(&broken).is_none());
+    }
+
+    #[test]
+    fn dot_prefixed_dirs_respect_skip_set_and_always_skip_dot_git() {
+        let dir = tempdir().unwrap();
+        let base = fs::canonicalize(dir.path()).unwrap();
+
+        let dotfiles = base.join(".dotfiles");
+        let dotfiles_nvim = dotfiles.join("nvim");
+        let custom_hidden = base.join(".custom-hidden");
+        let vscode_nested = base.join(".vscode/plugin");
+        let normal_repo = base.join("app");
+        // Fake nested repo inside .git/modules/fake must still be skipped
+        let fake_in_dot_git = normal_repo.join(".git/modules/fake");
+
+        make_git_dir(&dotfiles);
+        make_git_dir(&dotfiles_nvim);
+        make_git_dir(&custom_hidden);
+        make_git_dir(&vscode_nested);
+        make_git_dir(&normal_repo);
+        make_git_dir(&fake_in_dot_git);
+
+        let roots = vec![ResolvedRoot {
+            path: base.clone(),
+            display_name: "ws".into(),
+        }];
+
+        // Without custom excludes: .dotfiles, .dotfiles/nvim, .custom-hidden, and app are found;
+        // .vscode (in DEFAULT_EXCLUDE_DIRS) and .git internals are skipped.
+        let disc = discover_workspace_repos(&roots, 4, 4000, false, &[]);
+        let found_roots: HashSet<PathBuf> = disc.repos.iter().map(|r| r.root_path.clone()).collect();
+        assert!(found_roots.contains(&dotfiles));
+        assert!(found_roots.contains(&dotfiles_nvim));
+        assert!(found_roots.contains(&custom_hidden));
+        assert!(found_roots.contains(&normal_repo));
+        assert!(!found_roots.contains(&vscode_nested));
+        assert!(!found_roots.contains(&fake_in_dot_git));
+
+        // With explicit exclude for ".custom-hidden", it is skipped while ".dotfiles" remains discovered
+        let disc_excl = discover_workspace_repos(&roots, 4, 4000, false, &[".custom-hidden".into()]);
+        let found_excl: HashSet<PathBuf> =
+            disc_excl.repos.iter().map(|r| r.root_path.clone()).collect();
+        assert!(found_excl.contains(&dotfiles));
+        assert!(found_excl.contains(&dotfiles_nvim));
+        assert!(!found_excl.contains(&custom_hidden));
     }
 }

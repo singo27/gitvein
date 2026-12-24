@@ -174,6 +174,41 @@ impl UiDensity {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
+pub enum Locale {
+    #[default]
+    ZhCn,
+    EnUs,
+}
+
+impl Locale {
+    pub const ALL: [Self; 2] = [Self::ZhCn, Self::EnUs];
+
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::ZhCn => "zh-CN",
+            Self::EnUs => "en-US",
+        }
+    }
+
+    pub const fn display_name(self) -> &'static str {
+        match self {
+            Self::ZhCn => "简体中文",
+            Self::EnUs => "English",
+        }
+    }
+
+    pub fn from_code(code: &str) -> Self {
+        let normalized = code.trim().to_ascii_lowercase();
+        if normalized.starts_with("en") {
+            Self::EnUs
+        } else {
+            Self::ZhCn
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
 pub enum DiffMode {
     #[default]
     SideBySide,
@@ -297,6 +332,13 @@ impl AppConfig {
         self.discovery = DiscoveryConfig::default();
         self.git = GitViewConfig::default();
     }
+
+    /// Returns a clone with ephemeral (e.g. CLI-opened) workspaces removed for persistence.
+    pub fn without_ephemeral_workspaces(&self) -> Self {
+        let mut cloned = self.clone();
+        cloned.workspaces.retain(|ws| !ws.ephemeral);
+        cloned
+    }
 }
 
 fn dedup_clean_strings(items: &[String]) -> Vec<String> {
@@ -316,6 +358,7 @@ fn dedup_clean_strings(items: &[String]) -> Vec<String> {
 pub struct UiConfig {
     pub theme: ThemeMode,
     pub theme_preset: ThemePreset,
+    pub locale: Locale,
     pub ui_scale: f32,
     pub ui_font_family: Option<String>,
     pub font_family: Option<String>,
@@ -331,6 +374,7 @@ impl Default for UiConfig {
         Self {
             theme: ThemeMode::Dark,
             theme_preset: ThemePreset::Gitvein,
+            locale: Locale::default(),
             ui_scale: DEFAULT_UI_SCALE,
             ui_font_family: None,
             font_family: None,
@@ -383,7 +427,7 @@ impl Default for GitViewConfig {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct WorkspaceConfig {
     pub id: String,
     pub name: String,
@@ -397,6 +441,8 @@ pub struct WorkspaceConfig {
     pub max_depth: Option<usize>,
     #[serde(default)]
     pub exclude_dirs: Vec<String>,
+    #[serde(skip)]
+    pub ephemeral: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -732,7 +778,8 @@ pub fn load_config(path: &Path) -> Result<AppConfig, ConfigError> {
 }
 
 pub fn save_config(path: &Path, config: &AppConfig) -> Result<(), ConfigError> {
-    let serialized = toml::to_string_pretty(config)?;
+    let persistable = config.without_ephemeral_workspaces();
+    let serialized = toml::to_string_pretty(&persistable)?;
     write_file_atomic_preserving_symlink(path, serialized.as_bytes())
 }
 
@@ -785,6 +832,8 @@ pub struct WorkspaceSessionState {
     pub left_active_tab: Option<usize>,
     pub right_tabs: Vec<PersistedTab>,
     pub right_active_tab: Option<usize>,
+    #[serde(default)]
+    pub dock_layout: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -946,6 +995,7 @@ mod tests {
             code_workspace: None,
             max_depth: Some(5),
             exclude_dirs: vec!["dev-data".into(), "logs".into()],
+            ephemeral: false,
         });
         save_config(&override_path, &cfg).unwrap();
         let reloaded = load_config(&override_path).unwrap();
@@ -979,11 +1029,17 @@ mod tests {
                     path: PathBuf::from("/tmp/readme.md"),
                 }],
                 right_active_tab: Some(0),
+                dock_layout: Some(serde_json::json!({"version": 1, "center": "tabs"})),
             },
         );
         save_session_state(&state_path, &state).unwrap();
         let loaded_state = load_session_state(&state_path).unwrap();
         assert_eq!(loaded_state, state);
+
+        // Legacy state.json without `dock_layout` deserializes cleanly with `dock_layout: None`.
+        let legacy_json = r#"{"last_repo_id":"repo-1","split_open":false}"#;
+        let legacy_ws: WorkspaceSessionState = serde_json::from_str(legacy_json).unwrap();
+        assert_eq!(legacy_ws.dock_layout, None);
     }
 
     #[test]
@@ -1052,6 +1108,7 @@ font_family = "   "
         let mut cfg: AppConfig = toml::from_str(legacy_toml).unwrap();
         assert_eq!(cfg.ui.theme, ThemeMode::Light);
         assert_eq!(cfg.ui.theme_preset, ThemePreset::Gitvein);
+        assert_eq!(cfg.ui.locale, Locale::ZhCn);
         assert_eq!(cfg.ui.ui_scale, DEFAULT_UI_SCALE);
         assert_eq!(cfg.ui.density, UiDensity::Comfortable);
         assert_eq!(cfg.ui.ui_font_family, None);
@@ -1095,10 +1152,75 @@ font_family = "   "
             code_workspace: None,
             max_depth: None,
             exclude_dirs: Vec::new(),
+            ephemeral: false,
         });
         cfg.ui.theme_preset = ThemePreset::TokyoNight;
         cfg.reset_preferences_keep_workspaces();
         assert_eq!(cfg.ui.theme_preset, ThemePreset::Gitvein);
         assert_eq!(cfg.workspaces.len(), 1);
+    }
+
+    #[test]
+    fn save_config_strips_ephemeral_workspaces() {
+        let dir = tempdir().unwrap();
+        let cfg_path = dir.path().join("config.toml");
+
+        let mut cfg = AppConfig::default();
+        cfg.workspaces.push(WorkspaceConfig {
+            id: "cli-temp".into(),
+            name: "CLI Temp".into(),
+            short_label: None,
+            roots: vec!["/tmp/cli-temp".into()],
+            code_workspace: None,
+            max_depth: None,
+            exclude_dirs: Vec::new(),
+            ephemeral: true,
+        });
+        cfg.workspaces.push(WorkspaceConfig {
+            id: "saved-ws".into(),
+            name: "Saved WS".into(),
+            short_label: None,
+            roots: vec!["/tmp/saved-ws".into()],
+            code_workspace: None,
+            max_depth: None,
+            exclude_dirs: Vec::new(),
+            ephemeral: false,
+        });
+
+        cfg.sanitize();
+        assert_eq!(cfg.workspaces.len(), 2);
+
+        save_config(&cfg_path, &cfg).unwrap();
+        let raw = fs::read_to_string(&cfg_path).unwrap();
+        assert!(!raw.contains("cli-temp"));
+        assert!(!raw.contains("ephemeral"));
+        assert!(raw.contains("saved-ws"));
+
+        let reloaded = load_config(&cfg_path).unwrap();
+        assert_eq!(reloaded.workspaces.len(), 1);
+        assert_eq!(reloaded.workspaces[0].id, "saved-ws");
+        assert!(!reloaded.workspaces[0].ephemeral);
+    }
+
+    #[test]
+    fn locale_defaults_to_zh_cn_and_roundtrips() {
+        assert_eq!(Locale::ALL, [Locale::ZhCn, Locale::EnUs]);
+        assert_eq!(Locale::ZhCn.display_name(), "简体中文");
+        assert_eq!(Locale::EnUs.display_name(), "English");
+
+        let legacy = "version = 1\n[ui]\ntheme = \"dark\"\n";
+        let parsed: AppConfig = toml::from_str(legacy).unwrap();
+        assert_eq!(parsed.ui.locale, Locale::ZhCn);
+
+        let dir = tempdir().unwrap();
+        let cfg_path = dir.path().join("locale-config.toml");
+        let mut cfg = parsed;
+        cfg.ui.locale = Locale::EnUs;
+        save_config(&cfg_path, &cfg).unwrap();
+        let raw = fs::read_to_string(&cfg_path).unwrap();
+        assert!(raw.contains("locale = \"en_us\""));
+
+        let reloaded = load_config(&cfg_path).unwrap();
+        assert_eq!(reloaded.ui.locale, Locale::EnUs);
     }
 }

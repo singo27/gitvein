@@ -2,9 +2,10 @@
 
 pub mod diff;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 
 use git_graph_core::api::{Engine, GraphOptions, WORKING_TREE};
@@ -15,12 +16,13 @@ use thiserror::Error;
 pub use gitvein_workspace::{DiscoveredRepo, RepoId};
 
 pub use diff::{
-    build_split_rows, compute_text_diff, diff_bytes_structured, is_binary_bytes,
+    build_split_rows, compute_text_diff, decode_text_bytes, diff_bytes_structured, is_binary_bytes,
     parse_unified_diff, DiffCell, DiffDocument, DiffHunk, DiffLine, DiffLineKind, DiffTarget,
     SplitDiffRow, DEFAULT_MAX_DIFF_FILE_BYTES,
 };
 
 pub const UNCOMMITTED_HASH: &str = "*";
+pub const MAX_CACHED_ENGINES: usize = 24;
 
 #[derive(Debug, Error)]
 pub enum GitError {
@@ -112,6 +114,17 @@ pub struct GraphPage {
     pub more_available: bool,
 }
 
+/// Delta slice returned by [`GitService::load_graph_commits_slice`] for incremental pagination
+/// (directly consumable by `GraphLayout::extend_commits`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GraphCommitsSlice {
+    pub repo_id: RepoId,
+    pub head_hash: Option<String>,
+    pub commits: Vec<CommitRow>,
+    pub total_loaded: usize,
+    pub more_available: bool,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum FileChangeKind {
     Added,
@@ -182,10 +195,49 @@ pub struct CommitDetails {
     pub is_uncommitted: bool,
 }
 
+struct EngineLruCache {
+    entries: HashMap<RepoId, (Arc<Engine>, AtomicU64)>,
+    max_entries: usize,
+}
+
+impl EngineLruCache {
+    fn new(max_entries: usize) -> Self {
+        Self {
+            entries: HashMap::new(),
+            max_entries: max_entries.max(1),
+        }
+    }
+
+    fn evict_if_full(&mut self) -> Vec<Arc<Engine>> {
+        let mut evicted = Vec::new();
+        while self.entries.len() >= self.max_entries {
+            let Some(oldest_key) = self
+                .entries
+                .iter()
+                .min_by_key(|(_, (_, last_used))| last_used.load(Ordering::Relaxed))
+                .map(|(k, _)| k.clone())
+            else {
+                break;
+            };
+            if let Some((engine, _)) = self.entries.remove(&oldest_key) {
+                evicted.push(engine);
+            }
+        }
+        evicted
+    }
+}
+
+fn close_if_last_ref(engine: Arc<Engine>) {
+    if let Ok(owned) = Arc::try_unwrap(engine) {
+        owned.close();
+    }
+}
+
 /// Multi-repository thread-safe read-only Git service.
 pub struct GitService {
-    engines: RwLock<HashMap<RepoId, Arc<Engine>>>,
-    max_diff_file_bytes: usize,
+    engines: RwLock<EngineLruCache>,
+    lru_tick: AtomicU64,
+    max_diff_file_bytes: AtomicUsize,
 }
 
 impl Default for GitService {
@@ -196,38 +248,96 @@ impl Default for GitService {
 
 impl GitService {
     pub fn new(max_diff_file_bytes: usize) -> Self {
+        Self::with_max_cached_engines(max_diff_file_bytes, MAX_CACHED_ENGINES)
+    }
+
+    pub fn with_max_cached_engines(max_diff_file_bytes: usize, max_cached_engines: usize) -> Self {
         Self {
-            engines: RwLock::new(HashMap::new()),
-            max_diff_file_bytes,
+            engines: RwLock::new(EngineLruCache::new(max_cached_engines)),
+            lru_tick: AtomicU64::new(0),
+            max_diff_file_bytes: AtomicUsize::new(max_diff_file_bytes),
         }
+    }
+
+    pub fn cached_engine_count(&self) -> usize {
+        self.engines.read().entries.len()
     }
 
     pub fn max_diff_file_bytes(&self) -> usize {
-        self.max_diff_file_bytes
+        self.max_diff_file_bytes.load(Ordering::Relaxed)
     }
 
-    pub fn set_max_diff_file_bytes(&mut self, limit: usize) {
-        self.max_diff_file_bytes = limit;
+    pub fn set_max_diff_file_bytes(&self, limit: usize) {
+        self.max_diff_file_bytes.store(limit, Ordering::Relaxed);
     }
 
-    /// Opens or returns a cached warm `Engine` handle for `repo`.
+    fn next_lru_tick(&self) -> u64 {
+        self.lru_tick.fetch_add(1, Ordering::Relaxed).wrapping_add(1)
+    }
+
+    /// Opens or returns a cached warm `Engine` handle for `repo`, bounded by LRU eviction
+    /// (`MAX_CACHED_ENGINES`).
     pub fn engine_for(&self, repo: &DiscoveredRepo) -> Result<Arc<Engine>, GitError> {
-        if let Some(existing) = self.engines.read().get(&repo.id) {
-            return Ok(Arc::clone(existing));
+        {
+            let guard = self.engines.read();
+            if let Some((existing, last_used)) = guard.entries.get(&repo.id) {
+                last_used.store(self.next_lru_tick(), Ordering::Relaxed);
+                return Ok(Arc::clone(existing));
+            }
         }
-        let engine = Arc::new(Engine::open(&repo.root_path)?);
-        let mut guard = self.engines.write();
-        let entry = guard
-            .entry(repo.id.clone())
-            .or_insert_with(|| Arc::clone(&engine));
-        Ok(Arc::clone(entry))
+        let opened = Engine::open_exact(&repo.root_path)
+            .or_else(|_| Engine::open(&repo.root_path))?;
+        let engine = Arc::new(opened);
+
+        let evicted = {
+            let mut guard = self.engines.write();
+            let tick = self.next_lru_tick();
+            if let Some((existing, last_used)) = guard.entries.get(&repo.id) {
+                last_used.store(tick, Ordering::Relaxed);
+                return Ok(Arc::clone(existing));
+            }
+            let evicted = guard.evict_if_full();
+            guard
+                .entries
+                .insert(repo.id.clone(), (Arc::clone(&engine), AtomicU64::new(tick)));
+            evicted
+        };
+
+        for stale in evicted {
+            close_if_last_ref(stale);
+        }
+        Ok(engine)
     }
 
     pub fn evict_repo(&self, repo_id: &RepoId) {
-        if let Some(engine) = self.engines.write().remove(repo_id) {
-            if let Ok(owned) = Arc::try_unwrap(engine) {
-                owned.close();
+        let removed = self.engines.write().entries.remove(repo_id).map(|(e, _)| e);
+        if let Some(engine) = removed {
+            close_if_last_ref(engine);
+        }
+    }
+
+    /// Drops cached engine handles for every repository not present in `active_ids`,
+    /// closing each underlying handle when it is the last strong reference.
+    pub fn retain_repos(&self, active_ids: &HashSet<RepoId>) {
+        let stale: Vec<Arc<Engine>> = {
+            let mut guard = self.engines.write();
+            let to_remove: Vec<RepoId> = guard
+                .entries
+                .keys()
+                .filter(|id| !active_ids.contains(*id))
+                .cloned()
+                .collect();
+            let mut removed = Vec::with_capacity(to_remove.len());
+            for id in to_remove {
+                if let Some((engine, _)) = guard.entries.remove(&id) {
+                    removed.push(engine);
+                }
             }
+            removed
+        };
+
+        for engine in stale {
+            close_if_last_ref(engine);
         }
     }
 
@@ -289,25 +399,13 @@ impl GitService {
         child_repo_roots: &[PathBuf],
     ) -> Result<GraphPage, GitError> {
         let engine = self.engine_for(repo)?;
-        let opts = GraphOptions {
-            branches: query.branch.clone().map(|b| vec![b]),
-            authors: None,
-            max_commits: query.max_commits.max(50),
-            show_tags: query.show_tags,
-            show_remote_branches: query.show_remote_branches,
-            first_parent_only: false,
-            ordering: CommitOrdering::Date,
-            hide_remotes: Vec::new(),
-            paths: query.path_filter.clone().into_iter().collect(),
-        };
+        let opts = graph_options_for_query(query);
 
-        let info = engine.info(&opts)?;
         let commit_data = engine.graph(&opts)?;
         let head_hash = commit_data.head.clone().or_else(|| engine.head_oid_hex());
-        let head_branch = info.head.clone();
+        let head_branch = engine.current_branch().ok().flatten();
+        let branches = commit_data.branches.unwrap_or_default();
 
-        // Filter out git-graph-core's synthetic "*" row and construct our own accurate
-        // UncommittedRow (with nested-repo filtering applied).
         let text_q = query.text_filter.trim().to_lowercase();
         let mut commits: Vec<CommitRow> = Vec::with_capacity(commit_data.commits.len());
         for raw in commit_data.commits {
@@ -346,11 +444,56 @@ impl GitService {
 
         Ok(GraphPage {
             repo_id: repo.id.clone(),
-            branches: info.branches,
+            branches,
             head_branch,
             head_hash,
             uncommitted,
             commits,
+            more_available: commit_data.more_commits_available,
+        })
+    }
+
+    /// Loads only the newly fetched commit tail after `skip` for incremental pagination,
+    /// avoiding redundant working-tree status scans. The returned `commits` slice can be
+    /// passed directly to `GraphLayout::extend_commits`.
+    pub fn load_graph_commits_slice(
+        &self,
+        repo: &DiscoveredRepo,
+        query: &GraphQuery,
+        skip: usize,
+    ) -> Result<GraphCommitsSlice, GitError> {
+        let engine = self.engine_for(repo)?;
+        let opts = graph_options_for_query(query);
+
+        let commit_data = engine.graph(&opts)?;
+        let head_hash = commit_data.head.clone().or_else(|| engine.head_oid_hex());
+        let head_branch = engine.current_branch().ok().flatten();
+
+        let text_q = query.text_filter.trim().to_lowercase();
+        let mut all_matching: Vec<CommitRow> = Vec::with_capacity(commit_data.commits.len());
+        for raw in commit_data.commits {
+            if raw.hash == UNCOMMITTED_HASH {
+                continue;
+            }
+            let row = convert_commit(raw, head_hash.as_deref(), head_branch.as_deref());
+            if !text_q.is_empty() && !commit_matches_filter(&row, &text_q) {
+                continue;
+            }
+            all_matching.push(row);
+        }
+
+        let total_loaded = all_matching.len();
+        let commits = if skip >= total_loaded {
+            Vec::new()
+        } else {
+            all_matching.split_off(skip)
+        };
+
+        Ok(GraphCommitsSlice {
+            repo_id: repo.id.clone(),
+            head_hash,
+            commits,
+            total_loaded,
             more_available: commit_data.more_commits_available,
         })
     }
@@ -465,16 +608,13 @@ impl GitService {
         old_path: Option<&str>,
     ) -> Result<DiffDocument, GitError> {
         let engine = self.engine_for(repo)?;
-        let limit = self.max_diff_file_bytes;
+        let limit = self.max_diff_file_bytes();
         let base_path = old_path.filter(|s| !s.is_empty()).unwrap_or(path);
 
         match target {
             DiffTarget::Commit(hash) => {
-                // Check size/binary on BOTH new blob and parent blob (important for deleted huge/binary files).
                 let new_bytes =
-                    git_graph_core::blob::commit_file_bytes(engine.repo(), hash, path)
-                        .ok()
-                        .flatten();
+                    git_graph_core::blob::commit_file_bytes(engine.repo(), hash, path)?;
                 if let Some(ref b) = new_bytes {
                     if b.len() > limit {
                         return Ok(DiffDocument::TooLarge {
@@ -483,41 +623,22 @@ impl GitService {
                             limit_bytes: limit,
                         });
                     }
-                    if is_binary_bytes(b) {
-                        return Ok(DiffDocument::Binary {
-                            path: path.to_string(),
-                            size_bytes: Some(b.len() as u64),
-                        });
-                    }
                 }
-                if let Ok(details) = engine.commit(hash) {
-                    if let Some(parent_hash) = details.parents.first() {
-                        let old_bytes = git_graph_core::blob::commit_file_bytes(
-                            engine.repo(),
-                            parent_hash,
-                            base_path,
-                        )
-                        .ok()
-                        .flatten();
-                        if let Some(ref b) = old_bytes {
-                            if b.len() > limit {
-                                return Ok(DiffDocument::TooLarge {
-                                    path: path.to_string(),
-                                    size_bytes: b.len() as u64,
-                                    limit_bytes: limit,
-                                });
-                            }
-                            if is_binary_bytes(b) {
-                                return Ok(DiffDocument::Binary {
-                                    path: path.to_string(),
-                                    size_bytes: Some(b.len() as u64),
-                                });
-                            }
-                        }
-                    }
-                }
-                let unified = engine.file_diff(hash, path)?;
-                Ok(parse_unified_diff(path, &unified))
+                let parents = engine.commit_parents(hash)?;
+                let old_bytes = match parents.first() {
+                    Some(parent_hash) => git_graph_core::blob::commit_file_bytes(
+                        engine.repo(),
+                        parent_hash,
+                        base_path,
+                    )?,
+                    None => None,
+                };
+                Ok(diff_bytes_structured(
+                    path,
+                    old_bytes.as_deref(),
+                    new_bytes.as_deref(),
+                    limit,
+                ))
             }
             DiffTarget::Uncommitted => {
                 let old_bytes = match engine.head_oid_hex() {
@@ -597,6 +718,21 @@ impl GitService {
                 ))
             }
         }
+    }
+}
+
+fn graph_options_for_query(query: &GraphQuery) -> GraphOptions {
+    GraphOptions {
+        branches: query.branch.clone().map(|b| vec![b]),
+        authors: None,
+        max_commits: query.max_commits.max(50),
+        show_tags: query.show_tags,
+        show_remote_branches: query.show_remote_branches,
+        first_parent_only: false,
+        ordering: CommitOrdering::Date,
+        hide_remotes: Vec::new(),
+        paths: query.path_filter.clone().into_iter().collect(),
+        include_uncommitted: false,
     }
 }
 
@@ -882,6 +1018,258 @@ mod tests {
             }
             other => panic!("expected text diff for rename, got {other:?}"),
         }
+    }
+
+    fn make_repo(base: &Path, name: &str) -> DiscoveredRepo {
+        let dir = base.join(name);
+        fs::create_dir_all(&dir).unwrap();
+        git(&dir, &["init", "-b", "main"]);
+        fs::write(dir.join("README.md"), format!("# {name}\n")).unwrap();
+        git(&dir, &["add", "README.md"]);
+        git(&dir, &["commit", "-m", "init"]);
+        let canonical = fs::canonicalize(&dir).unwrap();
+        let disc = discover_workspace_repos(
+            &[ResolvedRoot {
+                path: canonical.clone(),
+                display_name: name.into(),
+            }],
+            2,
+            1000,
+            false,
+            &[],
+        );
+        disc.repo_by_root(&canonical).unwrap().clone()
+    }
+
+    #[test]
+    fn lru_eviction_and_retain_repos_bound_cached_engines() {
+        let dir = tempdir().unwrap();
+        let r1 = make_repo(dir.path(), "r1");
+        let r2 = make_repo(dir.path(), "r2");
+        let r3 = make_repo(dir.path(), "r3");
+
+        let service = GitService::with_max_cached_engines(DEFAULT_MAX_DIFF_FILE_BYTES, 2);
+        let e1 = service.engine_for(&r1).unwrap();
+        let _e2 = service.engine_for(&r2).unwrap();
+        assert_eq!(service.cached_engine_count(), 2);
+
+        // Touch r1 so r2 is the LRU entry, then open r3 -> r2 gets evicted.
+        let e1_again = service.engine_for(&r1).unwrap();
+        assert!(Arc::ptr_eq(&e1, &e1_again));
+        let e3 = service.engine_for(&r3).unwrap();
+        assert_eq!(service.cached_engine_count(), 2);
+
+        // r1 and r3 remain cached; drop external refs so retain_repos can close evicted handles.
+        drop(e1);
+        drop(e1_again);
+        drop(e3);
+        let mut active = HashSet::new();
+        active.insert(r3.id.clone());
+        service.retain_repos(&active);
+        assert_eq!(service.cached_engine_count(), 1);
+
+        // Retaining an empty set clears all cached engines.
+        service.retain_repos(&HashSet::new());
+        assert_eq!(service.cached_engine_count(), 0);
+    }
+
+    #[test]
+    fn atomic_max_diff_file_bytes_updates_without_mut_ref() {
+        let dir = tempdir().unwrap();
+        let repo = make_repo(dir.path(), "atomic_limit");
+        fs::write(repo.root_path.join("data.txt"), "a".repeat(200)).unwrap();
+        git(&repo.root_path, &["add", "data.txt"]);
+        git(&repo.root_path, &["commit", "-m", "add data"]);
+
+        let service = Arc::new(GitService::new(100));
+        assert_eq!(service.max_diff_file_bytes(), 100);
+        let page = service
+            .load_graph_page(&repo, &GraphQuery::default(), &[])
+            .unwrap();
+        let head = &page.commits[0].hash;
+
+        // With 100-byte limit -> TooLarge
+        let diff_small = service
+            .file_diff(&repo, &DiffTarget::Commit(head.clone()), "data.txt")
+            .unwrap();
+        assert!(matches!(
+            diff_small,
+            DiffDocument::TooLarge {
+                size_bytes: 200,
+                limit_bytes: 100,
+                ..
+            }
+        ));
+
+        // Hot-update via &self on Arc<GitService> -> now renders as Text
+        service.set_max_diff_file_bytes(1024);
+        assert_eq!(service.max_diff_file_bytes(), 1024);
+        let diff_raised = service
+            .file_diff(&repo, &DiffTarget::Commit(head.clone()), "data.txt")
+            .unwrap();
+        assert!(matches!(
+            diff_raised,
+            DiffDocument::Text {
+                total_additions: 1,
+                total_deletions: 0,
+                ..
+            }
+        ));
+    }
+
+    #[test]
+    fn unified_commit_diff_handles_root_edit_delete_rename_and_legacy_encodings() {
+        let dir = tempdir().unwrap();
+        let repo_dir = fs::canonicalize(dir.path()).unwrap().join("unified");
+        fs::create_dir_all(&repo_dir).unwrap();
+        git(&repo_dir, &["init", "-b", "main"]);
+
+        // Commit 1 (root): UTF-8, GBK, UTF-16LE BOM, and a file to delete later
+        fs::write(repo_dir.join("main.rs"), "fn main() {\n    println!(\"v1\");\n}\n").unwrap();
+        fs::write(repo_dir.join("obsolete.txt"), "bye1\nbye2\n").unwrap();
+        let (gbk_v1, _, _) = encoding_rs::GB18030.encode("标题\n旧内容\n");
+        fs::write(repo_dir.join("gbk.txt"), &*gbk_v1).unwrap();
+        let mut u16_v1 = vec![0xFF, 0xFE];
+        for unit in "header\nold_val\n".encode_utf16() {
+            u16_v1.extend_from_slice(&unit.to_le_bytes());
+        }
+        fs::write(repo_dir.join("utf16.txt"), &u16_v1).unwrap();
+        git(&repo_dir, &["add", "."]);
+        git(&repo_dir, &["commit", "-m", "root commit"]);
+
+        // Commit 2: normal edit, delete, rename+edit, GBK edit, UTF-16LE edit
+        fs::write(repo_dir.join("main.rs"), "fn main() {\n    println!(\"v2\");\n}\n").unwrap();
+        fs::remove_file(repo_dir.join("obsolete.txt")).unwrap();
+        fs::write(repo_dir.join("renamed.rs"), "fn main() {\n    println!(\"v1\");\n    println!(\"extra\");\n}\n").unwrap();
+        let (gbk_v2, _, _) = encoding_rs::GB18030.encode("标题\n新内容\n");
+        fs::write(repo_dir.join("gbk.txt"), &*gbk_v2).unwrap();
+        let mut u16_v2 = vec![0xFF, 0xFE];
+        for unit in "header\nnew_val\n".encode_utf16() {
+            u16_v2.extend_from_slice(&unit.to_le_bytes());
+        }
+        fs::write(repo_dir.join("utf16.txt"), &u16_v2).unwrap();
+        git(&repo_dir, &["add", "-A"]);
+        git(&repo_dir, &["commit", "-m", "second commit"]);
+
+        let disc = discover_workspace_repos(
+            &[ResolvedRoot {
+                path: repo_dir.clone(),
+                display_name: "unified".into(),
+            }],
+            2,
+            1000,
+            false,
+            &[],
+        );
+        let repo = disc.repo_by_root(&repo_dir).unwrap();
+        let service = GitService::default();
+        let page = service
+            .load_graph_page(repo, &GraphQuery::default(), &[])
+            .unwrap();
+        assert_eq!(page.commits.len(), 2);
+        let head = &page.commits[0].hash;
+        let root = &page.commits[1].hash;
+
+        // 1. Root commit diff: all lines added, 0 deletions
+        let root_diff = service
+            .file_diff(repo, &DiffTarget::Commit(root.clone()), "main.rs")
+            .unwrap();
+        assert!(matches!(
+            root_diff,
+            DiffDocument::Text {
+                total_additions: 3,
+                total_deletions: 0,
+                ..
+            }
+        ));
+
+        // 2. Normal edit on commit 2: 1 addition, 1 deletion
+        let edit_diff = service
+            .file_diff(repo, &DiffTarget::Commit(head.clone()), "main.rs")
+            .unwrap();
+        assert!(matches!(
+            edit_diff,
+            DiffDocument::Text {
+                total_additions: 1,
+                total_deletions: 1,
+                ..
+            }
+        ));
+
+        // 3. Deleted file on commit 2: 0 additions, 2 deletions
+        let del_diff = service
+            .file_diff(repo, &DiffTarget::Commit(head.clone()), "obsolete.txt")
+            .unwrap();
+        assert!(matches!(
+            del_diff,
+            DiffDocument::Text {
+                total_additions: 0,
+                total_deletions: 2,
+                ..
+            }
+        ));
+
+        // 4. Renamed file diff with old_path: diffs parent's main.rs against head's renamed.rs (+1/-0)
+        let ren_diff = service
+            .file_diff_with_old_path(
+                repo,
+                &DiffTarget::Commit(head.clone()),
+                "renamed.rs",
+                Some("main.rs"),
+            )
+            .unwrap();
+        assert!(matches!(
+            ren_diff,
+            DiffDocument::Text {
+                total_additions: 1,
+                total_deletions: 0,
+                ..
+            }
+        ));
+
+        // 5. GBK commit diff decodes cleanly as Text (not Binary)
+        let gbk_diff = service
+            .file_diff(repo, &DiffTarget::Commit(head.clone()), "gbk.txt")
+            .unwrap();
+        match gbk_diff {
+            DiffDocument::Text {
+                hunks,
+                total_additions,
+                total_deletions,
+                ..
+            } => {
+                assert_eq!(total_additions, 1);
+                assert_eq!(total_deletions, 1);
+                assert!(hunks[0].lines.iter().any(|l| l.content == "新内容"));
+            }
+            other => panic!("expected text diff for GBK commit file, got {other:?}"),
+        }
+
+        // 6. UTF-16LE BOM commit diff decodes cleanly as Text (not Binary)
+        let u16_diff = service
+            .file_diff(repo, &DiffTarget::Commit(head.clone()), "utf16.txt")
+            .unwrap();
+        match u16_diff {
+            DiffDocument::Text {
+                hunks,
+                total_additions,
+                total_deletions,
+                ..
+            } => {
+                assert_eq!(total_additions, 1);
+                assert_eq!(total_deletions, 1);
+                assert!(hunks[0].lines.iter().any(|l| l.content == "new_val"));
+            }
+            other => panic!("expected text diff for UTF-16LE commit file, got {other:?}"),
+        }
+
+        // 7. Incremental pagination slice returns tail commits cleanly
+        let slice = service
+            .load_graph_commits_slice(repo, &GraphQuery::default(), 1)
+            .unwrap();
+        assert_eq!(slice.total_loaded, 2);
+        assert_eq!(slice.commits.len(), 1);
+        assert_eq!(slice.commits[0].hash, *root);
     }
 
     #[test]

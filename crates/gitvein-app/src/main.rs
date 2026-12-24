@@ -96,6 +96,7 @@ fn main() {
                     },
                     max_depth: None,
                     exclude_dirs: Vec::new(),
+                    ephemeral: true,
                 },
             );
             id

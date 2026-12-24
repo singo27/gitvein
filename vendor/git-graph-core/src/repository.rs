@@ -17,10 +17,10 @@ use crate::error::{Error, Result, ResultExt};
 /// compact across multiple VS Code windows.
 const OBJECT_CACHE_BYTES: usize = 1024 * 1024;
 
-/// Maximum number of repository handles kept open simultaneously in one extension host process.
-/// Each open `ThreadSafeRepository` holds memory-mapped packfiles and index data; keeping 2 hot
-/// handles preserves instant switching while bounding packfile residency across multiple windows.
-const MAX_OPEN_REPOS: usize = 2;
+/// Maximum number of repository handles kept open simultaneously in one process by default.
+/// Each open `ThreadSafeRepository` holds memory-mapped packfiles and index data; keeping 24 hot
+/// handles avoids packfile mmap thrashing across multi-repo workspaces while remaining bounded.
+pub const DEFAULT_MAX_OPEN_REPOS: usize = 24;
 
 /// An open repository, shareable across threads.
 ///
@@ -309,14 +309,33 @@ impl RepoCache {
 /// Repositories are keyed by a normalised path so two views (or different slash/case spellings on
 /// Windows) share one handle, and bounded by LRU eviction so opening many repositories does not
 /// pin unbounded memory-mapped packfiles.
-#[derive(Default)]
 pub struct RepoManager {
     repos: Mutex<RepoCache>,
+    max_open: usize,
+}
+
+impl Default for RepoManager {
+    fn default() -> Self {
+        Self::with_max_open(DEFAULT_MAX_OPEN_REPOS)
+    }
 }
 
 impl RepoManager {
     pub fn new() -> RepoManager {
         RepoManager::default()
+    }
+
+    /// Create a manager bounded to at most `max_open` simultaneously cached repository handles.
+    pub fn with_max_open(max_open: usize) -> RepoManager {
+        RepoManager {
+            repos: Mutex::new(RepoCache::default()),
+            max_open: max_open.max(1),
+        }
+    }
+
+    /// Maximum number of open handles this manager keeps cached before LRU eviction.
+    pub fn max_open(&self) -> usize {
+        self.max_open
     }
 
     /// The process-wide manager. The extension host is one process per window, and the handles are
@@ -328,7 +347,22 @@ impl RepoManager {
 
     /// Get the open handle for `path`, opening it if this is the first request for it.
     pub fn get(&self, path: impl AsRef<Path>) -> Result<Arc<Repo>> {
-        let raw = path.as_ref();
+        self.get_with(path.as_ref(), Repo::discover)
+    }
+
+    /// Get the open handle for a repository rooted exactly at `root`, without searching upwards.
+    ///
+    /// Use this when the caller already knows the canonical repository root to avoid the extra
+    /// upward discovery walk performed by [`RepoManager::get`].
+    pub fn get_exact(&self, root: impl AsRef<Path>) -> Result<Arc<Repo>> {
+        self.get_with(root.as_ref(), Repo::open)
+    }
+
+    fn get_with<'a>(
+        &self,
+        raw: &'a Path,
+        open: impl FnOnce(&'a Path) -> Result<Repo>,
+    ) -> Result<Arc<Repo>> {
         let key = normalize_repo_key(raw);
         {
             let mut cache = self.repos.lock().unwrap_or_else(|e| e.into_inner());
@@ -342,14 +376,14 @@ impl RepoManager {
         }
         // Opening happens outside the lock: it touches the disk, and a slow open of one repository
         // must not block requests for the others.
-        let repo = Arc::new(Repo::discover(raw)?);
+        let repo = Arc::new(open(raw)?);
         let mut cache = self.repos.lock().unwrap_or_else(|e| e.into_inner());
         let tick = cache.next_tick();
         if let Some((existing, last_used)) = cache.entries.get_mut(&key) {
             *last_used = tick;
             return Ok(Arc::clone(existing));
         }
-        cache.evict_if_full(MAX_OPEN_REPOS);
+        cache.evict_if_full(self.max_open);
         cache.entries.insert(key, (Arc::clone(&repo), tick));
         Ok(repo)
     }
@@ -387,4 +421,54 @@ impl RepoManager {
 pub fn repo_root(path: &str) -> Result<String> {
     let repo = Repo::discover(path)?;
     Ok(repo.root().display().to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn init_repo(dir: &Path) {
+        let out = std::process::Command::new("git")
+            .current_dir(dir)
+            .args(["init", "-q"])
+            .output()
+            .expect("git init");
+        assert!(out.status.success());
+    }
+
+    #[test]
+    fn default_max_open_repos_is_24() {
+        assert_eq!(DEFAULT_MAX_OPEN_REPOS, 24);
+        assert_eq!(RepoManager::new().max_open(), 24);
+    }
+
+    #[test]
+    fn get_exact_opens_root_only_and_evicts_lru() {
+        let tmp = tempfile::tempdir().unwrap();
+        let r1 = tmp.path().join("r1");
+        let r2 = tmp.path().join("r2");
+        let r3 = tmp.path().join("r3");
+        for r in [&r1, &r2, &r3] {
+            std::fs::create_dir_all(r.join("sub")).unwrap();
+            init_repo(r);
+        }
+
+        let mgr = RepoManager::with_max_open(2);
+        // Subdirectory fails with get_exact (no upward discovery), while root succeeds.
+        assert!(mgr.get_exact(r1.join("sub")).is_err());
+        let h1 = mgr.get_exact(&r1).unwrap();
+        let h1_again = mgr.get_exact(&r1).unwrap();
+        assert!(Arc::ptr_eq(&h1, &h1_again));
+
+        let _h2 = mgr.get_exact(&r2).unwrap();
+        assert_eq!(mgr.open_count(), 2);
+
+        // Touch r1 so r2 becomes LRU, then open r3 -> r2 should be evicted.
+        let _ = mgr.get_exact(&r1).unwrap();
+        let _h3 = mgr.get_exact(&r3).unwrap();
+        assert_eq!(mgr.open_count(), 2);
+
+        let h1_still_cached = mgr.get_exact(&r1).unwrap();
+        assert!(Arc::ptr_eq(&h1, &h1_still_cached));
+    }
 }
