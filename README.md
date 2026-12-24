@@ -8,10 +8,10 @@ GitVein is designed for daily multi-repo inspection and lightweight document edi
 
 - **Multi-Workspace Switching**: Dedicated Workspace Rail (`Ctrl+1`–`9` / `Cmd+1`–`9`) supporting multi-root folders and VS Code `.code-workspace` (JSON5/JSONC) files.
 - **Nested Git Repository Discovery**: Bounded BFS discovery detects both root and nested Git repositories (including worktrees and submodules), showing live branch & dirty-count pills right in the file tree.
-- **Read-Only Git Graph Engine**: Powered by pure-Rust `git-graph-core` (`gix` + `imara-diff`) with GPU-rendered anti-aliased Bezier commit graphs, uncommitted working-tree row, branch/remote filtering, file history, commit-to-commit comparison, and unified / side-by-side diff inspection.
-- **Lightweight Code & Markdown Workbench**: Syntax-highlighted code editing (`gpui-component` + `syntect`), Markdown preview/edit toggle, dual split-pane docking, and external file-change conflict protection.
-- **Fast Search & Replace**: Fuzzy Quick Open (`nucleo-matcher` + `ignore`) and workspace-wide ripgrep content search (`grep-searcher` + `grep-regex`) with safe previewed replacement.
-- **Visual Settings Center & Themes (`Cmd+,` / `Ctrl+,`)**: Modal settings center with 8 built-in dark/light theme presets (`GitVein`, `Tokyo Night`, `Catppuccin`, `Nord`, `One Dark`, `Gruvbox`, `GitHub`, `Rosé Pine`), live OS appearance sync (`Dark` / `Light` / `System`), font & density controls, and native folder / `.code-workspace` pickers backed directly by symlink-safe `config.toml`.
+- **Read-Only Git Graph Engine**: Powered by pure-Rust `git-graph-core` (`gix` + `imara-diff`) with GPU-rendered anti-aliased Bezier commit graphs, uncommitted working-tree row, incremental history pagination, branch/remote filtering, auto compact-list mode during commit text filtering, file history, commit-to-commit comparison, and virtualized `syntect`-highlighted Inline & Side-by-Side Diff with multi-encoding support (UTF-8, UTF-16 BOM, GB18030, Windows-1252).
+- **Draggable Dock Workbench & Lightweight Editor**: Arbitrary horizontal/vertical split-pane docking (`gpui-component` `DockArea`) with persisted dock layout, unsaved-changes confirmation when switching workspaces or closing tabs/windows, async syntax-highlighted code editing (`syntect`), Markdown preview/edit toggle, and external file-change conflict protection.
+- **Fast Search & Replace**: Async fuzzy Quick Open (`nucleo-matcher` + `ignore`) and virtualized workspace-wide ripgrep content search (`grep-searcher` + `grep-regex`) with root-confined, symlink-safe atomic replacement.
+- **Visual Settings Center, Themes & Bilingual UI (`Cmd+,` / `Ctrl+,`)**: Modal settings center with built-in Chinese / English localization (`zh_cn` / `en_us`), 8 built-in dark/light theme presets (`GitVein`, `Tokyo Night`, `Catppuccin`, `Nord`, `One Dark`, `Gruvbox`, `GitHub`, `Rosé Pine`), live OS appearance sync (`Dark` / `Light` / `System`), UI scale (`80%–150%`), font & density controls, and native folder / `.code-workspace` pickers backed directly by symlink-safe `config.toml`.
 - **Symlink-Safe External Config**: Static config lives in `~/.config/gitvein/config.toml` (override via `GITVEIN_CONFIG_PATH`) and volatile session state in `~/.local/state/gitvein/state.json`. Atomic writes preserve symlinks for dotfiles management.
 
 ## Keyboard Shortcuts
@@ -81,6 +81,7 @@ version = 1
 [ui]
 theme = "dark"                      # "dark" | "light" | "system"
 theme_preset = "gitvein"            # "gitvein" | "tokyo_night" | "catppuccin" | "nord" | "one_dark" | "gruvbox" | "github" | "rose_pine"
+locale = "zh_cn"                    # "zh_cn" | "en_us"
 ui_scale = 1.0                      # 0.80..=1.50 (80%..150%)
 font_size = 13.0                    # Base code/Diff/Markdown font size (10..=24)
 density = "comfortable"             # "compact" | "comfortable" | "spacious"
@@ -108,15 +109,17 @@ code_workspace = "~/projects/app.code-workspace"
 
 ## Architecture
 
+See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the full architecture guide, dependency DAG, zero-main-thread-I/O concurrency model, core invariants, UI module map, and upstream vendoring policy.
+
 | Crate | Responsibility |
 | --- | --- |
 | `vendor/git-graph-core` | Pure-Rust read-only Git engine (vendored from `vscode-git-graph-rs`) |
 | `crates/gitvein-config` | `config.toml`, `state.json`, `.code-workspace` parsing, symlink-safe atomic writes |
-| `crates/gitvein-workspace` | Bounded BFS repo discovery, lazy file tree, debounced filesystem watcher |
-| `crates/gitvein-git` | Read-only Git service, commit history paging, commit details, `imara-diff` |
-| `crates/gitvein-graph` | Pure commit graph lane & Bezier edge layout computation |
+| `crates/gitvein-workspace` | Bounded BFS repo discovery, lazy cycle-safe file tree, overflow-resilient watcher |
+| `crates/gitvein-git` | Read-only Git service, LRU engine pool, commit paging, unified `imara-diff` & multi-encoding decode |
+| `crates/gitvein-graph` | Pure commit graph lane layout, incremental pagination, and compact list mode |
 | `crates/gitvein-search` | Fuzzy file index (`nucleo-matcher`) and ripgrep content search/replace |
-| `crates/gitvein-ui` | GPUI workbench, GPU commit graph canvas, code/Markdown editor, search panels |
+| `crates/gitvein-ui` | GPUI `DockArea` workbench, GPU commit graph canvas, `syntect` Diff, async editor, virtualized search, i18n |
 | `crates/gitvein-app` | Desktop application entrypoint (`gitvein` binary) |
 
 ## License & Third-Party Notices
