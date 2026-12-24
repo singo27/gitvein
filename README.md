@@ -1,0 +1,107 @@
+# GitVein
+
+A fast, lightweight, read-only Git graph viewer and multi-workspace code/Markdown workbench built with Rust, [GPUI](https://github.com/zed-industries/gpui), and [`gitoxide`](https://github.com/GitoxideLabs/gitoxide) (`gix`).
+
+GitVein is designed for daily multi-repo inspection and lightweight document editing with **zero repository pollution** — it never writes config, cache, or metadata files into your repositories.
+
+## Features
+
+- **Multi-Workspace Switching**: Dedicated Workspace Rail (`Ctrl+1`–`9` / `Cmd+1`–`9`) supporting multi-root folders and VS Code `.code-workspace` (JSON5/JSONC) files.
+- **Nested Git Repository Discovery**: Bounded BFS discovery detects both root and nested Git repositories (including worktrees and submodules), showing live branch & dirty-count pills right in the file tree.
+- **Read-Only Git Graph Engine**: Powered by pure-Rust `git-graph-core` (`gix` + `imara-diff`) with GPU-rendered anti-aliased Bezier commit graphs, uncommitted working-tree row, branch/remote filtering, file history, commit-to-commit comparison, and unified / side-by-side diff inspection.
+- **Lightweight Code & Markdown Workbench**: Syntax-highlighted code editing (`gpui-component` + `syntect`), Markdown preview/edit toggle, dual split-pane docking, and external file-change conflict protection.
+- **Fast Search & Replace**: Fuzzy Quick Open (`nucleo-matcher` + `ignore`) and workspace-wide ripgrep content search (`grep-searcher` + `grep-regex`) with safe previewed replacement.
+- **Symlink-Safe External Config**: Static config lives in `~/.config/gitvein/config.toml` (override via `GITVEIN_CONFIG_PATH`) and volatile session state in `~/.local/state/gitvein/state.json`. Atomic writes preserve symlinks for dotfiles management.
+
+## Keyboard Shortcuts
+
+| Action | Linux / Windows | macOS |
+| --- | --- | --- |
+| Quick Open file | `Ctrl+P` | `Cmd+P` |
+| Workspace content search | `Ctrl+Shift+F` | `Cmd+Shift+F` |
+| Toggle Git Graph | `Ctrl+G` | `Cmd+G` |
+| Toggle split pane | `Ctrl+\` | `Cmd+\` |
+| Toggle file-tree sidebar | `Ctrl+B` | `Cmd+B` |
+| Close active tab | `Ctrl+W` | `Cmd+W` |
+| Switch workspace 1–9 | `Ctrl+1` … `Ctrl+9` | `Cmd+1` … `Cmd+9` |
+| Save active document | `Ctrl+S` | `Cmd+S` |
+| Find in document / filter Git Graph | `Ctrl+F` | `Cmd+F` |
+| Replace in document | `Ctrl+H` | `Cmd+Opt+F` |
+| Toggle Markdown preview/edit | `Ctrl+Shift+V` | `Cmd+Shift+V` |
+| Dismiss modal / dropdown | `Esc` | `Esc` |
+
+## Build & Run
+
+Requires Rust `1.96+` (stable toolchain).
+
+```bash
+# Build release binary
+cargo build --release -p gitvein-app
+
+# Run with configured workspaces
+./target/release/gitvein
+
+# Open a directory or .code-workspace directly
+./target/release/gitvein /path/to/workspace-or-repo
+./target/release/gitvein /path/to/project.code-workspace
+```
+
+### Run Tests & Lints
+
+```bash
+cargo test --workspace
+cargo clippy --workspace --all-targets -- -D warnings
+```
+
+## Configuration
+
+On first launch, GitVein creates `~/.config/gitvein/config.toml` (or the path specified by `GITVEIN_CONFIG_PATH`):
+
+```toml
+version = 1
+
+[ui]
+theme = "dark"                  # "dark" | "light" | "system"
+font_size = 13.0
+default_diff_mode = "side_by_side"  # "side_by_side" | "inline"
+default_inspector_pos = "bottom"    # "bottom" | "right"
+sidebar_width = 280.0
+
+[discovery]
+max_depth = 4
+max_dirs = 4000
+follow_symlinks = false
+exclude_dirs = [".git", "node_modules", "target", "dist", "build"]
+
+[[workspaces]]
+id = "my-workspace"
+name = "My Workspace"
+roots = ["~/projects/my-workspace"]
+exclude_dirs = ["logs"]
+
+[[workspaces]]
+id = "code-ws"
+name = "Code Workspace"
+code_workspace = "~/projects/app.code-workspace"
+```
+
+## Architecture
+
+| Crate | Responsibility |
+| --- | --- |
+| `vendor/git-graph-core` | Pure-Rust read-only Git engine (vendored from `vscode-git-graph-rs`) |
+| `crates/gitvein-config` | `config.toml`, `state.json`, `.code-workspace` parsing, symlink-safe atomic writes |
+| `crates/gitvein-workspace` | Bounded BFS repo discovery, lazy file tree, debounced filesystem watcher |
+| `crates/gitvein-git` | Read-only Git service, commit history paging, commit details, `imara-diff` |
+| `crates/gitvein-graph` | Pure commit graph lane & Bezier edge layout computation |
+| `crates/gitvein-search` | Fuzzy file index (`nucleo-matcher`) and ripgrep content search/replace |
+| `crates/gitvein-ui` | GPUI workbench, GPU commit graph canvas, code/Markdown editor, search panels |
+| `crates/gitvein-app` | Desktop application entrypoint (`gitvein` binary) |
+
+## License & Third-Party Notices
+
+GitVein is dual-licensed under **Apache-2.0 OR MIT**. See [LICENSE](LICENSE) and [NOTICE](NOTICE) for full details and third-party attributions:
+
+- **git-graph-core** (`neophack/vscode-git-graph-rs`, native Rust engine only) — MIT License
+- **GitHalo** (`chobitsX/githalo`, adapted nested repo discovery, GPU commit graph rendering, and Linux Wayland/CSD window helpers) — Apache-2.0 License
+- **GPUI** (`zed-industries/gpui`) & **gpui-component** (`longbridge/gpui-kit`) — Apache-2.0 License

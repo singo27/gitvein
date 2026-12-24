@@ -1,0 +1,1231 @@
+<!DOCTYPE html>
+<html lang="zh-CN" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Viewer — 纯文件视角 + 多仓 Git Graph + 全局内容搜索 UI 原型</title>
+  <script src="https://www.gstatic.com/antigravity/web/dev/tailwindcss.min.js"></script>
+  <style>
+    :root {
+      --background: #14161b;
+      --sidebar: #191c23;
+      --card: #1f232c;
+      --content: #14161b;
+      --border: #2c3240;
+      --card-border: #2c3240;
+      --foreground: #e5e9f2;
+      --muted-foreground: #8f98ab;
+      --placeholder: #687185;
+      --primary: #5b9cf6;
+      --primary-foreground: #0c111a;
+      --secondary: #262c38;
+      --secondary-foreground: #d8dee9;
+      --accent: #2a3140;
+      --link: #75b3ff;
+      --success: #4cc38a;
+      --warning: #e5a93c;
+      --error: #ef6b73;
+      --chart-1: #5b9cf6;
+      --chart-2: #4cc38a;
+      --chart-3: #b084f5;
+      --chart-4: #e5a93c;
+      --chart-5: #f0719b;
+      --chart-6: #39c5cf;
+    }
+    html.light {
+      --background: #f8f9fb;
+      --sidebar: #f0f2f6;
+      --card: #ffffff;
+      --content: #f8f9fb;
+      --border: #d8dde8;
+      --card-border: #d8dde8;
+      --foreground: #1b202b;
+      --muted-foreground: #5f697d;
+      --placeholder: #8a94a8;
+      --primary: #2563eb;
+      --primary-foreground: #ffffff;
+      --secondary: #e7ebf3;
+      --secondary-foreground: #1b202b;
+      --accent: #e9eef7;
+      --link: #1d4ed8;
+      --success: #15803d;
+      --warning: #b45309;
+      --error: #dc2626;
+      --chart-1: #2563eb;
+      --chart-2: #16a34a;
+      --chart-3: #7c3aed;
+      --chart-4: #d97706;
+      --chart-5: #db2777;
+      --chart-6: #0891b2;
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      height: 100%;
+      width: 100%;
+      margin: 0;
+      padding: 0;
+      overflow: hidden;
+      font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Noto Sans CJK SC", sans-serif;
+    }
+    .thin-scroll::-webkit-scrollbar { width: 7px; height: 7px; }
+    .thin-scroll::-webkit-scrollbar-track { background: transparent; }
+    .thin-scroll::-webkit-scrollbar-thumb {
+      background: color-mix(in srgb, var(--muted-foreground) 28%, transparent);
+      border-radius: 999px;
+    }
+    .thin-scroll::-webkit-scrollbar-thumb:hover {
+      background: color-mix(in srgb, var(--muted-foreground) 50%, transparent);
+    }
+    .row-selected { background: color-mix(in srgb, var(--primary) 16%, transparent); }
+    .row-compare { background: color-mix(in srgb, var(--warning) 16%, transparent); }
+    .row-hover:hover { background: color-mix(in srgb, var(--foreground) 6%, transparent); }
+    .repo-pill-idle {
+      background: var(--card);
+      border: 1px solid var(--border);
+      color: var(--muted-foreground);
+    }
+    .repo-pill-idle:hover {
+      border-color: var(--primary);
+      color: var(--foreground);
+      background: color-mix(in srgb, var(--primary) 12%, var(--card));
+    }
+    .repo-pill-active {
+      background: color-mix(in srgb, var(--primary) 22%, transparent);
+      border: 1px solid color-mix(in srgb, var(--primary) 72%, transparent);
+      color: var(--foreground);
+    }
+    .search-hit {
+      background: color-mix(in srgb, var(--warning) 35%, transparent);
+      color: var(--foreground);
+      border-radius: 2px;
+      padding: 0 1px;
+    }
+    .line-highlight {
+      background: color-mix(in srgb, var(--primary) 18%, transparent);
+      color: var(--foreground);
+    }
+    .pill-head {
+      background: color-mix(in srgb, var(--primary) 20%, transparent);
+      border: 1px solid color-mix(in srgb, var(--primary) 65%, transparent);
+      color: var(--foreground);
+    }
+    .pill-local {
+      background: color-mix(in srgb, var(--chart-2) 16%, transparent);
+      border: 1px solid color-mix(in srgb, var(--chart-2) 55%, transparent);
+      color: var(--foreground);
+    }
+    .pill-remote {
+      background: color-mix(in srgb, var(--chart-3) 14%, transparent);
+      border: 1px solid color-mix(in srgb, var(--chart-3) 48%, transparent);
+      color: var(--muted-foreground);
+    }
+    .pill-tag {
+      background: color-mix(in srgb, var(--warning) 16%, transparent);
+      border: 1px solid color-mix(in srgb, var(--warning) 55%, transparent);
+      color: var(--foreground);
+    }
+    .pill-stash {
+      background: color-mix(in srgb, var(--chart-5) 16%, transparent);
+      border: 1px solid color-mix(in srgb, var(--chart-5) 55%, transparent);
+      color: var(--foreground);
+    }
+    .diff-add { background: color-mix(in srgb, var(--success) 15%, transparent); }
+    .diff-del { background: color-mix(in srgb, var(--error) 15%, transparent); }
+    .diff-hunk {
+      background: color-mix(in srgb, var(--primary) 10%, transparent);
+      color: var(--muted-foreground);
+    }
+    .md-preview h1 { font-size: 1.35rem; font-weight: 700; margin: 0 0 0.75rem; padding-bottom: 0.4rem; border-bottom: 1px solid var(--border); }
+    .md-preview h2 { font-size: 1.05rem; font-weight: 600; margin: 1.1rem 0 0.5rem; }
+    .md-preview p { margin: 0.45rem 0; line-height: 1.65; }
+    .md-preview ul { margin: 0.45rem 0 0.65rem 1.25rem; list-style: disc; }
+    .md-preview li { margin: 0.25rem 0; line-height: 1.55; }
+    .md-preview code {
+      font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      font-size: 12px;
+      padding: 0.1rem 0.35rem;
+      border-radius: 4px;
+      background: color-mix(in srgb, var(--foreground) 9%, transparent);
+    }
+    .md-preview pre {
+      margin: 0.65rem 0;
+      padding: 0.75rem;
+      border-radius: 6px;
+      border: 1px solid var(--border);
+      background: var(--sidebar);
+      overflow-x: auto;
+    }
+    .md-preview pre code { background: transparent; padding: 0; }
+    .md-preview blockquote {
+      margin: 0.65rem 0;
+      padding: 0.35rem 0.75rem;
+      border-left: 3px solid var(--primary);
+      background: color-mix(in srgb, var(--primary) 8%, transparent);
+      color: var(--muted-foreground);
+    }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; }
+    .resize-handle:hover { background: color-mix(in srgb, var(--primary) 65%, transparent); }
+  </style>
+</head>
+<body class="bg-[var(--background)] text-[var(--foreground)] antialiased select-none overflow-hidden">
+  <div id="app" class="h-full w-full flex flex-col overflow-hidden text-xs">
+    <header class="h-8 shrink-0 bg-[var(--sidebar)] border-b border-[var(--border)] flex items-center justify-between px-2 gap-2">
+      <div class="flex items-center gap-1.5 min-w-0">
+        <button id="toggleSidebarBtn" title="切换侧边栏 (Ctrl+B)" class="h-6 w-6 rounded flex items-center justify-center hover:bg-[var(--card)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="2" y="2.5" width="12" height="11" rx="1.5"/><path d="M6 2.5v11"/></svg>
+        </button>
+        <span class="font-semibold tracking-tight text-[var(--foreground)]">Viewer</span>
+        <span class="text-[var(--muted-foreground)]">/</span>
+        <span id="headerWsName" class="font-medium text-[var(--foreground)] truncate">Fusion</span>
+        <span id="headerWsPath" class="mono text-[var(--muted-foreground)] truncate hidden md:inline">~/Share/repo/e-commerce/fusion</span>
+      </div>
+
+      <div class="flex items-center gap-1 shrink-0">
+        <button id="toggleThemeBtn" title="切换深/浅色主题" class="h-6 w-6 rounded flex items-center justify-center hover:bg-[var(--card)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]">◐</button>
+        <button id="toggleGraphBtn" title="开关 Git Graph (Ctrl+G)" class="h-6 w-6 rounded flex items-center justify-center border border-transparent transition-colors">⎇</button>
+        <button id="toggleSplitBtn" title="开关左右分屏 (Ctrl+\)" class="h-6 w-6 rounded flex items-center justify-center border border-transparent hover:bg-[var(--card)] text-[var(--muted-foreground)] hover:text-[var(--foreground)] transition-colors">
+          <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><rect x="1.5" y="2.5" width="13" height="11" rx="1.5"/><path d="M8 2.5v11"/></svg>
+        </button>
+      </div>
+    </header>
+
+    <div class="flex-1 min-h-0 flex overflow-hidden">
+      <aside class="w-12 shrink-0 bg-[var(--sidebar)] border-r border-[var(--border)] flex flex-col items-center py-2 justify-between">
+        <div id="workspaceRail" class="flex flex-col items-center gap-2 w-full px-1.5"></div>
+        <div class="flex flex-col items-center gap-1.5 w-full px-1.5">
+          <button id="openConfigBtn" title="查看 config.toml（零业务仓污染，支持软链 ~/Share/lib）" class="w-9 h-9 rounded-lg border border-transparent hover:border-[var(--border)] hover:bg-[var(--card)] flex items-center justify-center text-[var(--muted-foreground)] hover:text-[var(--foreground)]">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.4"><circle cx="8" cy="8" r="2.2"/><path d="M8 1.8v1.5M8 12.7v1.5M1.8 8h1.5M12.7 8h1.5M3.6 3.6l1.1 1.1M11.3 11.3l1.1 1.1M12.4 3.6l-1.1 1.1M4.7 11.3l-1.1 1.1"/></svg>
+          </button>
+        </div>
+      </aside>
+
+      <aside id="leftSidebar" class="shrink-0 bg-[var(--sidebar)] border-r border-[var(--border)] flex flex-col min-h-0 overflow-hidden" style="width: 280px;">
+        <div id="fileTreePanel" class="flex-1 min-h-0 flex flex-col overflow-hidden">
+          <div id="fileTreeHeader" class="h-9 shrink-0 border-b border-[var(--border)] px-2.5 flex items-center justify-between gap-1.5 bg-[var(--card)]/35"></div>
+          <div id="fileTree" class="flex-1 min-h-0 overflow-y-auto thin-scroll py-1.5 px-1.5 space-y-0.5"></div>
+          <div id="sidebarFooter" class="h-7 shrink-0 border-t border-[var(--border)] px-2.5 flex items-center justify-between text-[var(--muted-foreground)]"></div>
+        </div>
+
+        <div id="contentSearchPanel" class="hidden flex-1 min-h-0 flex flex-col overflow-hidden">
+          <div class="h-9 shrink-0 border-b border-[var(--border)] px-2.5 flex items-center justify-between gap-1.5 bg-[var(--card)]/35">
+            <div class="flex items-center gap-1.5 min-w-0">
+              <span class="font-semibold tracking-tight text-[var(--foreground)]">内容搜索</span>
+              <span class="text-[var(--muted-foreground)] mono">ripgrep</span>
+            </div>
+            <div class="flex items-center gap-1 shrink-0">
+              <button id="toggleSearchReplaceBtn" title="展开/收起全局替换" class="h-6 px-1.5 rounded hover:bg-[var(--card)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]">替换</button>
+              <button id="toggleSearchFilterBtn" title="包含/排除文件 Glob 过滤" class="h-6 px-1.5 rounded hover:bg-[var(--card)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]">···</button>
+              <button id="backToFilesBtn" title="返回文件树视角" class="h-6 px-1.5 rounded border border-[var(--border)] bg-[var(--background)] hover:border-[var(--primary)] text-[var(--foreground)]">文件树</button>
+            </div>
+          </div>
+
+          <div class="p-2 border-b border-[var(--border)] space-y-1.5 shrink-0 bg-[var(--card)]/20">
+            <div class="flex items-center gap-1 bg-[var(--background)] border border-[var(--border)] focus-within:border-[var(--primary)] rounded px-1.5 h-7">
+              <input id="wsSearchInput" type="text" placeholder="搜索当前工作区文件内容..." class="flex-1 min-w-0 bg-transparent outline-none text-[var(--foreground)] placeholder:text-[var(--placeholder)]" />
+              <button id="optCaseBtn" title="区分大小写 (Match Case)" class="h-5 px-1 rounded mono border border-transparent">Aa</button>
+              <button id="optWordBtn" title="全词匹配 (Match Whole Word)" class="h-5 px-1 rounded mono border border-transparent">ab</button>
+              <button id="optRegexBtn" title="使用正则表达式 (Use Regular Expression)" class="h-5 px-1 rounded mono border border-transparent">.*</button>
+            </div>
+            <div id="wsReplaceRow" class="hidden flex items-center gap-1">
+              <input id="wsReplaceInput" type="text" placeholder="替换为..." class="flex-1 min-w-0 h-7 px-2 rounded bg-[var(--background)] border border-[var(--border)] focus:border-[var(--primary)] text-[var(--foreground)] placeholder:text-[var(--placeholder)] outline-none" />
+              <button id="wsReplaceAllBtn" title="替换全部匹配项" class="h-7 px-2 rounded border border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)] text-[var(--foreground)] shrink-0">全部替换</button>
+            </div>
+            <div id="wsFilterRow" class="hidden space-y-1 pt-0.5">
+              <input id="wsIncludeInput" type="text" placeholder="包含路径过滤，如 *.rs, docs/..." class="w-full h-6 px-2 rounded bg-[var(--background)] border border-[var(--border)] focus:border-[var(--primary)] text-[var(--foreground)] placeholder:text-[var(--placeholder)] outline-none mono" />
+              <input id="wsExcludeInput" type="text" placeholder="额外排除路径，如 test, lock..." class="w-full h-6 px-2 rounded bg-[var(--background)] border border-[var(--border)] focus:border-[var(--primary)] text-[var(--foreground)] placeholder:text-[var(--placeholder)] outline-none mono" />
+            </div>
+            <div id="wsSearchSummary" class="flex items-center justify-between text-[var(--muted-foreground)] pt-0.5">
+              <span>输入关键字在工作区文件内搜索</span>
+              <span class="mono"></span>
+            </div>
+          </div>
+
+          <div id="wsSearchResults" class="flex-1 min-h-0 overflow-y-auto thin-scroll p-1.5 space-y-1"></div>
+        </div>
+      </aside>
+
+      <main id="dockArea" class="flex-1 min-w-0 min-h-0 flex overflow-hidden bg-[var(--background)]">
+        <div id="paneLeft" class="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden"></div>
+        <div id="splitDivider" class="hidden w-1 shrink-0 bg-[var(--border)] cursor-col-resize resize-handle"></div>
+        <div id="paneRight" class="hidden flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden"></div>
+      </main>
+    </div>
+
+    <footer class="h-6 shrink-0 bg-[var(--sidebar)] border-t border-[var(--border)] px-3 flex items-center justify-between text-[var(--muted-foreground)] gap-3 overflow-hidden">
+      <div class="flex items-center gap-3 min-w-0 truncate">
+        <span class="flex items-center gap-1.5 shrink-0">
+          <span class="w-2 h-2 rounded-full bg-[var(--success)]"></span>
+          gix 只读引擎
+        </span>
+        <span class="hidden md:inline truncate">Ctrl+P 快开 · Ctrl+Shift+F 内容搜索 · Ctrl+G Git Graph · Ctrl+\ 分屏 · Ctrl+B 侧栏</span>
+      </div>
+      <div class="flex items-center gap-3 shrink-0 mono">
+        <span id="statusActiveInfo">UTF-8</span>
+      </div>
+    </footer>
+  </div>
+
+  <div id="paletteOverlay" class="hidden fixed inset-0 z-50 flex items-start justify-center pt-14 px-4" style="background: color-mix(in srgb, var(--background) 65%, transparent); backdrop-filter: blur(2px);">
+    <div class="w-full max-w-2xl rounded-lg bg-[var(--card)] border border-[var(--border)] shadow-2xl overflow-hidden flex flex-col max-h-[70vh]">
+      <div class="p-2.5 border-b border-[var(--border)] flex items-center gap-2">
+        <span class="px-2 py-0.5 rounded bg-[var(--primary)] text-[var(--primary-foreground)] font-medium shrink-0">Ctrl+P 文件快开</span>
+        <input id="paletteInput" type="text" placeholder="模糊搜索当前工作区文件（含非 Git 共享文档）..." class="flex-1 bg-transparent outline-none text-sm text-[var(--foreground)] placeholder:text-[var(--placeholder)]" />
+        <button id="closePaletteBtn" class="px-1.5 py-0.5 rounded border border-[var(--border)] text-[var(--muted-foreground)] hover:text-[var(--foreground)] mono">ESC</button>
+      </div>
+      <div id="paletteResults" class="flex-1 overflow-y-auto thin-scroll p-1.5 space-y-0.5"></div>
+      <div class="px-3 py-1.5 border-t border-[var(--border)] bg-[var(--sidebar)] flex items-center justify-between text-[var(--muted-foreground)]">
+        <span>点击打开 · 点击右侧 ◫ 在分屏打开</span>
+        <span id="paletteCount" class="mono">0 项</span>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="hidden fixed bottom-8 right-4 z-50 px-3 py-2 rounded-md bg-[var(--card)] border border-[var(--primary)] text-[var(--foreground)] shadow-lg text-xs"></div>
+
+  <script>
+    const LANE_COLORS = ['var(--chart-1)','var(--chart-2)','var(--chart-3)','var(--chart-4)','var(--chart-5)','var(--chart-6)'];
+
+    const WORKSPACES = [
+      {
+        id: 'fusion', short: 'Fu', name: 'Fusion', rootLabel: 'fusion/', path: '~/Share/repo/e-commerce/fusion',
+        rootRepoId: null,
+        excluded: ['dev-data', 'logs', 'temp', 'node_modules', 'target'],
+        repos: ['fusion-server', 'fusion-desktop', 'dpcrm', 'hornet', 'spider', 'unified'],
+        files: [
+          { name: 'docs', type: 'dir', open: true, children: [
+            { name: 'architecture.md', type: 'file', path: 'fusion/docs/architecture.md', repoId: null },
+            { name: 'release-notes.md', type: 'file', path: 'fusion/docs/release-notes.md', repoId: null },
+          ]},
+          { name: 'fusion-server', type: 'dir', repoRoot: 'fusion-server', open: true, children: [
+            { name: 'src', type: 'dir', open: true, children: [
+              { name: 'auth.rs', type: 'file', path: 'fusion/fusion-server/src/auth.rs', repoId: 'fusion-server' },
+              { name: 'order_sync.rs', type: 'file', path: 'fusion/fusion-server/src/order_sync.rs', repoId: 'fusion-server' },
+            ]},
+            { name: 'Cargo.toml', type: 'file', path: 'fusion/fusion-server/Cargo.toml', repoId: 'fusion-server' },
+          ]},
+          { name: 'fusion-desktop', type: 'dir', repoRoot: 'fusion-desktop', open: false, children: [
+            { name: 'src/panel.ts', type: 'file', path: 'fusion/fusion-desktop/src/panel.ts', repoId: 'fusion-desktop' },
+            { name: 'README.md', type: 'file', path: 'fusion/fusion-desktop/README.md', repoId: 'fusion-desktop' },
+          ]},
+          { name: 'dpcrm', type: 'dir', repoRoot: 'dpcrm', open: false, children: [
+            { name: 'sync.py', type: 'file', path: 'fusion/dpcrm/sync.py', repoId: 'dpcrm' },
+          ]},
+          { name: 'hornet', type: 'dir', repoRoot: 'hornet', open: false, children: [
+            { name: 'worker.go', type: 'file', path: 'fusion/hornet/worker.go', repoId: 'hornet' },
+          ]},
+          { name: 'spider', type: 'dir', repoRoot: 'spider', open: false, children: [
+            { name: 'limiter.py', type: 'file', path: 'fusion/spider/limiter.py', repoId: 'spider' },
+          ]},
+          { name: 'unified', type: 'dir', repoRoot: 'unified', open: false, children: [
+            { name: 'gateway.yaml', type: 'file', path: 'fusion/unified/gateway.yaml', repoId: 'unified' },
+          ]},
+        ]
+      },
+      {
+        id: 'ginko', short: 'Gi', name: 'Ginko', rootLabel: 'ginko-workspace/', path: '~/Share/repo/ginko-workspace/ginko.code-workspace',
+        rootRepoId: null,
+        excluded: ['node_modules', 'test-results', 'vendor'],
+        repos: ['ginko', 'ginko-plugins'],
+        files: [
+          { name: 'AGENTS.md', type: 'file', path: 'ginko-workspace/AGENTS.md', repoId: null },
+          { name: 'ginko.code-workspace', type: 'file', path: 'ginko-workspace/ginko.code-workspace', repoId: null },
+          { name: 'docs', type: 'dir', open: true, children: [
+            { name: 'journal/2026-12-24.md', type: 'file', path: 'ginko-workspace/docs/journal/2026-12-24.md', repoId: null },
+          ]},
+          { name: 'ginko', type: 'dir', repoRoot: 'ginko', open: true, children: [
+            { name: 'packages/core/session.ts', type: 'file', path: 'ginko-workspace/ginko/packages/core/session.ts', repoId: 'ginko' },
+          ]},
+          { name: 'ginko-plugins', type: 'dir', repoRoot: 'ginko-plugins', open: false, children: [
+            { name: 'plugins/tab-bridge/index.ts', type: 'file', path: 'ginko-workspace/ginko-plugins/plugins/tab-bridge/index.ts', repoId: 'ginko-plugins' },
+          ]},
+        ]
+      },
+      {
+        id: 'lib', short: 'Lb', name: 'Lib', rootLabel: 'lib/', path: '~/Share/lib',
+        rootRepoId: 'lib',
+        excluded: ['__pycache__', 'state'],
+        repos: ['lib', 'lib-proxy'],
+        files: [
+          { name: 'DEBIAN.md', type: 'file', path: 'lib/DEBIAN.md', repoId: 'lib' },
+          { name: 'chore', type: 'dir', open: true, children: [
+            { name: 'starship.toml', type: 'file', path: 'lib/chore/starship.toml', repoId: 'lib' },
+          ]},
+          { name: 'ide', type: 'dir', open: false, children: [
+            { name: 'README.md', type: 'file', path: 'lib/ide/README.md', repoId: 'lib' },
+          ]},
+          { name: 'proxy', type: 'dir', repoRoot: 'lib-proxy', open: true, children: [
+            { name: 'VPS.md', type: 'file', path: 'lib/proxy/VPS.md', repoId: 'lib-proxy' },
+            { name: 'CHANGELOG.md', type: 'file', path: 'lib/proxy/CHANGELOG.md', repoId: 'lib-proxy' },
+          ]},
+        ]
+      },
+      {
+        id: 'mirageo', short: 'Mi', name: 'Mirageo', rootLabel: 'mirageo/', path: '~/Share/repo/mirageo',
+        rootRepoId: 'mirageo',
+        excluded: ['node_modules', 'target'],
+        repos: ['mirageo'],
+        files: [
+          { name: 'README.md', type: 'file', path: 'mirageo/README.md', repoId: 'mirageo' },
+          { name: 'Makefile', type: 'file', path: 'mirageo/Makefile', repoId: 'mirageo' },
+          { name: 'docs', type: 'dir', open: true, children: [
+            { name: 'acceptance/checklist.md', type: 'file', path: 'mirageo/docs/acceptance/checklist.md', repoId: 'mirageo' },
+          ]},
+        ]
+      }
+    ];
+
+    const REPOS = {
+      'fusion-server': {
+        id: 'fusion-server', name: 'fusion-server', branch: 'main', ahead: 1, behind: 0, dirty: 2,
+        branches: ['main', 'feat/order-batch', 'fix/token-refresh', 'origin/main', 'origin/release-2.4'],
+        uncommitted: {
+          hash: 'UNCOMMITTED', message: 'Uncommitted Changes (2)', date: '刚刚', author: 'Working Tree', email: '', parents: ['a8f2c19'],
+          body: '当前工作区存在 2 个未提交改动文件（纯只读审阅，点击右侧文件查看工作树 Diff 或跳转编辑）。',
+          files: [
+            { path: 'src/auth.rs', status: 'M', add: 14, del: 4, docPath: 'fusion/fusion-server/src/auth.rs',
+              diff: [
+                { type: 'hunk', text: '@@ -41,9 +41,19 @@ pub fn verify_session(token: &str) -> Result<Claims> {' },
+                { type: 'ctx', o: 41, n: 41, text: '    let header = decode_header(token)?;' },
+                { type: 'del', o: 42, n: null, text: '    if header.alg != Algorithm::HS256 {' },
+                { type: 'del', o: 43, n: null, text: '        return Err(AuthError::UnsupportedAlg);' },
+                { type: 'add', o: null, n: 42, text: '    match header.alg {' },
+                { type: 'add', o: null, n: 43, text: '        Algorithm::HS256 | Algorithm::EdDSA => {}' },
+                { type: 'add', o: null, n: 44, text: '        other => return Err(AuthError::UnsupportedAlg(other)),' },
+                { type: 'add', o: null, n: 45, text: '    }' },
+                { type: 'ctx', o: 44, n: 46, text: '    let claims = validate_signature(token, &header)?;' },
+                { type: 'add', o: null, n: 47, text: '    audit_log::record_verify(&claims.sub, claims.exp);' },
+                { type: 'ctx', o: 45, n: 48, text: '    Ok(claims)' },
+              ]
+            },
+            { path: 'Cargo.toml', status: 'M', add: 2, del: 1, docPath: 'fusion/fusion-server/Cargo.toml',
+              diff: [
+                { type: 'hunk', text: '@@ -12,4 +12,5 @@' },
+                { type: 'ctx', o: 12, n: 12, text: 'tokio = { version = "1.44", features = ["full"] }' },
+                { type: 'del', o: 13, n: null, text: 'jsonwebtoken = "9.3"' },
+                { type: 'add', o: null, n: 13, text: 'jsonwebtoken = "9.3.1"' },
+                { type: 'add', o: null, n: 14, text: 'ed25519-dalek = "2.1"' },
+              ]
+            }
+          ]
+        },
+        commits: [
+          {
+            hash: 'a8f2c19', parents: ['c41e902', 'f902b11'], refs: [{ type: 'head', name: 'main' }],
+            message: 'Merge branch \'feat/order-batch\' into main',
+            body: '合入订单批量同步优化，降低高峰期数据库锁竞争；保留旧接口兼容层。',
+            author: 'coco', email: 'coco@fusion.dev', date: '18 分钟前',
+            files: [
+              { path: 'src/order_sync.rs', status: 'M', add: 68, del: 22, docPath: 'fusion/fusion-server/src/order_sync.rs',
+                diff: [
+                  { type: 'hunk', text: '@@ -88,7 +88,12 @@ pub async fn flush_order_batch(pool: &PgPool, rows: &[OrderRow]) {' },
+                  { type: 'ctx', o: 88, n: 88, text: '    if rows.is_empty() { return Ok(0); }' },
+                  { type: 'del', o: 89, n: null, text: '    for row in rows { upsert_single(pool, row).await?; }' },
+                  { type: 'add', o: null, n: 89, text: '    for chunk in rows.chunks(250) {' },
+                  { type: 'add', o: null, n: 90, text: '        upsert_copy_chunk(pool, chunk).await?;' },
+                  { type: 'add', o: null, n: 91, text: '    }' },
+                  { type: 'ctx', o: 90, n: 92, text: '    Ok(rows.len())' },
+                ]
+              },
+              { path: 'src/auth.rs', status: 'M', add: 9, del: 3, docPath: 'fusion/fusion-server/src/auth.rs',
+                diff: [
+                  { type: 'hunk', text: '@@ -18,5 +18,9 @@ pub struct AuthConfig {' },
+                  { type: 'ctx', o: 18, n: 18, text: '    pub issuer: String,' },
+                  { type: 'add', o: null, n: 19, text: '    pub allow_batch_token: bool,' },
+                  { type: 'ctx', o: 19, n: 20, text: '    pub ttl_seconds: u64,' },
+                ]
+              }
+            ]
+          },
+          { hash: 'f902b11', parents: ['e309d44'], refs: [{ type: 'local', name: 'feat/order-batch' }],
+            message: 'perf(order): batch upsert 250 rows per transaction', body: '单条循环改为 250 条分批 COPY upsert，基准测试 P99 从 410ms 降至 38ms。', author: 'coco', email: 'coco@fusion.dev', date: '2 小时前',
+            files: [{ path: 'src/order_sync.rs', status: 'M', add: 54, del: 18, docPath: 'fusion/fusion-server/src/order_sync.rs',
+              diff: [{ type: 'hunk', text: '@@ -12,6 +12,11 @@' }, { type: 'add', o: null, n: 12, text: 'pub const BATCH_LIMIT: usize = 250;' }, { type: 'ctx', o: 12, n: 13, text: 'pub async fn upsert_copy_chunk(pool: &PgPool, rows: &[OrderRow]) {' }] }] },
+          { hash: 'c41e902', parents: ['b771a05'], refs: [{ type: 'remote', name: 'origin/main' }, { type: 'tag', name: 'v2.4.3' }],
+            message: 'fix(auth): prevent clock skew false expiry on edge nodes', body: '允许 +/- 30s leeway 容忍边缘节点时钟漂移。', author: 'lin', email: 'lin@fusion.dev', date: '昨天 19:40',
+            files: [{ path: 'src/auth.rs', status: 'M', add: 11, del: 2, docPath: 'fusion/fusion-server/src/auth.rs',
+              diff: [{ type: 'hunk', text: '@@ -55,4 +55,8 @@' }, { type: 'ctx', o: 55, n: 55, text: '    let mut v = Validation::new(Algorithm::HS256);' }, { type: 'add', o: null, n: 56, text: '    v.leeway = 30;' }] }] },
+          { hash: 'e309d44', parents: ['b771a05'], refs: [{ type: 'stash', name: 'stash@{0}' }],
+            message: 'refactor(order): extract OrderRow serializer & metrics hook', body: '拆分订单行序列化结构，补充 Prometheus 直方图指标。', author: 'coco', email: 'coco@fusion.dev', date: '昨天 16:12',
+            files: [{ path: 'src/order_sync.rs', status: 'M', add: 31, del: 12, docPath: 'fusion/fusion-server/src/order_sync.rs',
+              diff: [{ type: 'hunk', text: '@@ -1,5 +1,8 @@' }, { type: 'add', o: null, n: 1, text: 'use metrics::histogram;' }, { type: 'ctx', o: 1, n: 2, text: 'use sqlx::PgPool;' }] }] },
+          { hash: 'b771a05', parents: ['902fa31', '7c88d10'], refs: [{ type: 'remote', name: 'origin/release-2.4' }],
+            message: 'Merge pull request #142 from fix/token-refresh', body: '修复 refresh token 并发刷新导致的竞态失效问题。', author: 'coco', email: 'coco@fusion.dev', date: '3 天前',
+            files: [{ path: 'src/auth.rs', status: 'M', add: 26, del: 8, docPath: 'fusion/fusion-server/src/auth.rs',
+              diff: [{ type: 'hunk', text: '@@ -70,4 +70,9 @@' }, { type: 'add', o: null, n: 70, text: '    let _guard = REFRESH_LOCK.lock(id).await;' }] }] },
+          { hash: '7c88d10', parents: ['902fa31'], refs: [{ type: 'local', name: 'fix/token-refresh' }],
+            message: 'fix(auth): singleflight lock around refresh token rotation', body: '针对相同 session_id 的并发刷新请求加入 singleflight 互斥锁。', author: 'ming', email: 'ming@fusion.dev', date: '3 天前',
+            files: [{ path: 'src/auth.rs', status: 'M', add: 22, del: 5, docPath: 'fusion/fusion-server/src/auth.rs',
+              diff: [{ type: 'hunk', text: '@@ -68,3 +68,6 @@' }, { type: 'add', o: null, n: 68, text: 'static REFRESH_LOCK: Lazy<KeyedMutex> = Lazy::new(KeyedMutex::new);' }] }] },
+          { hash: '902fa31', parents: ['41d0e88'], refs: [{ type: 'tag', name: 'v2.4.2' }],
+            message: 'chore: bump sqlx 0.8 and enable prepared statement cache', body: '升级 sqlx 并打开连接池预编译缓存。', author: 'coco', email: 'coco@fusion.dev', date: '5 天前',
+            files: [{ path: 'Cargo.toml', status: 'M', add: 3, del: 3, docPath: 'fusion/fusion-server/Cargo.toml',
+              diff: [{ type: 'hunk', text: '@@ -8,3 +8,3 @@' }, { type: 'del', o: 8, n: null, text: 'sqlx = "0.7"' }, { type: 'add', o: null, n: 8, text: 'sqlx = "0.8"' }] }] },
+          { hash: '41d0e88', parents: [], refs: [],
+            message: 'feat: bootstrap fusion-server workspace service', body: '初始化 fusion-server 服务骨架与基础鉴权模块。', author: 'coco', email: 'coco@fusion.dev', date: '12 天前',
+            files: [{ path: 'Cargo.toml', status: 'A', add: 24, del: 0, docPath: 'fusion/fusion-server/Cargo.toml',
+              diff: [{ type: 'hunk', text: '@@ -0,0 +1,4 @@' }, { type: 'add', o: null, n: 1, text: '[package]\nname = "fusion-server"\nversion = "2.4.0"' }] }] }
+        ]
+      },
+      'fusion-desktop': {
+        id: 'fusion-desktop', name: 'fusion-desktop', branch: 'dev', ahead: 0, behind: 2, dirty: 0, branches: ['dev', 'main', 'origin/dev'], uncommitted: null,
+        commits: [
+          { hash: 'd409e21', parents: ['88a1c32', '51b7f09'], refs: [{ type: 'head', name: 'dev' }],
+            message: 'feat(ui): consume batch order sync progress stream', body: '对接 fusion-server v2.4.3 批量订单同步进度事件，展示实时进度条。', author: 'coco', email: 'coco@fusion.dev', date: '35 分钟前',
+            files: [{ path: 'src/panel.ts', status: 'M', add: 42, del: 11, docPath: 'fusion/fusion-desktop/src/panel.ts',
+              diff: [{ type: 'hunk', text: '@@ -22,6 +22,10 @@' }, { type: 'ctx', o: 22, n: 22, text: '  const es = new EventSource(wsUrl);' }, { type: 'add', o: null, n: 23, text: '  es.addEventListener("batch_progress", (ev) => updateBar(JSON.parse(ev.data)));' }] }] },
+          { hash: '51b7f09', parents: ['88a1c32'], refs: [{ type: 'remote', name: 'origin/dev' }],
+            message: 'fix(panel): avoid flicker when switching shop filter', body: '店铺切换时保留上一帧缓存数据，消除列表闪烁。', author: 'lin', email: 'lin@fusion.dev', date: '4 小时前',
+            files: [{ path: 'src/panel.ts', status: 'M', add: 15, del: 6, docPath: 'fusion/fusion-desktop/src/panel.ts', diff: [{ type: 'hunk', text: '@@ -64,4 +64,6 @@' }, { type: 'add', o: null, n: 64, text: '  const keepPrevious = true;' }] }] },
+          { hash: '88a1c32', parents: ['12f4a90'], refs: [{ type: 'local', name: 'main' }, { type: 'tag', name: 'desktop-v1.9.0' }],
+            message: 'docs: document local dev proxy setup in README', body: '补充本地联调代理与环境变量说明。', author: 'coco', email: 'coco@fusion.dev', date: '2 天前',
+            files: [{ path: 'README.md', status: 'M', add: 18, del: 2, docPath: 'fusion/fusion-desktop/README.md', diff: [{ type: 'hunk', text: '@@ -10,2 +10,5 @@' }, { type: 'add', o: null, n: 10, text: '## Local Dev\nRun `pnpm dev` with `FUSION_API=http://127.0.0.1:8080`.' }] }] },
+          { hash: '12f4a90', parents: [], refs: [],
+            message: 'init: fusion-desktop shell', body: '初始提交。', author: 'coco', email: 'coco@fusion.dev', date: '9 天前',
+            files: [{ path: 'README.md', status: 'A', add: 12, del: 0, docPath: 'fusion/fusion-desktop/README.md', diff: [{ type: 'hunk', text: '@@ -0,0 +1,2 @@' }, { type: 'add', o: null, n: 1, text: '# fusion-desktop' }] }] }
+        ]
+      },
+      'dpcrm': {
+        id: 'dpcrm', name: 'dpcrm', branch: 'main', ahead: 0, behind: 0, dirty: 1, branches: ['main', 'origin/main'],
+        uncommitted: {
+          hash: 'UNCOMMITTED', message: 'Uncommitted Changes (1)', date: '刚刚', author: 'Working Tree', email: '', parents: ['3e19a01'],
+          body: '本地测试脚本微调（只读审阅）。',
+          files: [{ path: 'sync.py', status: 'M', add: 4, del: 1, docPath: 'fusion/dpcrm/sync.py', diff: [{ type: 'hunk', text: '@@ -15,3 +15,6 @@' }, { type: 'del', o: 15, n: null, text: 'TIMEOUT = 10' }, { type: 'add', o: null, n: 15, text: 'TIMEOUT = 25' }] }]
+        },
+        commits: [
+          { hash: '3e19a01', parents: ['1a2b3c4'], refs: [{ type: 'head', name: 'main' }, { type: 'remote', name: 'origin/main' }],
+            message: 'feat(crm): incremental customer tag pull', body: '按 updated_at 增量拉取客户标签。', author: 'coco', email: 'coco@fusion.dev', date: '昨天',
+            files: [{ path: 'sync.py', status: 'M', add: 29, del: 7, docPath: 'fusion/dpcrm/sync.py', diff: [{ type: 'hunk', text: '@@ -4,3 +4,6 @@' }, { type: 'add', o: null, n: 4, text: 'def pull_since(cursor: int): ...' }] }] },
+          { hash: '1a2b3c4', parents: [], refs: [],
+            message: 'init: dpcrm connector', body: '初始化 dpcrm 同步服务。', author: 'coco', email: 'coco@fusion.dev', date: '14 天前',
+            files: [{ path: 'sync.py', status: 'A', add: 48, del: 0, docPath: 'fusion/dpcrm/sync.py', diff: [{ type: 'hunk', text: '@@ -0,0 +1,2 @@' }, { type: 'add', o: null, n: 1, text: '# dpcrm sync' }] }] }
+        ]
+      },
+      'hornet': {
+        id: 'hornet', name: 'hornet', branch: 'main', ahead: 0, behind: 0, dirty: 0, branches: ['main'], uncommitted: null,
+        commits: [{ hash: '77c0b12', parents: [], refs: [{ type: 'head', name: 'main' }, { type: 'remote', name: 'origin/main' }],
+          message: 'feat(worker): retry dead-letter webhook queue', body: 'Webhook 死信队列指数退避重试。', author: 'ming', email: 'ming@fusion.dev', date: '4 天前',
+          files: [{ path: 'worker.go', status: 'M', add: 34, del: 8, docPath: 'fusion/hornet/worker.go', diff: [{ type: 'hunk', text: '@@ -12,2 +12,5 @@' }, { type: 'add', o: null, n: 12, text: 'backoff := time.Second << attempt' }] }] }]
+      },
+      'spider': {
+        id: 'spider', name: 'spider', branch: 'feat/rate', ahead: 2, behind: 0, dirty: 0, branches: ['feat/rate', 'main'], uncommitted: null,
+        commits: [
+          { hash: '99e1a44', parents: ['66a0f12'], refs: [{ type: 'head', name: 'feat/rate' }],
+            message: 'feat(spider): adaptive token bucket per host', body: '按域名自适应令牌桶限速。', author: 'coco', email: 'coco@fusion.dev', date: '6 小时前',
+            files: [{ path: 'limiter.py', status: 'A', add: 62, del: 0, docPath: 'fusion/spider/limiter.py', diff: [{ type: 'hunk', text: '@@ -0,0 +1,3 @@' }, { type: 'add', o: null, n: 1, text: 'class HostBucket: ...' }] }] },
+          { hash: '66a0f12', parents: [], refs: [{ type: 'local', name: 'main' }],
+            message: 'chore: baseline crawler pipelines', body: '爬虫管线基线版本。', author: 'coco', email: 'coco@fusion.dev', date: '8 天前',
+            files: [{ path: 'limiter.py', status: 'A', add: 15, del: 0, docPath: 'fusion/spider/limiter.py', diff: [{ type: 'hunk', text: '@@ -0,0 +1,2 @@' }, { type: 'add', o: null, n: 1, text: '# spider' }] }] }
+        ]
+      },
+      'unified': {
+        id: 'unified', name: 'unified', branch: 'main', ahead: 0, behind: 0, dirty: 0, branches: ['main'], uncommitted: null,
+        commits: [{ hash: '55d2e90', parents: [], refs: [{ type: 'head', name: 'main' }, { type: 'tag', name: 'v1.2.0' }],
+          message: 'feat(gateway): unify order/crm health endpoint', body: '聚合多服务健康探针。', author: 'coco', email: 'coco@fusion.dev', date: '3 天前',
+          files: [{ path: 'gateway.yaml', status: 'M', add: 10, del: 2, docPath: 'fusion/unified/gateway.yaml', diff: [{ type: 'hunk', text: '@@ -4,2 +4,4 @@' }, { type: 'add', o: null, n: 4, text: '  - /health/dpcrm' }] }] }]
+      },
+      'ginko': {
+        id: 'ginko', name: 'ginko', branch: 'main', ahead: 0, behind: 0, dirty: 1, branches: ['main', 'feat/multi-profile', 'origin/main'],
+        uncommitted: {
+          hash: 'UNCOMMITTED', message: 'Uncommitted Changes (1)', date: '刚刚', author: 'Working Tree', email: '', parents: ['e81c042'],
+          body: 'session.ts 本地调试修改。',
+          files: [{ path: 'packages/core/session.ts', status: 'M', add: 7, del: 2, docPath: 'ginko-workspace/ginko/packages/core/session.ts',
+            diff: [{ type: 'hunk', text: '@@ -10,4 +10,7 @@' }, { type: 'add', o: null, n: 10, text: 'export const PROFILE_ISOLATION = "strict";' }] }]
+        },
+        commits: [
+          { hash: 'e81c042', parents: ['b1209f1', 'c904d22'], refs: [{ type: 'head', name: 'main' }, { type: 'remote', name: 'origin/main' }],
+            message: 'Merge branch \'feat/multi-profile\' into main', body: '多身份隔离浏览器会话路由落地。', author: 'coco', email: 'coco@ginko.dev', date: '1 小时前',
+            files: [{ path: 'packages/core/session.ts', status: 'M', add: 48, del: 9, docPath: 'ginko-workspace/ginko/packages/core/session.ts', diff: [{ type: 'hunk', text: '@@ -1,4 +1,7 @@' }, { type: 'add', o: null, n: 1, text: 'export interface ProfileRoute { id: string; partition: string; }' }] }] },
+          { hash: 'c904d22', parents: ['b1209f1'], refs: [{ type: 'local', name: 'feat/multi-profile' }],
+            message: 'feat(core): isolate cookie jar per identity profile', body: '按身份独立 Cookie 容器与存储分区。', author: 'coco', email: 'coco@ginko.dev', date: '昨天',
+            files: [{ path: 'packages/core/session.ts', status: 'M', add: 39, del: 4, docPath: 'ginko-workspace/ginko/packages/core/session.ts', diff: [{ type: 'hunk', text: '@@ -20,3 +20,6 @@' }, { type: 'add', o: null, n: 20, text: 'return `persist:profile_${profileId}`;' }] }] },
+          { hash: 'b1209f1', parents: [], refs: [{ type: 'tag', name: 'v0.8.0' }],
+            message: 'release: ginko v0.8.0', body: '稳定版发布。', author: 'coco', email: 'coco@ginko.dev', date: '5 天前',
+            files: [{ path: 'package.json', status: 'M', add: 1, del: 1, docPath: null, diff: [{ type: 'hunk', text: '@@ -3,1 +3,1 @@' }, { type: 'del', o: 3, n: null, text: '  "version": "0.7.9",' }, { type: 'add', o: null, n: 3, text: '  "version": "0.8.0",' }] }] }
+        ]
+      },
+      'ginko-plugins': {
+        id: 'ginko-plugins', name: 'ginko-plugins', branch: 'main', ahead: 1, behind: 0, dirty: 0, branches: ['main', 'origin/main'], uncommitted: null,
+        commits: [
+          { hash: 'f3108aa', parents: ['88d1209'], refs: [{ type: 'head', name: 'main' }],
+            message: 'feat(tab-bridge): expose active profile id to plugin API', body: '联动 ginko 多身份更新，向插件暴露当前 profileId。', author: 'coco', email: 'coco@ginko.dev', date: '50 分钟前',
+            files: [{ path: 'plugins/tab-bridge/index.ts', status: 'M', add: 19, del: 3, docPath: 'ginko-workspace/ginko-plugins/plugins/tab-bridge/index.ts', diff: [{ type: 'hunk', text: '@@ -5,3 +5,6 @@' }, { type: 'add', o: null, n: 5, text: 'export function getActiveProfileId() { return host.profileId; }' }] }] },
+          { hash: '88d1209', parents: [], refs: [{ type: 'remote', name: 'origin/main' }],
+            message: 'chore: sync official plugin manifest schema', body: '同步插件清单 Schema。', author: 'coco', email: 'coco@ginko.dev', date: '4 天前',
+            files: [{ path: 'plugins/tab-bridge/index.ts', status: 'A', add: 28, del: 0, docPath: 'ginko-workspace/ginko-plugins/plugins/tab-bridge/index.ts', diff: [{ type: 'hunk', text: '@@ -0,0 +1,2 @@' }, { type: 'add', o: null, n: 1, text: '// tab-bridge plugin' }] }] }
+        ]
+      },
+      'lib': {
+        id: 'lib', name: 'lib', branch: 'main', ahead: 0, behind: 0, dirty: 0, branches: ['main', 'origin/main'], uncommitted: null,
+        commits: [
+          { hash: '42a9c01', parents: ['19f20b3'], refs: [{ type: 'head', name: 'main' }, { type: 'remote', name: 'origin/main' }],
+            message: 'docs(debian): record wayland fcitx5 env vars', body: '记录 Debian Wayland 中文输入法环境变量配置。', author: 'coco', email: 'coco@home.lan', date: '2 天前',
+            files: [{ path: 'DEBIAN.md', status: 'M', add: 12, del: 0, docPath: 'lib/DEBIAN.md', diff: [{ type: 'hunk', text: '@@ -14,2 +14,6 @@' }, { type: 'add', o: null, n: 14, text: 'QT_IM_MODULE=fcitx\nXMODIFIERS=@im=fcitx' }] }] },
+          { hash: '19f20b3', parents: [], refs: [],
+            message: 'chore(starship): slim git branch prompt module', body: '精简终端提示符。', author: 'coco', email: 'coco@home.lan', date: '1 周前',
+            files: [{ path: 'chore/starship.toml', status: 'M', add: 5, del: 4, docPath: 'lib/chore/starship.toml', diff: [{ type: 'hunk', text: '@@ -1,3 +1,3 @@' }, { type: 'add', o: null, n: 1, text: '[git_branch]\ntruncation_length = 18' }] }] }
+        ]
+      },
+      'lib-proxy': {
+        id: 'lib-proxy', name: 'lib/proxy', parentRepo: 'lib', nested: true, branch: 'main', ahead: 1, behind: 0, dirty: 1, branches: ['main'],
+        uncommitted: {
+          hash: 'UNCOMMITTED', message: 'Uncommitted Changes (1)', date: '刚刚', author: 'Working Tree', email: '', parents: ['70e8a11'],
+          body: '嵌套子仓库独立状态（不污染父仓 lib）。',
+          files: [{ path: 'VPS.md', status: 'M', add: 3, del: 0, docPath: 'lib/proxy/VPS.md', diff: [{ type: 'hunk', text: '@@ -8,2 +8,5 @@' }, { type: 'add', o: null, n: 8, text: '- Tokyo node upgraded to kernel 6.12' }] }]
+        },
+        commits: [{ hash: '70e8a11', parents: [], refs: [{ type: 'head', name: 'main' }],
+          message: 'feat(proxy): systemd template for multi-profile routing', body: '新增多 profile systemd 服务单元模板。', author: 'coco', email: 'coco@home.lan', date: '昨天',
+          files: [{ path: 'CHANGELOG.md', status: 'M', add: 8, del: 0, docPath: 'lib/proxy/CHANGELOG.md', diff: [{ type: 'hunk', text: '@@ -1,2 +1,5 @@' }, { type: 'add', o: null, n: 1, text: '## 2026-12-23\n- systemd multi-profile unit' }] }] }]
+      },
+      'mirageo': {
+        id: 'mirageo', name: 'mirageo', branch: 'main', ahead: 0, behind: 0, dirty: 0, branches: ['main', 'perf/lock-stress'], uncommitted: null,
+        commits: [
+          { hash: 'aa9012f', parents: ['33bc109'], refs: [{ type: 'head', name: 'main' }, { type: 'tag', name: 'v0.4.0' }],
+            message: 'test(k6): add lock stress acceptance harness', body: '新增 k6 并发锁压测验收脚本。', author: 'coco', email: 'coco@mirageo.dev', date: '3 天前',
+            files: [{ path: 'docs/acceptance/checklist.md', status: 'M', add: 14, del: 2, docPath: 'mirageo/docs/acceptance/checklist.md', diff: [{ type: 'hunk', text: '@@ -4,2 +4,5 @@' }, { type: 'add', o: null, n: 4, text: '- [x] k6 500 VU lock stress pass' }] }] },
+          { hash: '33bc109', parents: [], refs: [],
+            message: 'chore: Makefile targets for integration & bench', body: '补齐 Makefile 测试目标。', author: 'coco', email: 'coco@mirageo.dev', date: '10 天前',
+            files: [{ path: 'Makefile', status: 'A', add: 22, del: 0, docPath: 'mirageo/Makefile', diff: [{ type: 'hunk', text: '@@ -0,0 +1,3 @@' }, { type: 'add', o: null, n: 1, text: 'bench:\n\tk6 run tests/k6/lock.js' }] }] }
+        ]
+      }
+    };
+
+    const DOCS = {
+      'fusion/docs/architecture.md': { title: 'architecture.md', lang: 'markdown', repoId: null,
+        content: `# Fusion 多仓架构说明\n\n> 该文档位于非 Git 共享目录 \`e-commerce/fusion/docs/\`，在 Viewer 中与 6 个 Git 仓库同工作区管理。\n\n## 仓库职责划分\n\n- \`fusion-server\`：Rust 核心订单与鉴权 API 服务（batch upsert）\n- \`fusion-desktop\`：桌面管理端界面（订阅 batch_progress）\n- \`dpcrm\`：客户关系增量同步器\n- \`hornet\` / \`spider\` / \`unified\`：队列、采集与网关服务\n\n## 本地联调提示\n\n\`\`\`bash\nFUSION_BATCH=250 cargo run --release\n\`\`\`` },
+      'fusion/docs/release-notes.md': { title: 'release-notes.md', lang: 'markdown', repoId: null,
+        content: `# Fusion v2.4.3 发布记录\n\n- **fusion-server**: 订单 batch upsert 优化（P99 410ms → 38ms）\n- **fusion-desktop**: 实时对接 batch 同步进度事件流\n- **dpcrm**: 支持按 \`updated_at\` 增量同步客户标签` },
+      'fusion/fusion-server/src/auth.rs': { title: 'auth.rs', lang: 'rust', repoId: 'fusion-server',
+        content: `use jsonwebtoken::{decode_header, Algorithm, Validation};\n\npub struct AuthConfig {\n    pub issuer: String,\n    pub allow_batch_token: bool,\n    pub ttl_seconds: u64,\n}\n\npub fn verify_session(token: &str) -> Result<Claims, AuthError> {\n    let header = decode_header(token)?;\n    match header.alg {\n        Algorithm::HS256 | Algorithm::EdDSA => {}\n        other => return Err(AuthError::UnsupportedAlg(other)),\n    }\n    let claims = validate_signature(token, &header)?;\n    audit_log::record_verify(&claims.sub, claims.exp);\n    Ok(claims)\n}` },
+      'fusion/fusion-server/src/order_sync.rs': { title: 'order_sync.rs', lang: 'rust', repoId: 'fusion-server',
+        content: `use metrics::histogram;\nuse sqlx::PgPool;\n\npub const BATCH_LIMIT: usize = 250;\n\npub async fn flush_order_batch(pool: &PgPool, rows: &[OrderRow]) -> anyhow::Result<usize> {\n    if rows.is_empty() { return Ok(0); }\n    for chunk in rows.chunks(BATCH_LIMIT) {\n        upsert_copy_chunk(pool, chunk).await?;\n    }\n    histogram!("fusion.order.batch_size").record(rows.len() as f64);\n    Ok(rows.len())\n}` },
+      'fusion/fusion-server/Cargo.toml': { title: 'Cargo.toml', lang: 'toml', repoId: 'fusion-server',
+        content: `[package]\nname = "fusion-server"\nversion = "2.4.3"\nedition = "2024"\n\n[dependencies]\nsqlx = "0.8"\ntokio = { version = "1.44", features = ["full"] }\njsonwebtoken = "9.3.1"\ned25519-dalek = "2.1"` },
+      'fusion/fusion-desktop/src/panel.ts': { title: 'panel.ts', lang: 'typescript', repoId: 'fusion-desktop',
+        content: `export function subscribeOrderSync(wsUrl: string, updateBar: (p: number) => void) {\n  const es = new EventSource(wsUrl);\n  es.addEventListener("batch_progress", (ev) => {\n    updateBar(JSON.parse(ev.data).percent);\n  });\n  return () => es.close();\n}` },
+      'fusion/fusion-desktop/README.md': { title: 'README.md', lang: 'markdown', repoId: 'fusion-desktop',
+        content: `# fusion-desktop\n\n## Local Dev\nRun \`pnpm dev\` with \`FUSION_API=http://127.0.0.1:8080\`.` },
+      'fusion/dpcrm/sync.py': { title: 'sync.py', lang: 'python', repoId: 'dpcrm',
+        content: `TIMEOUT = 25\nBATCH_SIZE = 250\n\ndef pull_since(cursor: int):\n    return fetch_pages(cursor=cursor, timeout=TIMEOUT, batch=BATCH_SIZE)` },
+      'fusion/hornet/worker.go': { title: 'worker.go', lang: 'go', repoId: 'hornet',
+        content: `package main\n\nimport "time"\n\nfunc nextBackoff(attempt uint) time.Duration {\n\treturn time.Second << attempt\n}` },
+      'fusion/spider/limiter.py': { title: 'limiter.py', lang: 'python', repoId: 'spider',
+        content: `class HostBucket:\n    def __init__(self, rate: float):\n        self.rate = rate` },
+      'fusion/unified/gateway.yaml': { title: 'gateway.yaml', lang: 'yaml', repoId: 'unified',
+        content: `health_checks:\n  - /health/fusion-server\n  - /health/dpcrm` },
+      'ginko-workspace/AGENTS.md': { title: 'AGENTS.md', lang: 'markdown', repoId: null,
+        content: `# Ginko Workspace 协作约定\n\n- 同时修改 \`ginko\` 与 \`ginko-plugins\` 时，保持 profile 协议版本一致。\n- 每次接口变动同步记录到 \`docs/journal/\`。` },
+      'ginko-workspace/ginko.code-workspace': { title: 'ginko.code-workspace', lang: 'json', repoId: null,
+        content: `{\n  "folders": [\n    { "path": "." },\n    { "path": "ginko" },\n    { "path": "ginko-plugins" }\n  ]\n}` },
+      'ginko-workspace/docs/journal/2026-12-24.md': { title: '2026-12-24.md', lang: 'markdown', repoId: null,
+        content: `# 2026-12-24 开发日志\n\n- 完成多身份 profile Cookie 分区隔离（\`ginko@e81c042\`）\n- 插件侧 \`tab-bridge\` 已暴露 \`getActiveProfileId()\`（\`ginko-plugins@f3108aa\`）` },
+      'ginko-workspace/ginko/packages/core/session.ts': { title: 'session.ts', lang: 'typescript', repoId: 'ginko',
+        content: `export interface ProfileRoute {\n  id: string;\n  partition: string;\n}\n\nexport const PROFILE_ISOLATION = "strict";\n\nexport function partitionFor(profileId: string): string {\n  return \`persist:profile_\${profileId}\`;\n}` },
+      'ginko-workspace/ginko-plugins/plugins/tab-bridge/index.ts': { title: 'index.ts', lang: 'typescript', repoId: 'ginko-plugins',
+        content: `export function getActiveProfileId(host: { profileId: string }) {\n  return host.profileId;\n}` },
+      'lib/DEBIAN.md': { title: 'DEBIAN.md', lang: 'markdown', repoId: 'lib',
+        content: `# Debian Wayland 环境笔记\n\n- 桌面会话：\`XDG_SESSION_TYPE=wayland\`\n- 输入法环境变量：\n\n\`\`\`bash\nQT_IM_MODULE=fcitx\nXMODIFIERS=@im=fcitx\n\`\`\`` },
+      'lib/chore/starship.toml': { title: 'starship.toml', lang: 'toml', repoId: 'lib',
+        content: `[git_branch]\ntruncation_length = 18` },
+      'lib/ide/README.md': { title: 'README.md', lang: 'markdown', repoId: 'lib',
+        content: `# IDE 配置备份\n\n统一存放 VS Code / Cursor 扩展清单与设置，通过软链同步。` },
+      'lib/proxy/VPS.md': { title: 'VPS.md', lang: 'markdown', repoId: 'lib-proxy',
+        content: `# Proxy VPS 节点记录\n\n- 位于父仓 \`lib\` 内的嵌套独立 Git 仓库 \`lib/proxy\`\n- Tokyo node upgraded to kernel 6.12` },
+      'lib/proxy/CHANGELOG.md': { title: 'CHANGELOG.md', lang: 'markdown', repoId: 'lib-proxy',
+        content: `# Proxy Changelog\n\n## 2026-12-23\n- systemd multi-profile unit template` },
+      'mirageo/README.md': { title: 'README.md', lang: 'markdown', repoId: 'mirageo', content: `# Mirageo\n\n高并发服务与 k6 lock 压测套件。` },
+      'mirageo/Makefile': { title: 'Makefile', lang: 'makefile', repoId: 'mirageo', content: `test:\n\tcargo test --workspace\n\nbench:\n\tk6 run tests/k6/lock.js` },
+      'mirageo/docs/acceptance/checklist.md': { title: 'checklist.md', lang: 'markdown', repoId: 'mirageo', content: `# 验收清单\n\n- [x] API / Web 集成测试通过\n- [x] k6 500 VU lock stress pass` },
+      '__config__/config.toml': { title: 'config.toml', lang: 'toml', repoId: null,
+        content: `# ~/.config/viewer/config.toml (支持软链至 ~/Share/lib 同步，零业务仓污染)\nversion = 1\n\n[discovery]\nmax_depth = 4\nexclude_dirs = ["node_modules", "target", "__pycache__", "dist", "build"]\n\n[[workspaces]]\nid = "fusion"\nname = "Fusion"\nroots = ["~/Share/repo/e-commerce/fusion"]\nexclude_dirs = ["dev-data", "logs", "temp"]\n\n[[workspaces]]\nid = "ginko"\nname = "Ginko"\ncode_workspace = "~/Share/repo/ginko-workspace/ginko.code-workspace"\n\n[[workspaces]]\nid = "lib"\nname = "Lib"\nroots = ["~/Share/lib"]` }
+    };
+
+    const state = {
+      activeWorkspaceId: 'fusion',
+      sidebarOpen: true,
+      sidebarView: 'files',
+      splitOpen: false,
+      activePane: 'left',
+      lastRepoByWs: { fusion: 'fusion-server', ginko: 'ginko', lib: 'lib', mirageo: 'mirageo' },
+      panes: {
+        left: {
+          tabs: [
+            { id: 'graph:fusion-server', type: 'graph', repoId: 'fusion-server', title: 'fusion-server' },
+            { id: 'doc:fusion/docs/architecture.md', type: 'doc', docPath: 'fusion/docs/architecture.md', title: 'architecture.md' },
+          ],
+          activeTabId: 'graph:fusion-server'
+        },
+        right: {
+          tabs: [
+            { id: 'graph:fusion-desktop', type: 'graph', repoId: 'fusion-desktop', title: 'fusion-desktop' },
+          ],
+          activeTabId: 'graph:fusion-desktop'
+        }
+      },
+      graphState: {},
+      docState: {},
+      wsSearch: {
+        query: 'batch', replace: '', replaceOpen: false, filterOpen: false,
+        include: '', exclude: '', caseSensitive: false, wholeWord: false, regex: false, collapsedFiles: {}
+      },
+      palette: { open: false, query: '' }
+    };
+
+    function getGraphState(repoId) {
+      if (!state.graphState[repoId]) {
+        const repo = REPOS[repoId];
+        const firstHash = repo?.uncommitted ? 'UNCOMMITTED' : (repo?.commits[0]?.hash || null);
+        state.graphState[repoId] = {
+          branchFilter: 'ALL', showRemotes: true, searchQuery: '', pathFilter: null,
+          selectedHash: firstHash, compareHash: null, selectedFileIdx: 0,
+          diffMode: 'side_by_side', inspectorPos: 'bottom', inspectorOpen: true
+        };
+      }
+      return state.graphState[repoId];
+    }
+    function getDocState(docPath) {
+      if (!state.docState[docPath]) {
+        const doc = DOCS[docPath];
+        state.docState[docPath] = {
+          mode: doc?.lang === 'markdown' ? 'preview' : 'edit',
+          draft: doc?.content || '', saved: doc?.content || '',
+          findOpen: false, findQuery: '', replaceQuery: '', highlightLine: null
+        };
+      }
+      return state.docState[docPath];
+    }
+    let toastTimer = null;
+    function showToast(msg) {
+      const el = document.getElementById('toast');
+      el.textContent = msg; el.classList.remove('hidden');
+      clearTimeout(toastTimer); toastTimer = setTimeout(() => el.classList.add('hidden'), 2600);
+    }
+    function esc(s) {
+      return String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+    }
+    function renderBasicMarkdown(md) {
+      const lines = md.split('\n');
+      let html = '', inCode = false, codeBuf = [], inList = false;
+      const inline = (t) => esc(t).replace(/`([^`]+)`/g, '<code>$1</code>').replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>').replace(/\*([^*]+)\*/g, '<em>$1</em>');
+      for (const line of lines) {
+        if (line.trim().startsWith('```')) {
+          if (inList) { html += '</ul>'; inList = false; }
+          if (!inCode) { inCode = true; codeBuf = []; } else { html += `<pre><code>${esc(codeBuf.join('\n'))}</code></pre>`; inCode = false; }
+          continue;
+        }
+        if (inCode) { codeBuf.push(line); continue; }
+        if (/^# /.test(line)) { if (inList) { html += '</ul>'; inList = false; } html += `<h1>${inline(line.slice(2))}</h1>`; }
+        else if (/^## /.test(line)) { if (inList) { html += '</ul>'; inList = false; } html += `<h2>${inline(line.slice(3))}</h2>`; }
+        else if (/^> /.test(line)) { if (inList) { html += '</ul>'; inList = false; } html += `<blockquote>${inline(line.slice(2))}</blockquote>`; }
+        else if (/^- /.test(line)) { if (!inList) { html += '<ul>'; inList = true; } html += `<li>${inline(line.slice(2))}</li>`; }
+        else if (line.trim() === '') { if (inList) { html += '</ul>'; inList = false; } }
+        else { if (inList) { html += '</ul>'; inList = false; } html += `<p>${inline(line)}</p>`; }
+      }
+      if (inList) html += '</ul>';
+      if (inCode) html += `<pre><code>${esc(codeBuf.join('\n'))}</code></pre>`;
+      return html;
+    }
+
+    function buildSearchRegex(s) {
+      if (!s.query) return { regex: null, error: null };
+      try {
+        let pattern = s.regex ? s.query : s.query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+        if (s.wholeWord) pattern = `\\b(?:${pattern})\\b`;
+        return { regex: new RegExp(pattern, s.caseSensitive ? 'g' : 'gi'), error: null };
+      } catch (err) { return { regex: null, error: err.message }; }
+    }
+    function matchPathGlobList(path, rawFilter) {
+      if (!rawFilter || !rawFilter.trim()) return true;
+      const parts = rawFilter.split(',').map(x => x.trim()).filter(Boolean);
+      if (!parts.length) return true;
+      const lower = path.toLowerCase();
+      return parts.some(p => lower.includes(p.toLowerCase().replace(/^\*\./, '.').replace(/\*/g, '')));
+    }
+    function runWorkspaceContentSearch() {
+      const ws = WORKSPACES.find(w => w.id === state.activeWorkspaceId), s = state.wsSearch;
+      const { regex, error } = buildSearchRegex(s);
+      if (error) return { groups: [], totalMatches: 0, error };
+      if (!regex) return { groups: [], totalMatches: 0, error: null };
+      const groups = []; let totalMatches = 0;
+      for (const f of collectWorkspaceFiles(ws)) {
+        if (s.include.trim() && !matchPathGlobList(f.path, s.include)) continue;
+        if (s.exclude.trim() && matchPathGlobList(f.path, s.exclude)) continue;
+        const text = getDocState(f.path).draft;
+        if (!text) continue;
+        const lines = text.split('\n'), matches = [];
+        for (let i = 0; i < lines.length; i++) {
+          regex.lastIndex = 0; const line = lines[i], spans = []; let m;
+          while ((m = regex.exec(line)) !== null) {
+            if (m[0].length === 0) { regex.lastIndex++; continue; }
+            spans.push([m.index, m.index + m[0].length]);
+            if (spans.length > 20) break;
+          }
+          if (spans.length > 0) { matches.push({ lineNo: i + 1, lineText: line, spans }); totalMatches += spans.length; }
+        }
+        if (matches.length > 0) groups.push({ file: f, matches });
+      }
+      return { groups, totalMatches, error: null };
+    }
+    function highlightLineSpans(lineText, spans) {
+      let out = '', last = 0;
+      for (const [start, end] of spans) { out += esc(lineText.slice(last, start)) + `<mark class="search-hit">${esc(lineText.slice(start, end))}</mark>`; last = end; }
+      return (out + esc(lineText.slice(last))).trimStart();
+    }
+    function openContentSearch() {
+      state.sidebarOpen = true; state.sidebarView = 'search'; renderHeaderControls(); renderSidebar();
+      setTimeout(() => { const inp = document.getElementById('wsSearchInput'); if (inp) { inp.focus(); inp.select(); } }, 10);
+    }
+    function toggleContentSearch() {
+      if (state.sidebarOpen && state.sidebarView === 'search') { state.sidebarView = 'files'; renderHeaderControls(); renderSidebar(); }
+      else openContentSearch();
+    }
+
+    function computeGraphRows(repo, gState) {
+      const rows = [];
+      if (repo.uncommitted && !gState.searchQuery && !gState.pathFilter && gState.branchFilter === 'ALL') rows.push({ ...repo.uncommitted, isUncommitted: true });
+      const q = gState.searchQuery.trim().toLowerCase();
+      for (const c of repo.commits) {
+        if (gState.branchFilter !== 'ALL' && gState.branchFilter !== repo.branch && !c.refs.some(r => r.name === gState.branchFilter)) {
+          const headCommit = repo.commits.find(x => x.refs.some(r => r.name === gState.branchFilter));
+          if (headCommit && !headCommit.parents.includes(c.hash)) continue;
+        }
+        if (gState.pathFilter && !c.files.some(f => f.path === gState.pathFilter)) continue;
+        if (q && !`${c.hash} ${c.message} ${c.author} ${c.files.map(f => f.path).join(' ')}`.toLowerCase().includes(q)) continue;
+        rows.push({ ...c, isUncommitted: false });
+      }
+      const activeLanes = [], laidOut = []; let maxLane = 0;
+      for (let i = 0; i < rows.length; i++) {
+        const row = rows[i]; let lane = activeLanes.indexOf(row.hash);
+        if (lane === -1) { lane = activeLanes.indexOf(null); if (lane === -1) { lane = activeLanes.length; activeLanes.push(row.hash); } else activeLanes[lane] = row.hash; }
+        const incomingLanes = activeLanes.map((h, idx) => h ? idx : -1).filter(x => x >= 0), mergeInFrom = [];
+        for (let l = 0; l < activeLanes.length; l++) { if (l !== lane && activeLanes[l] === row.hash) { mergeInFrom.push(l); activeLanes[l] = null; } }
+        const parentEdges = [];
+        if (row.parents && row.parents.length > 0) {
+          activeLanes[lane] = row.parents[0]; parentEdges.push({ from: lane, to: lane, colorIdx: lane, dashed: row.isUncommitted });
+          for (let p = 1; p < row.parents.length; p++) {
+            const pHash = row.parents[p]; let pLane = activeLanes.indexOf(pHash);
+            if (pLane === -1) { pLane = activeLanes.indexOf(null); if (pLane === -1) { pLane = activeLanes.length; activeLanes.push(pHash); } else activeLanes[pLane] = pHash; }
+            parentEdges.push({ from: lane, to: pLane, colorIdx: pLane, dashed: false });
+          }
+        } else activeLanes[lane] = null;
+        while (activeLanes.length && activeLanes[activeLanes.length - 1] === null) activeLanes.pop();
+        maxLane = Math.max(maxLane, lane, ...incomingLanes, ...parentEdges.map(e => e.to));
+        laidOut.push({ row, lane, incomingLanes, mergeInFrom, parentEdges, hasIncoming: incomingLanes.includes(lane) && i > 0 });
+      }
+      return { laidOut, maxLane: Math.max(maxLane, 1) };
+    }
+    function renderGraphCellSvg(item, maxLane) {
+      const H = 28, midY = H / 2, laneW = 15, padX = 11, W = Math.max(54, (maxLane + 1) * laneW + padX * 2);
+      const cx = (l) => padX + l * laneW, col = (idx) => LANE_COLORS[idx % LANE_COLORS.length];
+      let paths = '';
+      for (const l of item.incomingLanes) {
+        if (l === item.lane) { if (item.hasIncoming) paths += `<line x1="${cx(l)}" y1="0" x2="${cx(l)}" y2="${midY}" stroke="${col(l)}" stroke-width="1.8" />`; }
+        else if (item.mergeInFrom.includes(l)) paths += `<path d="M ${cx(l)} 0 C ${cx(l)} ${midY * 0.75}, ${cx(item.lane)} ${midY * 0.25}, ${cx(item.lane)} ${midY}" fill="none" stroke="${col(l)}" stroke-width="1.8" />`;
+        else paths += `<line x1="${cx(l)}" y1="0" x2="${cx(l)}" y2="${H}" stroke="${col(l)}" stroke-width="1.8" opacity="0.88" />`;
+      }
+      for (const e of item.parentEdges) {
+        const dash = e.dashed ? 'stroke-dasharray="3 2.5"' : '';
+        if (e.from === e.to) paths += `<line x1="${cx(e.from)}" y1="${midY}" x2="${cx(e.to)}" y2="${H}" stroke="${col(e.colorIdx)}" stroke-width="1.8" ${dash} />`;
+        else paths += `<path d="M ${cx(e.from)} ${midY} C ${cx(e.from)} ${midY + (H - midY) * 0.7}, ${cx(e.to)} ${midY + (H - midY) * 0.3}, ${cx(e.to)} ${H}" fill="none" stroke="${col(e.colorIdx)}" stroke-width="1.8" ${dash} />`;
+      }
+      const x = cx(item.lane), c = col(item.lane);
+      const nodeSvg = item.row.isUncommitted ? `<circle cx="${x}" cy="${midY}" r="4.3" fill="var(--background)" stroke="var(--warning)" stroke-width="1.8" stroke-dasharray="2.2 1.6" />`
+        : (item.row.parents && item.row.parents.length > 1) ? `<circle cx="${x}" cy="${midY}" r="4.2" fill="var(--background)" stroke="${c}" stroke-width="2" />`
+        : `<circle cx="${x}" cy="${midY}" r="3.8" fill="${c}" stroke="var(--background)" stroke-width="1.2" />`;
+      return `<svg width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" class="block shrink-0">${paths}${nodeSvg}</svg>`;
+    }
+
+    function getActiveTab(paneKey = state.activePane) { const p = state.panes[paneKey]; return p.tabs.find(t => t.id === p.activeTabId) || null; }
+    function isRepoGraphVisible(repoId) { const l = getActiveTab('left'), r = state.splitOpen ? getActiveTab('right') : null; return (l?.type === 'graph' && l.repoId === repoId) || (r?.type === 'graph' && r.repoId === repoId); }
+    function resolveContextRepoId() {
+      const ws = WORKSPACES.find(w => w.id === state.activeWorkspaceId), active = getActiveTab();
+      if (active?.type === 'graph') return active.repoId;
+      if (active?.type === 'doc') { const doc = DOCS[active.docPath]; if (doc?.repoId && ws.repos.includes(doc.repoId)) return doc.repoId; }
+      return state.lastRepoByWs[ws.id] || ws.repos[0];
+    }
+    function openTab(tab, targetPane = null) {
+      const paneKey = targetPane || state.activePane;
+      if (paneKey === 'right' && !state.splitOpen) state.splitOpen = true;
+      const pane = state.panes[paneKey];
+      if (!pane.tabs.find(t => t.id === tab.id)) pane.tabs.push(tab);
+      pane.activeTabId = tab.id; state.activePane = paneKey; renderAll();
+    }
+    function openRepoGraph(repoId, targetPane = null, jumpHash = null) {
+      const repo = REPOS[repoId]; if (!repo) return;
+      state.lastRepoByWs[state.activeWorkspaceId] = repoId;
+      const gState = getGraphState(repoId);
+      if (jumpHash) { gState.selectedHash = jumpHash; gState.compareHash = null; gState.selectedFileIdx = 0; gState.inspectorOpen = true; }
+      openTab({ id: `graph:${repoId}`, type: 'graph', repoId, title: repo.name }, targetPane);
+    }
+    function toggleRepoGraph(repoId) {
+      const active = getActiveTab();
+      if (active?.type === 'graph' && active.repoId === repoId) { closeTab(state.activePane, active.id); showToast(`已关闭 ${REPOS[repoId].name} Graph`); return; }
+      openRepoGraph(repoId, state.activePane);
+    }
+    function toggleGlobalGraph() {
+      const active = getActiveTab();
+      if (active?.type === 'graph') { closeTab(state.activePane, active.id); showToast(`已收起 ${REPOS[active.repoId].name} Graph`); }
+      else {
+        const repoId = resolveContextRepoId();
+        if (repoId) {
+          openRepoGraph(repoId, state.activePane);
+          const src = active?.type === 'doc' && DOCS[active.docPath]?.repoId === repoId ? '（按当前文档自动匹配）' : '';
+          showToast(`已打开 ${REPOS[repoId].name} Graph${src}`);
+        }
+      }
+    }
+    function switchGraphTabRepo(paneKey, oldRepoId, newRepoId) {
+      if (oldRepoId === newRepoId) return;
+      const pane = state.panes[paneKey], existing = pane.tabs.find(t => t.id === `graph:${newRepoId}`);
+      state.lastRepoByWs[state.activeWorkspaceId] = newRepoId;
+      if (existing) pane.activeTabId = existing.id;
+      else { const idx = pane.tabs.findIndex(t => t.id === `graph:${oldRepoId}`); if (idx !== -1) { pane.tabs[idx] = { id: `graph:${newRepoId}`, type: 'graph', repoId: newRepoId, title: REPOS[newRepoId].name }; pane.activeTabId = `graph:${newRepoId}`; } }
+      renderAll();
+    }
+    function openDoc(docPath, targetPane = null, forceMode = null, lineNo = null) {
+      const doc = DOCS[docPath]; if (!doc) { showToast(`原型暂未内置 ${docPath} 的示例正文`); return; }
+      const dState = getDocState(docPath); if (forceMode) dState.mode = forceMode; dState.highlightLine = lineNo;
+      openTab({ id: `doc:${docPath}`, type: 'doc', docPath, title: doc.title }, targetPane);
+      if (lineNo) showToast(`已定位 ${doc.title}:${lineNo}`);
+    }
+    function closeTab(paneKey, tabId) {
+      const pane = state.panes[paneKey], idx = pane.tabs.findIndex(t => t.id === tabId); if (idx === -1) return;
+      pane.tabs.splice(idx, 1);
+      if (pane.activeTabId === tabId) pane.activeTabId = pane.tabs[Math.max(0, idx - 1)]?.id || null;
+      if (paneKey === 'right' && pane.tabs.length === 0) { state.splitOpen = false; state.activePane = 'left'; }
+      renderAll();
+    }
+    function collectWorkspaceFiles(ws) {
+      const out = []; const walk = (nodes) => { for (const n of nodes) { if (n.type === 'file') out.push(n); else if (n.children) walk(n.children); } };
+      walk(ws.files); return out;
+    }
+    function switchWorkspace(wsId) {
+      state.activeWorkspaceId = wsId;
+      const ws = WORKSPACES.find(w => w.id === wsId), firstRepo = ws.repos[0], secondRepo = ws.repos[1], firstDoc = collectWorkspaceFiles(ws)[0];
+      state.panes.left.tabs = [{ id: `graph:${firstRepo}`, type: 'graph', repoId: firstRepo, title: REPOS[firstRepo].name }];
+      if (firstDoc && DOCS[firstDoc.path]) state.panes.left.tabs.push({ id: `doc:${firstDoc.path}`, type: 'doc', docPath: firstDoc.path, title: DOCS[firstDoc.path].title });
+      state.panes.left.activeTabId = `graph:${firstRepo}`;
+      if (secondRepo) { state.panes.right.tabs = [{ id: `graph:${secondRepo}`, type: 'graph', repoId: secondRepo, title: REPOS[secondRepo].name }]; state.panes.right.activeTabId = `graph:${secondRepo}`; }
+      else if (firstDoc && DOCS[firstDoc.path]) { state.panes.right.tabs = [{ id: `doc:${firstDoc.path}`, type: 'doc', docPath: firstDoc.path, title: DOCS[firstDoc.path].title }]; state.panes.right.activeTabId = `doc:${firstDoc.path}`; }
+      else { state.panes.right.tabs = []; state.panes.right.activeTabId = null; state.splitOpen = false; }
+      state.activePane = 'left';
+      state.wsSearch.query = wsId === 'ginko' ? 'profile' : wsId === 'lib' ? 'fcitx' : wsId === 'mirageo' ? 'lock' : 'batch';
+      renderAll();
+    }
+
+    function renderHeaderControls() {
+      const ws = WORKSPACES.find(w => w.id === state.activeWorkspaceId);
+      document.getElementById('headerWsName').textContent = ws.name;
+      document.getElementById('headerWsPath').textContent = ws.path;
+      const active = getActiveTab(), graphOn = active?.type === 'graph', ctxRepo = REPOS[resolveContextRepoId()];
+      const btn = document.getElementById('toggleGraphBtn');
+      btn.className = `h-6 w-6 rounded flex items-center justify-center border transition-colors ${graphOn ? 'bg-[var(--primary)]/20 border-[var(--primary)] text-[var(--foreground)]' : 'border-transparent hover:bg-[var(--card)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]'}`;
+      btn.title = graphOn ? `收起 ${REPOS[active.repoId].name} Git Graph (Ctrl+G)` : `打开 ${ctxRepo?.name || ''} Git Graph (Ctrl+G)`;
+      const splitBtn = document.getElementById('toggleSplitBtn');
+      splitBtn.className = `h-6 w-6 rounded flex items-center justify-center border transition-colors ${state.splitOpen ? 'bg-[var(--primary)]/20 border-[var(--primary)] text-[var(--foreground)]' : 'border-transparent hover:bg-[var(--card)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]'}`;
+      splitBtn.title = state.splitOpen ? '关闭左右分屏 (Ctrl+\\)' : '打开左右分屏 (Ctrl+\\)';
+    }
+    function renderRail() {
+      const rail = document.getElementById('workspaceRail');
+      rail.innerHTML = WORKSPACES.map(ws => {
+        const active = ws.id === state.activeWorkspaceId, dirtySum = ws.repos.reduce((s, r) => s + (REPOS[r]?.dirty || 0), 0);
+        return `<button data-ws="${ws.id}" title="${esc(ws.name)} (${esc(ws.path)}) · ${ws.repos.length} 个仓库" class="relative w-9 h-9 rounded-lg flex items-center justify-center font-semibold transition-all border ${active ? 'bg-[var(--primary)] text-[var(--primary-foreground)] border-[var(--primary)] shadow-sm' : 'bg-[var(--card)] text-[var(--muted-foreground)] border-[var(--border)] hover:text-[var(--foreground)] hover:border-[var(--primary)]'}"><span>${esc(ws.short)}</span>${dirtySum > 0 ? `<span class="absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full bg-[var(--warning)] border-2 border-[var(--sidebar)]"></span>` : ''}</button>`;
+      }).join('');
+      rail.querySelectorAll('[data-ws]').forEach(btn => btn.addEventListener('click', () => switchWorkspace(btn.dataset.ws)));
+    }
+    function renderRepoPillHtml(repoId, isRoot = false) {
+      const r = REPOS[repoId]; if (!r) return '';
+      const active = isRepoGraphVisible(repoId);
+      return `<div class="ml-auto flex items-center gap-1 shrink-0"><button data-inline-graph="${esc(repoId)}" title="${active ? '点击关闭' : '点击打开'} ${esc(r.name)} Git Graph (分支: ${esc(r.branch)}${r.dirty > 0 ? `, ${r.dirty} 个未提交改动` : ''})" class="h-5 px-1.5 rounded mono flex items-center gap-1 transition-colors ${active ? 'repo-pill-active' : 'repo-pill-idle'}"><span>⎇</span><span class="max-w-[68px] truncate">${esc(r.branch)}</span>${r.dirty > 0 ? `<span class="text-[var(--warning)] font-semibold">~${r.dirty}</span>` : ''}</button><button data-split-repo="${esc(repoId)}" title="在右侧分屏打开 ${esc(r.name)} Graph" class="${isRoot ? 'opacity-70 hover:opacity-100' : 'opacity-0 group-hover:opacity-100'} h-5 px-1 rounded border border-[var(--border)] bg-[var(--background)] hover:border-[var(--primary)] text-[var(--muted-foreground)] hover:text-[var(--foreground)] transition-opacity">◫</button></div>`;
+    }
+
+    function renderSidebar() {
+      document.getElementById('leftSidebar').classList.toggle('hidden', !state.sidebarOpen);
+      const isSearch = state.sidebarView === 'search';
+      document.getElementById('fileTreePanel').classList.toggle('hidden', isSearch);
+      document.getElementById('contentSearchPanel').classList.toggle('hidden', !isSearch);
+      if (isSearch) renderContentSearchPanel(); else renderFileTreePanel();
+    }
+
+    function renderFileTreePanel() {
+      const ws = WORKSPACES.find(w => w.id === state.activeWorkspaceId);
+      const header = document.getElementById('fileTreeHeader');
+      header.innerHTML = `<div class="flex items-center gap-1.5 min-w-0"><span class="font-semibold tracking-tight text-[var(--foreground)] truncate">${esc(ws.rootLabel)}</span>${ws.rootRepoId ? '' : `<span class="text-[var(--muted-foreground)] shrink-0">(${ws.repos.length} git)</span>`}</div><div class="flex items-center gap-1 shrink-0">${ws.rootRepoId ? renderRepoPillHtml(ws.rootRepoId, true) : ''}<button id="sidebarSearchIconBtn" title="文件内容搜索 (Ctrl+Shift+F)" class="h-6 w-6 rounded flex items-center justify-center hover:bg-[var(--card)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]"><svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3 3"/></svg></button><button id="refreshWsBtn" title="重新扫描当前工作区文件与 Git 状态" class="h-6 w-6 rounded flex items-center justify-center hover:bg-[var(--card)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]"><svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M13.5 8a5.5 5.5 0 1 1-1.4-3.7M13.5 2.5v2.8h-2.8"/></svg></button></div>`;
+
+      const activeTabLeft = state.panes.left.activeTabId, activeTabRight = state.splitOpen ? state.panes.right.activeTabId : null;
+      const fileTree = document.getElementById('fileTree');
+      const renderTreeNodes = (nodes, depth = 0) => nodes.map(n => {
+        const pad = depth * 12 + 6;
+        if (n.type === 'dir') {
+          const isRepo = Boolean(n.repoRoot), repoActive = isRepo && isRepoGraphVisible(n.repoRoot);
+          return `<div><div data-toggle-dir="${esc(n.name)}" style="padding-left:${pad}px" class="group py-1 pr-1.5 rounded cursor-pointer flex items-center gap-1.5 transition-colors ${repoActive ? 'bg-[var(--card)]/75 text-[var(--foreground)]' : 'row-hover text-[var(--foreground)]'}"><span class="text-[var(--muted-foreground)] w-3 text-center shrink-0">${n.open ? '▾' : '▸'}</span><span class="truncate font-medium">${esc(n.name)}</span>${isRepo ? renderRepoPillHtml(n.repoRoot, false) : ''}</div>${n.open && n.children ? renderTreeNodes(n.children, depth + 1) : ''}</div>`;
+        }
+        const isOpen = activeTabLeft === `doc:${n.path}` || activeTabRight === `doc:${n.path}`, isMd = n.name.endsWith('.md');
+        return `<div data-open-doc="${esc(n.path)}" style="padding-left:${pad + 14}px" class="group py-1 pr-1.5 rounded cursor-pointer flex items-center justify-between gap-1 ${isOpen ? 'bg-[var(--card)] text-[var(--foreground)] font-medium' : 'row-hover text-[var(--muted-foreground)] hover:text-[var(--foreground)]'}"><span class="truncate">${isMd ? '◈ ' : '◇ '}${esc(n.name)}</span><button data-split-doc="${esc(n.path)}" title="在右侧分屏打开文档" class="opacity-0 group-hover:opacity-100 h-5 px-1 rounded border border-[var(--border)] bg-[var(--background)] hover:border-[var(--primary)]">◫</button></div>`;
+      }).join('');
+      fileTree.innerHTML = renderTreeNodes(ws.files);
+
+      const dirtyRepos = ws.repos.filter(r => REPOS[r].dirty > 0).length;
+      document.getElementById('sidebarFooter').innerHTML = `<span class="truncate" title="已排除: ${esc(ws.excluded.join(', '))}">已排除 ${ws.excluded.length} 类构建目录</span><span class="mono shrink-0">${ws.repos.length} 仓${dirtyRepos ? ` · ${dirtyRepos} 脏` : ''}</span>`;
+
+      header.querySelector('#sidebarSearchIconBtn')?.addEventListener('click', openContentSearch);
+      header.querySelector('#refreshWsBtn')?.addEventListener('click', () => showToast('gix 并发刷新工作区状态完成（18ms）'));
+      const bindInlineGraphButtons = (rootEl) => {
+        rootEl.querySelectorAll('[data-inline-graph]').forEach(btn => btn.addEventListener('click', (e) => { e.stopPropagation(); toggleRepoGraph(btn.dataset.inlineGraph); }));
+        rootEl.querySelectorAll('[data-split-repo]').forEach(btn => btn.addEventListener('click', (e) => { e.stopPropagation(); openRepoGraph(btn.dataset.splitRepo, 'right'); }));
+      };
+      bindInlineGraphButtons(header); bindInlineGraphButtons(fileTree);
+      const toggleDirByName = (nodes, name) => { for (const n of nodes) { if (n.type === 'dir') { if (n.name === name) { n.open = !n.open; return true; } if (n.children && toggleDirByName(n.children, name)) return true; } } return false; };
+      fileTree.querySelectorAll('[data-toggle-dir]').forEach(el => el.addEventListener('click', (e) => { if (e.target.closest('[data-inline-graph]') || e.target.closest('[data-split-repo]')) return; toggleDirByName(ws.files, el.dataset.toggleDir); renderSidebar(); }));
+      fileTree.querySelectorAll('[data-open-doc]').forEach(el => el.addEventListener('click', (e) => { if (e.target.closest('[data-split-doc]')) return; openDoc(el.dataset.openDoc, state.activePane); }));
+      fileTree.querySelectorAll('[data-split-doc]').forEach(btn => btn.addEventListener('click', (e) => { e.stopPropagation(); openDoc(btn.dataset.splitDoc, 'right'); }));
+    }
+
+    function renderContentSearchPanel() {
+      const s = state.wsSearch;
+      const inp = document.getElementById('wsSearchInput'); if (inp.value !== s.query) inp.value = s.query;
+      const repInp = document.getElementById('wsReplaceInput'); if (repInp.value !== s.replace) repInp.value = s.replace;
+      const incInp = document.getElementById('wsIncludeInput'); if (incInp.value !== s.include) incInp.value = s.include;
+      const excInp = document.getElementById('wsExcludeInput'); if (excInp.value !== s.exclude) excInp.value = s.exclude;
+      document.getElementById('wsReplaceRow').classList.toggle('hidden', !s.replaceOpen);
+      document.getElementById('wsFilterRow').classList.toggle('hidden', !s.filterOpen);
+
+      const styleOpt = (el, on) => { el.className = `h-5 px-1 rounded mono border transition-colors ${on ? 'bg-[var(--primary)]/20 border-[var(--primary)] text-[var(--foreground)] font-semibold' : 'border-transparent text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--card)]'}`; };
+      styleOpt(document.getElementById('optCaseBtn'), s.caseSensitive);
+      styleOpt(document.getElementById('optWordBtn'), s.wholeWord);
+      styleOpt(document.getElementById('optRegexBtn'), s.regex);
+
+      const { groups, totalMatches, error } = runWorkspaceContentSearch();
+      const summary = document.getElementById('wsSearchSummary'), box = document.getElementById('wsSearchResults');
+      if (error) { summary.innerHTML = `<span class="text-[var(--error)] truncate">正则语法错误: ${esc(error)}</span>`; box.innerHTML = ''; return; }
+      if (!s.query.trim()) { summary.innerHTML = `<span>输入关键字搜索当前工作区文件</span>`; box.innerHTML = `<div class="p-4 text-center text-[var(--muted-foreground)]">支持区分大小写 (Aa)、全词 (ab)、正则 (.*) 与路径过滤</div>`; return; }
+
+      summary.innerHTML = `<span>${totalMatches} 个结果，分布于 ${groups.length} 个文件</span>`;
+      if (groups.length === 0) { box.innerHTML = `<div class="p-4 text-center text-[var(--muted-foreground)]">未找到匹配内容</div>`; return; }
+
+      box.innerHTML = groups.map(g => {
+        const collapsed = Boolean(s.collapsedFiles[g.file.path]), relDir = g.file.path.split('/').slice(0, -1).join('/');
+        return `<div class="rounded overflow-hidden"><div data-sr-toggle="${esc(g.file.path)}" class="group px-1.5 py-1 rounded row-hover cursor-pointer flex items-center gap-1.5"><span class="text-[var(--muted-foreground)] w-3 text-center shrink-0">${collapsed ? '▸' : '▾'}</span><span class="font-medium text-[var(--foreground)] truncate">${esc(g.file.name)}</span><span class="text-[var(--muted-foreground)] truncate flex-1 min-w-0 mono">${esc(relDir)}</span><span class="px-1.5 rounded-full bg-[var(--card)] border border-[var(--border)] mono text-[var(--foreground)] shrink-0">${g.matches.length}</span></div>${collapsed ? '' : `<div class="pl-3 space-y-0.5 mt-0.5">${g.matches.map(m => `<div data-sr-hit="${esc(g.file.path)}|${m.lineNo}" class="group px-1.5 py-1 rounded row-hover cursor-pointer flex items-start gap-1.5"><span class="mono text-[var(--muted-foreground)] w-6 text-right shrink-0">${m.lineNo}</span><span class="mono text-[var(--muted-foreground)] group-hover:text-[var(--foreground)] truncate flex-1 min-w-0">${highlightLineSpans(m.lineText, m.spans)}</span><button data-sr-split="${esc(g.file.path)}|${m.lineNo}" title="在右侧分屏打开" class="opacity-0 group-hover:opacity-100 px-1 rounded border border-[var(--border)] bg-[var(--background)] hover:border-[var(--primary)] shrink-0">◫</button></div>`).join('')}</div>`}</div>`;
+      }).join('');
+
+      box.querySelectorAll('[data-sr-toggle]').forEach(el => el.addEventListener('click', () => { const p = el.dataset.srToggle; s.collapsedFiles[p] = !s.collapsedFiles[p]; renderContentSearchPanel(); }));
+      box.querySelectorAll('[data-sr-hit]').forEach(el => el.addEventListener('click', (e) => { if (e.target.closest('[data-sr-split]')) return; const [p, ln] = el.dataset.srHit.split('|'); openDoc(p, state.activePane, 'edit', Number(ln)); }));
+      box.querySelectorAll('[data-sr-split]').forEach(btn => btn.addEventListener('click', (e) => { e.stopPropagation(); const [p, ln] = btn.dataset.srSplit.split('|'); openDoc(p, 'right', 'edit', Number(ln)); }));
+    }
+
+    function renderPanes() {
+      const leftEl = document.getElementById('paneLeft'), rightEl = document.getElementById('paneRight'), divider = document.getElementById('splitDivider');
+      rightEl.classList.toggle('hidden', !state.splitOpen);
+      divider.classList.toggle('hidden', !state.splitOpen);
+      renderSinglePane('left', leftEl);
+      if (state.splitOpen) renderSinglePane('right', rightEl);
+    }
+
+    function renderSinglePane(paneKey, container) {
+      const pane = state.panes[paneKey], isFocused = state.activePane === paneKey;
+      const activeTab = pane.tabs.find(t => t.id === pane.activeTabId);
+      const tabBarHtml = `<div data-focus-pane="${paneKey}" class="h-9 shrink-0 bg-[var(--sidebar)] border-b border-[var(--border)] flex items-center justify-between px-1.5 gap-1 overflow-hidden"><div class="flex items-center gap-1 overflow-x-auto thin-scroll min-w-0">${pane.tabs.map(t => {
+        const active = t.id === pane.activeTabId, dirty = t.type === 'doc' && getDocState(t.docPath).draft !== getDocState(t.docPath).saved;
+        const icon = t.type === 'graph' ? '⎇' : (t.docPath?.endsWith('.md') ? '◈' : '◇');
+        return `<div data-pane-tab="${paneKey}|${esc(t.id)}" class="h-7 px-2.5 rounded-t border-t border-x flex items-center gap-1.5 cursor-pointer whitespace-nowrap transition-colors ${active ? (isFocused ? 'bg-[var(--background)] border-[var(--border)] text-[var(--foreground)] font-medium border-t-[var(--primary)]' : 'bg-[var(--background)] border-[var(--border)] text-[var(--foreground)]') : 'bg-transparent border-transparent text-[var(--muted-foreground)] hover:text-[var(--foreground)] hover:bg-[var(--card)]/60'}"><span class="${t.type === 'graph' ? 'text-[var(--primary)]' : ''}">${icon}</span><span>${esc(t.title)}${t.type === 'graph' ? ' Graph' : ''}</span>${dirty ? `<span class="w-1.5 h-1.5 rounded-full bg-[var(--warning)]" title="未保存修改"></span>` : ''}<button data-close-tab="${paneKey}|${esc(t.id)}" class="ml-1 px-0.5 rounded hover:bg-[var(--card)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]">×</button></div>`;
+      }).join('')}</div><div class="flex items-center gap-1 shrink-0">${state.splitOpen ? `<span class="px-1.5 py-0.5 rounded text-[var(--muted-foreground)] ${isFocused ? 'bg-[var(--primary)]/15 text-[var(--foreground)]' : ''}">${paneKey === 'left' ? '左屏' : '右屏'}</span>` : ''}</div></div>`;
+
+      const bodyHtml = !activeTab
+        ? `<div class="flex-1 flex flex-col items-center justify-center gap-2 text-[var(--muted-foreground)]"><div>点击左侧文件打开编辑，或点击目录右侧 <span class="mono px-1.5 py-0.5 rounded bg-[var(--card)] border border-[var(--border)]">⎇</span> / 顶栏 <span class="mono px-1.5 py-0.5 rounded bg-[var(--card)] border border-[var(--border)]">Ctrl+G</span> 打开 Git Graph</div></div>`
+        : activeTab.type === 'graph' ? buildGitGraphViewHtml(paneKey, activeTab.repoId) : buildDocViewHtml(paneKey, activeTab.docPath);
+
+      container.innerHTML = tabBarHtml + `<div class="flex-1 min-h-0 flex flex-col overflow-hidden">${bodyHtml}</div>`;
+      container.querySelector(`[data-focus-pane="${paneKey}"]`)?.addEventListener('mousedown', () => { if (state.activePane !== paneKey) { state.activePane = paneKey; renderAll(); } });
+      container.querySelectorAll('[data-pane-tab]').forEach(el => el.addEventListener('click', (e) => { if (e.target.closest('[data-close-tab]')) return; const [pk, tid] = el.dataset.paneTab.split('|'); state.activePane = pk; state.panes[pk].activeTabId = tid; renderAll(); }));
+      container.querySelectorAll('[data-close-tab]').forEach(btn => btn.addEventListener('click', (e) => { e.stopPropagation(); const [pk, tid] = btn.dataset.closeTab.split('|'); closeTab(pk, tid); }));
+      if (activeTab?.type === 'graph') bindGitGraphEvents(container, paneKey, activeTab.repoId);
+      if (activeTab?.type === 'doc') bindDocEvents(container, paneKey, activeTab.docPath);
+    }
+
+    function buildGitGraphViewHtml(paneKey, repoId) {
+      const ws = WORKSPACES.find(w => w.id === state.activeWorkspaceId), repo = REPOS[repoId], gs = getGraphState(repoId);
+      const { laidOut, maxLane } = computeGraphRows(repo, gs);
+      const findCommit = (h) => h === 'UNCOMMITTED' ? repo.uncommitted : repo.commits.find(c => c.hash === h);
+      const selectedCommit = findCommit(gs.selectedHash) || laidOut[0]?.row || null;
+      const compareCommit = gs.compareHash ? findCommit(gs.compareHash) : null;
+      const graphColW = Math.max(64, (maxLane + 1) * 15 + 24);
+
+      const toolbar = `<div class="shrink-0 bg-[var(--card)]/55 border-b border-[var(--border)] px-2.5 py-1.5 flex flex-wrap items-center justify-between gap-2"><div class="flex flex-wrap items-center gap-2 min-w-0"><label class="flex items-center gap-1.5 text-[var(--muted-foreground)]"><span>仓库</span><select data-g-repo class="h-6 px-1.5 rounded bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)] font-medium outline-none focus:border-[var(--primary)]">${ws.repos.map(rId => { const r = REPOS[rId]; return `<option value="${esc(rId)}" ${rId === repoId ? 'selected' : ''}>${esc(r.name)} · ${esc(r.branch)}${r.dirty > 0 ? ` (~${r.dirty})` : ''}</option>`; }).join('')}</select></label><label class="flex items-center gap-1.5 text-[var(--muted-foreground)]"><span>分支</span><select data-g-branch class="h-6 px-1.5 rounded bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)] outline-none"><option value="ALL" ${gs.branchFilter === 'ALL' ? 'selected' : ''}>全部</option>${repo.branches.map(b => `<option value="${esc(b)}" ${gs.branchFilter === b ? 'selected' : ''}>${esc(b)}</option>`).join('')}</select></label><label class="flex items-center gap-1 text-[var(--muted-foreground)] cursor-pointer"><input data-g-remotes type="checkbox" ${gs.showRemotes ? 'checked' : ''} class="accent-[var(--primary)]" /><span>远端</span></label><div class="relative flex items-center"><input data-g-search type="text" value="${esc(gs.searchQuery)}" placeholder="过滤本仓提交..." class="h-6 w-36 sm:w-44 px-2 rounded bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)] placeholder:text-[var(--placeholder)] outline-none focus:border-[var(--primary)]" />${gs.searchQuery ? `<button data-g-clear-search class="absolute right-1.5 text-[var(--muted-foreground)] hover:text-[var(--foreground)]">×</button>` : ''}</div>${gs.pathFilter ? `<span class="inline-flex items-center gap-1 px-2 h-6 rounded bg-[var(--primary)]/15 border border-[var(--primary)]/50 text-[var(--foreground)] mono">文件历史: ${esc(gs.pathFilter)} <button data-g-clear-path class="hover:text-[var(--error)] font-bold">×</button></span>` : ''}</div><div class="flex items-center gap-1.5 shrink-0">${compareCommit ? `<button data-g-clear-compare class="h-6 px-2 rounded bg-[var(--warning)]/20 border border-[var(--warning)]/60 text-[var(--foreground)] mono">对比 ${esc(selectedCommit?.hash)} ↔ ${esc(compareCommit.hash)} ×</button>` : ''}<button data-g-pos class="h-6 px-2 rounded border border-[var(--border)] bg-[var(--background)] hover:border-[var(--primary)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]">${gs.inspectorPos === 'bottom' ? '详情: 底部' : '详情: 右侧'}</button><button data-g-toggle-insp class="h-6 px-2 rounded border border-[var(--border)] bg-[var(--background)] hover:border-[var(--primary)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]">${gs.inspectorOpen ? '收起详情' : '显示详情'}</button></div></div>`;
+
+      const tableHtml = `<div class="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden"><div class="h-7 shrink-0 bg-[var(--sidebar)] border-b border-[var(--border)] flex items-center px-2 text-[var(--muted-foreground)] font-medium"><div style="width:${graphColW}px" class="shrink-0">Graph</div><div class="flex-1 min-w-0 px-2">Description</div><div class="w-24 shrink-0 hidden sm:block">Date</div><div class="w-20 shrink-0 hidden md:block">Author</div><div class="w-20 shrink-0 text-right mono">Commit</div></div><div class="flex-1 min-h-0 overflow-y-auto thin-scroll">${laidOut.length === 0 ? `<div class="p-6 text-center text-[var(--muted-foreground)]">没有匹配当前筛选条件的提交记录</div>` : laidOut.map(item => {
+        const r = item.row, isSel = selectedCommit && r.hash === selectedCommit.hash, isCmp = compareCommit && r.hash === compareCommit.hash;
+        const pills = (r.refs || []).filter(rf => gs.showRemotes || rf.type !== 'remote').map(rf => {
+          const cls = rf.type === 'head' ? 'pill-head font-semibold' : rf.type === 'local' ? 'pill-local' : rf.type === 'remote' ? 'pill-remote' : rf.type === 'tag' ? 'pill-tag' : 'pill-stash';
+          const prefix = rf.type === 'tag' ? '🏷 ' : rf.type === 'stash' ? '▤ ' : rf.type === 'head' ? '● ' : '';
+          return `<span class="inline-flex items-center px-1.5 h-5 rounded mono shrink-0 ${cls}">${prefix}${esc(rf.name)}</span>`;
+        }).join('');
+        return `<div data-commit-row="${esc(r.hash)}" class="h-7 px-2 flex items-center border-b border-[var(--border)]/45 cursor-pointer ${isSel ? 'row-selected' : isCmp ? 'row-compare' : 'row-hover'}"><div style="width:${graphColW}px" class="shrink-0 flex items-center overflow-hidden">${renderGraphCellSvg(item, maxLane)}</div><div class="flex-1 min-w-0 px-2 flex items-center gap-1.5 overflow-hidden">${pills}<span class="truncate ${r.isUncommitted ? 'italic text-[var(--warning)] font-medium' : 'text-[var(--foreground)]'}">${esc(r.message)}</span></div><div class="w-24 shrink-0 hidden sm:block text-[var(--muted-foreground)] truncate">${esc(r.date)}</div><div class="w-20 shrink-0 hidden md:block text-[var(--muted-foreground)] truncate">${esc(r.author)}</div><div class="w-20 shrink-0 text-right mono text-[var(--muted-foreground)]">${r.isUncommitted ? 'WORK' : esc(r.hash)}</div></div>`;
+      }).join('')}</div></div>`;
+
+      const inspectorHtml = gs.inspectorOpen && selectedCommit ? buildInspectorHtml(repo, gs, selectedCommit, compareCommit) : '';
+      return `${toolbar}<div class="flex-1 min-h-0 flex ${gs.inspectorPos === 'right' ? 'flex-row' : 'flex-col'} overflow-hidden">${tableHtml}${inspectorHtml}</div>`;
+    }
+
+    function buildInspectorHtml(repo, gs, commit, compareCommit) {
+      const files = compareCommit ? [...commit.files, ...compareCommit.files.filter(f => !commit.files.some(x => x.path === f.path))] : (commit.files || []);
+      const safeIdx = Math.min(gs.selectedFileIdx, Math.max(0, files.length - 1));
+      const activeFile = files[safeIdx] || null, isRight = gs.inspectorPos === 'right';
+      const statusBadge = (s) => `<span class="mono font-bold w-4 shrink-0 ${({M:'text-[var(--warning)]',A:'text-[var(--success)]',D:'text-[var(--error)]',R:'text-[var(--primary)]'})[s] || ''}">${esc(s)}</span>`;
+      const renderDiffBody = (file) => {
+        if (!file) return `<div class="p-4 text-[var(--muted-foreground)]">选择文件查看 Diff</div>`;
+        if (gs.diffMode === 'inline') return file.diff.map(line => line.type === 'hunk' ? `<div class="px-2 py-0.5 mono diff-hunk">${esc(line.text)}</div>` : `<div class="flex mono leading-5 ${line.type === 'add' ? 'diff-add' : line.type === 'del' ? 'diff-del' : ''}"><span class="w-9 shrink-0 text-right pr-1.5 text-[var(--muted-foreground)] border-r border-[var(--border)]/50">${line.o ?? ''}</span><span class="w-9 shrink-0 text-right pr-1.5 text-[var(--muted-foreground)] border-r border-[var(--border)]/50">${line.n ?? ''}</span><span class="w-5 shrink-0 text-center ${line.type === 'add' ? 'text-[var(--success)]' : line.type === 'del' ? 'text-[var(--error)]' : 'text-[var(--muted-foreground)]'}">${line.type === 'add' ? '+' : line.type === 'del' ? '-' : ' '}</span><pre class="flex-1 m-0 pr-2 whitespace-pre overflow-x-auto">${esc(line.text)}</pre></div>`).join('');
+        return file.diff.map(line => line.type === 'hunk' ? `<div class="px-2 py-0.5 mono diff-hunk">${esc(line.text)}</div>` : `<div class="grid grid-cols-2 mono leading-5 border-b border-[var(--border)]/20"><div class="flex min-w-0 border-r border-[var(--border)]/60 ${line.type === 'del' ? 'diff-del' : ''}"><span class="w-8 shrink-0 text-right pr-1.5 text-[var(--muted-foreground)]">${line.type === 'add' ? '' : (line.o ?? '')}</span><pre class="flex-1 m-0 px-1.5 whitespace-pre overflow-hidden text-ellipsis">${esc(line.type === 'add' ? '' : line.text)}</pre></div><div class="flex min-w-0 ${line.type === 'add' ? 'diff-add' : ''}"><span class="w-8 shrink-0 text-right pr-1.5 text-[var(--muted-foreground)]">${line.type === 'del' ? '' : (line.n ?? '')}</span><pre class="flex-1 m-0 px-1.5 whitespace-pre overflow-hidden text-ellipsis">${esc(line.type === 'del' ? '' : line.text)}</pre></div></div>`).join('');
+      };
+      return `<section style="${isRight ? 'width: 48%; min-width: 320px;' : 'height: 46%; min-height: 210px;'}" class="shrink-0 ${isRight ? 'border-l' : 'border-t'} border-[var(--border)] bg-[var(--card)]/35 flex flex-col overflow-hidden"><div class="h-8 shrink-0 bg-[var(--sidebar)] border-b border-[var(--border)] px-2.5 flex items-center justify-between gap-2"><div class="flex items-center gap-2 min-w-0 truncate">${compareCommit ? `<span class="px-1.5 py-0.5 rounded bg-[var(--warning)]/20 text-[var(--warning)] font-medium">Compare</span><span class="mono font-medium">${esc(commit.hash)} ↔ ${esc(compareCommit.hash)}</span>` : `<span class="mono font-semibold text-[var(--primary)]">${commit.hash === 'UNCOMMITTED' ? 'Working Tree' : esc(commit.hash)}</span><span class="truncate font-medium">${esc(commit.message)}</span>`}</div><div class="flex items-center gap-1.5 shrink-0"><button data-diff-mode="inline" class="px-2 py-0.5 rounded border ${gs.diffMode === 'inline' ? 'bg-[var(--primary)] text-[var(--primary-foreground)] border-[var(--primary)]' : 'border-[var(--border)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]'}">Inline</button><button data-diff-mode="side_by_side" class="px-2 py-0.5 rounded border ${gs.diffMode === 'side_by_side' ? 'bg-[var(--primary)] text-[var(--primary-foreground)] border-[var(--primary)]' : 'border-[var(--border)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]'}">并排</button></div></div><div class="flex-1 min-h-0 flex ${isRight ? 'flex-col' : 'flex-row'} overflow-hidden"><div class="${isRight ? 'h-44 border-b' : 'w-72 border-r'} shrink-0 border-[var(--border)] flex flex-col min-h-0 overflow-hidden bg-[var(--sidebar)]/50"><div class="p-2 border-b border-[var(--border)] space-y-1 shrink-0"><div class="flex items-center justify-between gap-2 text-[var(--muted-foreground)]"><span class="truncate">${esc(commit.author)}${commit.email ? ` &lt;${esc(commit.email)}&gt;` : ''}</span><span class="shrink-0">${esc(commit.date)}</span></div><p class="m-0 text-[var(--foreground)] leading-relaxed">${esc(commit.body || commit.message)}</p>${commit.parents?.length ? `<div class="flex items-center gap-1.5 flex-wrap text-[var(--muted-foreground)]"><span>Parents:</span>${commit.parents.map(p => `<button data-jump-parent="${esc(p)}" class="mono px-1 rounded bg-[var(--card)] border border-[var(--border)] text-[var(--link)] hover:border-[var(--primary)]">${esc(p)}</button>`).join('')}</div>` : ''}</div><div class="px-2 py-1 text-[var(--muted-foreground)] font-medium flex items-center justify-between border-b border-[var(--border)]/60 shrink-0"><span>变动文件 (${files.length})</span><span class="mono">只读审阅</span></div><div class="flex-1 min-h-0 overflow-y-auto thin-scroll p-1 space-y-0.5">${files.map((f, idx) => `<div data-select-file="${idx}" class="group rounded px-1.5 py-1 cursor-pointer flex items-center gap-1.5 ${idx === safeIdx ? 'row-selected' : 'row-hover'}">${statusBadge(f.status)}<span class="flex-1 min-w-0 truncate mono" title="${esc(f.path)}">${esc(f.path)}</span><span class="mono text-[var(--success)]">+${f.add}</span><span class="mono text-[var(--error)]">-${f.del}</span><button data-file-history="${esc(f.path)}" title="筛选此文件的提交历史" class="opacity-0 group-hover:opacity-100 px-1 rounded border border-[var(--border)] bg-[var(--background)] hover:border-[var(--primary)]">史</button>${f.docPath ? `<button data-edit-file="${esc(f.docPath)}" title="在编辑器中打开当前工作区文件" class="opacity-0 group-hover:opacity-100 px-1 rounded border border-[var(--border)] bg-[var(--background)] hover:border-[var(--primary)]">编</button>` : ''}</div>`).join('')}</div></div><div class="flex-1 min-w-0 min-h-0 flex flex-col overflow-hidden bg-[var(--background)]">${activeFile ? `<div class="h-7 shrink-0 px-2.5 border-b border-[var(--border)] bg-[var(--card)]/40 flex items-center justify-between gap-2"><span class="mono font-medium truncate">${esc(activeFile.path)}</span><div class="flex items-center gap-1.5 shrink-0"><button data-file-history="${esc(activeFile.path)}" class="px-2 py-0.5 rounded border border-[var(--border)] bg-[var(--background)] hover:border-[var(--primary)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]">文件历史</button>${activeFile.docPath ? `<button data-edit-file="${esc(activeFile.docPath)}" class="px-2 py-0.5 rounded border border-[var(--border)] bg-[var(--background)] hover:border-[var(--primary)] text-[var(--foreground)]">打开编辑</button>` : ''}</div></div>` : ''}<div class="flex-1 min-h-0 overflow-auto thin-scroll select-text">${renderDiffBody(activeFile)}</div></div></div></section>`;
+    }
+
+    function bindGitGraphEvents(container, paneKey, repoId) {
+      const gs = getGraphState(repoId);
+      container.querySelector('[data-g-repo]')?.addEventListener('change', (e) => switchGraphTabRepo(paneKey, repoId, e.target.value));
+      container.querySelector('[data-g-branch]')?.addEventListener('change', (e) => { gs.branchFilter = e.target.value; renderPanes(); });
+      container.querySelector('[data-g-remotes]')?.addEventListener('change', (e) => { gs.showRemotes = e.target.checked; renderPanes(); });
+      container.querySelector('[data-g-search]')?.addEventListener('input', (e) => {
+        const pos = e.target.selectionStart; gs.searchQuery = e.target.value; renderPanes();
+        const next = document.getElementById(paneKey === 'left' ? 'paneLeft' : 'paneRight').querySelector('[data-g-search]');
+        if (next) { next.focus(); next.setSelectionRange(pos, pos); }
+      });
+      container.querySelector('[data-g-clear-search]')?.addEventListener('click', () => { gs.searchQuery = ''; renderPanes(); });
+      container.querySelector('[data-g-clear-path]')?.addEventListener('click', () => { gs.pathFilter = null; renderPanes(); });
+      container.querySelector('[data-g-clear-compare]')?.addEventListener('click', () => { gs.compareHash = null; renderPanes(); });
+      container.querySelector('[data-g-pos]')?.addEventListener('click', () => { gs.inspectorPos = gs.inspectorPos === 'bottom' ? 'right' : 'bottom'; renderPanes(); });
+      container.querySelector('[data-g-toggle-insp]')?.addEventListener('click', () => { gs.inspectorOpen = !gs.inspectorOpen; renderPanes(); });
+      container.querySelectorAll('[data-commit-row]').forEach(rowEl => rowEl.addEventListener('click', (e) => {
+        const hash = rowEl.dataset.commitRow; state.activePane = paneKey;
+        if (e.shiftKey && gs.selectedHash && gs.selectedHash !== hash) { gs.compareHash = hash; gs.inspectorOpen = true; showToast(`对比提交: ${gs.selectedHash} ↔ ${hash}`); }
+        else { gs.selectedHash = hash; gs.compareHash = null; gs.selectedFileIdx = 0; gs.inspectorOpen = true; }
+        renderPanes();
+      }));
+      container.querySelectorAll('[data-diff-mode]').forEach(btn => btn.addEventListener('click', () => { gs.diffMode = btn.dataset.diffMode; renderPanes(); }));
+      container.querySelectorAll('[data-select-file]').forEach(el => el.addEventListener('click', (e) => { if (e.target.closest('[data-file-history]') || e.target.closest('[data-edit-file]')) return; gs.selectedFileIdx = Number(el.dataset.selectFile); renderPanes(); }));
+      container.querySelectorAll('[data-jump-parent]').forEach(btn => btn.addEventListener('click', () => { gs.selectedHash = btn.dataset.jumpParent; gs.compareHash = null; gs.selectedFileIdx = 0; renderPanes(); }));
+      container.querySelectorAll('[data-file-history]').forEach(btn => btn.addEventListener('click', (e) => { e.stopPropagation(); gs.pathFilter = btn.dataset.fileHistory; showToast(`已筛选单文件历史: ${gs.pathFilter}`); renderPanes(); }));
+      container.querySelectorAll('[data-edit-file]').forEach(btn => btn.addEventListener('click', (e) => { e.stopPropagation(); openDoc(btn.dataset.editFile, paneKey === 'left' ? 'right' : 'left', 'edit'); }));
+    }
+
+    function buildDocViewHtml(paneKey, docPath) {
+      const doc = DOCS[docPath], ds = getDocState(docPath), isMd = doc.lang === 'markdown', isDirty = ds.draft !== ds.saved, lines = ds.draft.split('\n');
+      const toolbar = `<div class="shrink-0 bg-[var(--card)]/55 border-b border-[var(--border)] px-2.5 py-1.5 flex flex-wrap items-center justify-between gap-2"><div class="flex items-center gap-2 min-w-0"><span class="mono text-[var(--muted-foreground)] truncate">${esc(docPath)}</span><span class="px-1.5 py-0.5 rounded bg-[var(--card)] border border-[var(--border)] mono text-[var(--muted-foreground)]">${esc(doc.lang)}</span>${doc.repoId ? `<button data-doc-open-graph="${esc(doc.repoId)}" title="打开此文件所属仓库的 Git Graph" class="px-1.5 py-0.5 rounded repo-pill-idle mono">⎇ ${esc(REPOS[doc.repoId].name)}</button>` : ''}${ds.highlightLine ? `<span class="px-1.5 py-0.5 rounded bg-[var(--primary)]/15 text-[var(--foreground)] mono">Ln ${ds.highlightLine}</span>` : ''}${isDirty ? `<span class="text-[var(--warning)] font-medium">未保存</span>` : `<span class="text-[var(--muted-foreground)]">已保存</span>`}</div><div class="flex items-center gap-1.5 shrink-0">${isMd ? `<div class="inline-flex rounded border border-[var(--border)] overflow-hidden"><button data-doc-mode="preview" class="px-2 py-0.5 ${ds.mode === 'preview' ? 'bg-[var(--primary)] text-[var(--primary-foreground)]' : 'bg-[var(--background)] text-[var(--muted-foreground)]'}">基础预览</button><button data-doc-mode="edit" class="px-2 py-0.5 ${ds.mode === 'edit' ? 'bg-[var(--primary)] text-[var(--primary-foreground)]' : 'bg-[var(--background)] text-[var(--muted-foreground)]'}">源码编辑</button></div>` : ''}${ds.mode === 'edit' ? `<button data-doc-find class="h-6 px-2 rounded border border-[var(--border)] bg-[var(--background)] hover:border-[var(--primary)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]">查找/替换</button><button data-doc-save class="h-6 px-2 rounded border ${isDirty ? 'bg-[var(--primary)] text-[var(--primary-foreground)] border-[var(--primary)]' : 'border-[var(--border)] bg-[var(--background)] text-[var(--muted-foreground)]'}">保存 Ctrl+S</button>` : ''}</div></div>`;
+      const findBar = ds.mode === 'edit' && ds.findOpen ? `<div class="shrink-0 bg-[var(--sidebar)] border-b border-[var(--border)] px-2.5 py-1.5 flex flex-wrap items-center gap-2"><input data-find-input type="text" value="${esc(ds.findQuery)}" placeholder="查找关键字..." class="h-6 w-40 px-2 rounded bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)] outline-none focus:border-[var(--primary)]" /><input data-replace-input type="text" value="${esc(ds.replaceQuery)}" placeholder="替换为..." class="h-6 w-40 px-2 rounded bg-[var(--background)] border border-[var(--border)] text-[var(--foreground)] outline-none focus:border-[var(--primary)]" /><button data-do-replace class="h-6 px-2 rounded border border-[var(--border)] bg-[var(--card)] hover:border-[var(--primary)]">全部替换</button><span class="text-[var(--muted-foreground)] mono">${ds.findQuery ? `${ds.draft.split(ds.findQuery).length - 1} 处匹配` : ''}</span><button data-close-find class="ml-auto text-[var(--muted-foreground)] hover:text-[var(--foreground)]">×</button></div>` : '';
+      if (ds.mode === 'preview' && isMd) return `${toolbar}<div class="flex-1 min-h-0 overflow-y-auto thin-scroll p-6 select-text"><article class="md-preview max-w-3xl">${renderBasicMarkdown(ds.draft)}</article></div>`;
+      const gutter = lines.map((_, i) => `<div class="leading-6 text-right pr-2.5 ${ds.highlightLine === i + 1 ? 'line-highlight font-semibold' : 'text-[var(--muted-foreground)]'}">${i + 1}</div>`).join('');
+      return `${toolbar}${findBar}<div class="flex-1 min-h-0 flex overflow-hidden bg-[var(--background)]"><div class="w-11 shrink-0 py-3 bg-[var(--sidebar)]/60 border-r border-[var(--border)] mono select-none overflow-hidden">${gutter}</div><textarea data-doc-textarea spellcheck="false" class="flex-1 min-w-0 min-h-0 p-3 bg-transparent text-[var(--foreground)] mono leading-6 outline-none resize-none overflow-auto thin-scroll select-text">${esc(ds.draft)}</textarea></div>`;
+    }
+
+    function bindDocEvents(container, paneKey, docPath) {
+      const ds = getDocState(docPath);
+      container.querySelector('[data-doc-open-graph]')?.addEventListener('click', (e) => openRepoGraph(e.currentTarget.dataset.docOpenGraph, paneKey === 'left' ? 'right' : 'left'));
+      container.querySelectorAll('[data-doc-mode]').forEach(btn => btn.addEventListener('click', () => { ds.mode = btn.dataset.docMode; renderPanes(); }));
+      container.querySelector('[data-doc-find]')?.addEventListener('click', () => { ds.findOpen = !ds.findOpen; renderPanes(); });
+      container.querySelector('[data-close-find]')?.addEventListener('click', () => { ds.findOpen = false; renderPanes(); });
+      container.querySelector('[data-find-input]')?.addEventListener('input', (e) => {
+        const pos = e.target.selectionStart; ds.findQuery = e.target.value; renderPanes();
+        const next = document.getElementById(paneKey === 'left' ? 'paneLeft' : 'paneRight').querySelector('[data-find-input]');
+        if (next) { next.focus(); next.setSelectionRange(pos, pos); }
+      });
+      container.querySelector('[data-replace-input]')?.addEventListener('input', (e) => { ds.replaceQuery = e.target.value; });
+      container.querySelector('[data-do-replace]')?.addEventListener('click', () => { if (!ds.findQuery) return; const count = ds.draft.split(ds.findQuery).length - 1; ds.draft = ds.draft.split(ds.findQuery).join(ds.replaceQuery); showToast(`已替换 ${count} 处`); renderAll(); });
+      container.querySelector('[data-doc-save]')?.addEventListener('click', () => { ds.saved = ds.draft; showToast(`已保存 ${DOCS[docPath].title}`); renderAll(); });
+      const ta = container.querySelector('[data-doc-textarea]');
+      ta?.addEventListener('input', (e) => {
+        ds.draft = e.target.value;
+        document.getElementById('statusActiveInfo').textContent = `${DOCS[docPath].title} · ${ds.draft.split('\n').length} 行${ds.draft !== ds.saved ? ' · 未保存' : ''}`;
+        if (state.sidebarView === 'search') renderContentSearchPanel();
+      });
+      ta?.addEventListener('keydown', (e) => {
+        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); ds.saved = ds.draft; showToast(`已保存 ${DOCS[docPath].title}`); renderAll(); }
+        else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'f') { e.preventDefault(); ds.findOpen = true; renderPanes(); }
+      });
+    }
+
+    function openQuickFilePalette() {
+      state.palette = { open: true, query: '' };
+      document.getElementById('paletteOverlay').classList.remove('hidden');
+      const input = document.getElementById('paletteInput'); input.value = '';
+      renderPaletteResults(); setTimeout(() => input.focus(), 10);
+    }
+    function closePalette() { state.palette.open = false; document.getElementById('paletteOverlay').classList.add('hidden'); }
+    function renderPaletteResults() {
+      const ws = WORKSPACES.find(w => w.id === state.activeWorkspaceId), q = state.palette.query.trim().toLowerCase(), box = document.getElementById('paletteResults');
+      const files = collectWorkspaceFiles(ws).filter(f => !q || f.path.toLowerCase().includes(q));
+      document.getElementById('paletteCount').textContent = `${files.length} 个文件`;
+      box.innerHTML = files.map(f => `<div data-pal-file="${esc(f.path)}" class="group px-2.5 py-2 rounded row-hover cursor-pointer flex items-center justify-between gap-2"><div class="min-w-0 flex items-center gap-2"><span class="font-medium text-[var(--foreground)]">${esc(f.name)}</span><span class="mono text-[var(--muted-foreground)] truncate">${esc(f.path)}</span></div><div class="flex items-center gap-1.5 shrink-0">${f.repoId ? `<span class="px-1.5 py-0.5 rounded bg-[var(--sidebar)] border border-[var(--border)] mono text-[var(--muted-foreground)]">${esc(f.repoId)}</span>` : `<span class="px-1.5 py-0.5 rounded bg-[var(--sidebar)] border border-[var(--border)] text-[var(--muted-foreground)]">共享文档</span>`}<button data-pal-split-file="${esc(f.path)}" class="px-1.5 py-0.5 rounded border border-[var(--border)] bg-[var(--background)] hover:border-[var(--primary)]">◫</button></div></div>`).join('') || `<div class="p-4 text-center text-[var(--muted-foreground)]">未找到匹配文件</div>`;
+      box.querySelectorAll('[data-pal-file]').forEach(el => el.addEventListener('click', (e) => { if (e.target.closest('[data-pal-split-file]')) return; openDoc(el.dataset.palFile, state.activePane); closePalette(); }));
+      box.querySelectorAll('[data-pal-split-file]').forEach(btn => btn.addEventListener('click', (e) => { e.stopPropagation(); openDoc(btn.dataset.palSplitFile, 'right'); closePalette(); }));
+    }
+
+    function renderAll() {
+      renderHeaderControls(); renderRail(); renderSidebar(); renderPanes();
+      const ws = WORKSPACES.find(w => w.id === state.activeWorkspaceId);
+      const totalCommits = ws.repos.reduce((s, r) => s + REPOS[r].commits.length, 0);
+      document.getElementById('statusActiveInfo').textContent = `${ws.name} · ${ws.repos.length} 仓 · ${totalCommits} 条示例提交`;
+    }
+
+    function toggleSplitPane() {
+      state.splitOpen = !state.splitOpen;
+      if (state.splitOpen && state.panes.right.tabs.length === 0) {
+        const ws = WORKSPACES.find(w => w.id === state.activeWorkspaceId);
+        const fallbackRepo = ws.repos[1] || ws.repos[0];
+        state.panes.right.tabs.push({ id: `graph:${fallbackRepo}`, type: 'graph', repoId: fallbackRepo, title: REPOS[fallbackRepo].name });
+        state.panes.right.activeTabId = `graph:${fallbackRepo}`;
+      }
+      renderAll();
+    }
+
+    document.getElementById('toggleThemeBtn').addEventListener('click', () => {
+      document.documentElement.classList.toggle('light'); document.documentElement.classList.toggle('dark');
+    });
+    document.getElementById('toggleSidebarBtn').addEventListener('click', () => { state.sidebarOpen = !state.sidebarOpen; renderHeaderControls(); renderSidebar(); });
+    document.getElementById('backToFilesBtn').addEventListener('click', () => { state.sidebarView = 'files'; renderHeaderControls(); renderSidebar(); });
+    document.getElementById('toggleSearchReplaceBtn').addEventListener('click', () => { state.wsSearch.replaceOpen = !state.wsSearch.replaceOpen; renderContentSearchPanel(); });
+    document.getElementById('toggleSearchFilterBtn').addEventListener('click', () => { state.wsSearch.filterOpen = !state.wsSearch.filterOpen; renderContentSearchPanel(); });
+    document.getElementById('wsSearchInput').addEventListener('input', (e) => { state.wsSearch.query = e.target.value; renderContentSearchPanel(); });
+    document.getElementById('wsReplaceInput').addEventListener('input', (e) => { state.wsSearch.replace = e.target.value; });
+    document.getElementById('wsIncludeInput').addEventListener('input', (e) => { state.wsSearch.include = e.target.value; renderContentSearchPanel(); });
+    document.getElementById('wsExcludeInput').addEventListener('input', (e) => { state.wsSearch.exclude = e.target.value; renderContentSearchPanel(); });
+    document.getElementById('optCaseBtn').addEventListener('click', () => { state.wsSearch.caseSensitive = !state.wsSearch.caseSensitive; renderContentSearchPanel(); });
+    document.getElementById('optWordBtn').addEventListener('click', () => { state.wsSearch.wholeWord = !state.wsSearch.wholeWord; renderContentSearchPanel(); });
+    document.getElementById('optRegexBtn').addEventListener('click', () => { state.wsSearch.regex = !state.wsSearch.regex; renderContentSearchPanel(); });
+    document.getElementById('wsReplaceAllBtn').addEventListener('click', () => {
+      const { groups } = runWorkspaceContentSearch(), { regex } = buildSearchRegex(state.wsSearch);
+      if (!regex || !groups.length) return;
+      let total = 0;
+      for (const g of groups) { const ds = getDocState(g.file.path); const m = ds.draft.match(regex); if (m) { total += m.length; ds.draft = ds.draft.replace(regex, state.wsSearch.replace); } }
+      showToast(`已在 ${groups.length} 个文件中替换 ${total} 处`); renderAll();
+    });
+
+    document.getElementById('toggleGraphBtn').addEventListener('click', toggleGlobalGraph);
+    document.getElementById('toggleSplitBtn').addEventListener('click', toggleSplitPane);
+    document.getElementById('openConfigBtn').addEventListener('click', () => openDoc('__config__/config.toml', state.activePane, 'edit'));
+    document.getElementById('closePaletteBtn').addEventListener('click', closePalette);
+    document.getElementById('paletteOverlay').addEventListener('click', (e) => { if (e.target.id === 'paletteOverlay') closePalette(); });
+    document.getElementById('paletteInput').addEventListener('input', (e) => { state.palette.query = e.target.value; renderPaletteResults(); });
+    window.addEventListener('keydown', (e) => {
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'p') { e.preventDefault(); openQuickFilePalette(); }
+      else if ((e.ctrlKey || e.metaKey) && e.shiftKey && e.key.toLowerCase() === 'f') { e.preventDefault(); openContentSearch(); }
+      else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'g') { e.preventDefault(); toggleGlobalGraph(); }
+      else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key === '\\') { e.preventDefault(); toggleSplitPane(); }
+      else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'b') { e.preventDefault(); state.sidebarOpen = !state.sidebarOpen; renderHeaderControls(); renderSidebar(); }
+      else if (e.key === 'Escape' && state.palette.open) closePalette();
+    });
+
+    (() => {
+      const divider = document.getElementById('splitDivider'), dock = document.getElementById('dockArea'), left = document.getElementById('paneLeft'), right = document.getElementById('paneRight');
+      let dragging = false;
+      divider.addEventListener('mousedown', (e) => { dragging = true; e.preventDefault(); });
+      window.addEventListener('mousemove', (e) => {
+        if (!dragging) return;
+        const rect = dock.getBoundingClientRect();
+        const pct = Math.min(75, Math.max(25, ((e.clientX - rect.left) / rect.width) * 100));
+        left.style.flex = `0 0 ${pct}%`; right.style.flex = `1 1 ${100 - pct}%`;
+      });
+      window.addEventListener('mouseup', () => { dragging = false; });
+    })();
+
+    renderAll();
+  </script>
+</body>
+</html>

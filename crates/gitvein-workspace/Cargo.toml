@@ -1,0 +1,17 @@
+[package]
+name = "gitvein-workspace"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+async-channel.workspace = true
+notify.workspace = true
+notify-debouncer-mini.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+gitvein-config.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

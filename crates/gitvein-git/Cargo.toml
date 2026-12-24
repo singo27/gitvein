@@ -1,0 +1,18 @@
+[package]
+name = "gitvein-git"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+git-graph-core.workspace = true
+imara-diff.workspace = true
+parking_lot.workspace = true
+serde.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+gitvein-workspace.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+gitvein-config.workspace = true

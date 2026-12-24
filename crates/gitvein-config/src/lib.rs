@@ -1,0 +1,801 @@
+//! Static configuration (`config.toml`), volatile session state (`state.json`),
+//! and VS Code `.code-workspace` (JSON5/JSONC) parsing for GitVein.
+//!
+//! Hard invariant: GitVein never writes configuration or cache files into any
+//! user repository or workspace directory.
+
+use std::collections::{BTreeMap, HashSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use directories::ProjectDirs;
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+pub const CONFIG_VERSION: u32 = 1;
+pub const ENV_CONFIG_PATH: &str = "GITVEIN_CONFIG_PATH";
+
+pub const DEFAULT_EXCLUDE_DIRS: &[&str] = &[
+    ".git",
+    ".hg",
+    ".svn",
+    "node_modules",
+    "target",
+    "dist",
+    "build",
+    "out",
+    ".next",
+    ".nuxt",
+    "vendor",
+    "Pods",
+    "venv",
+    ".venv",
+    "__pycache__",
+    ".gradle",
+    ".idea",
+    ".vscode",
+    ".cache",
+    ".cargo",
+    ".turbo",
+    ".parcel-cache",
+    "coverage",
+    "DerivedData",
+    "tmp",
+];
+
+#[derive(Debug, Error)]
+pub enum ConfigError {
+    #[error("failed to read file {path}: {source}")]
+    ReadFile {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("failed to write file {path}: {source}")]
+    WriteFile {
+        path: PathBuf,
+        #[source]
+        source: std::io::Error,
+    },
+    #[error("failed to parse config TOML at {path}: {source}")]
+    ParseToml {
+        path: PathBuf,
+        #[source]
+        source: toml::de::Error,
+    },
+    #[error("failed to serialize config TOML: {0}")]
+    SerializeToml(#[from] toml::ser::Error),
+    #[error("failed to parse state JSON at {path}: {source}")]
+    ParseJson {
+        path: PathBuf,
+        #[source]
+        source: serde_json::Error,
+    },
+    #[error("failed to serialize state JSON: {0}")]
+    SerializeJson(#[from] serde_json::Error),
+    #[error("failed to parse .code-workspace at {path}: {source}")]
+    ParseCodeWorkspace {
+        path: PathBuf,
+        #[source]
+        source: json5::Error,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ThemeMode {
+    #[default]
+    Dark,
+    Light,
+    System,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum DiffMode {
+    #[default]
+    SideBySide,
+    Inline,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum InspectorPos {
+    #[default]
+    Bottom,
+    Right,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppConfig {
+    pub version: u32,
+    pub ui: UiConfig,
+    pub discovery: DiscoveryConfig,
+    pub git: GitViewConfig,
+    pub workspaces: Vec<WorkspaceConfig>,
+}
+
+impl Default for AppConfig {
+    fn default() -> Self {
+        Self {
+            version: CONFIG_VERSION,
+            ui: UiConfig::default(),
+            discovery: DiscoveryConfig::default(),
+            git: GitViewConfig::default(),
+            workspaces: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UiConfig {
+    pub theme: ThemeMode,
+    pub font_family: Option<String>,
+    pub font_size: f32,
+    pub default_diff_mode: DiffMode,
+    pub default_inspector_pos: InspectorPos,
+    pub sidebar_width: f32,
+}
+
+impl Default for UiConfig {
+    fn default() -> Self {
+        Self {
+            theme: ThemeMode::Dark,
+            font_family: None,
+            font_size: 13.0,
+            default_diff_mode: DiffMode::SideBySide,
+            default_inspector_pos: InspectorPos::Bottom,
+            sidebar_width: 280.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct DiscoveryConfig {
+    pub max_depth: usize,
+    pub max_dirs: usize,
+    pub follow_symlinks: bool,
+    pub exclude_dirs: Vec<String>,
+}
+
+impl Default for DiscoveryConfig {
+    fn default() -> Self {
+        Self {
+            max_depth: 4,
+            max_dirs: 4_000,
+            follow_symlinks: false,
+            exclude_dirs: DEFAULT_EXCLUDE_DIRS.iter().map(|s| (*s).to_string()).collect(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GitViewConfig {
+    pub initial_commit_batch: u32,
+    pub commit_page_size: u32,
+    pub watch_debounce_ms: u64,
+    pub max_diff_file_bytes: usize,
+}
+
+impl Default for GitViewConfig {
+    fn default() -> Self {
+        Self {
+            initial_commit_batch: 500,
+            commit_page_size: 1000,
+            watch_debounce_ms: 250,
+            max_diff_file_bytes: 2 * 1024 * 1024,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WorkspaceConfig {
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub short_label: Option<String>,
+    #[serde(default)]
+    pub roots: Vec<String>,
+    #[serde(default)]
+    pub code_workspace: Option<String>,
+    #[serde(default)]
+    pub max_depth: Option<usize>,
+    #[serde(default)]
+    pub exclude_dirs: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedRoot {
+    pub path: PathBuf,
+    pub display_name: String,
+}
+
+impl WorkspaceConfig {
+    /// Returns the 2-character badge label for the left Workspace Rail.
+    pub fn effective_short_label(&self) -> String {
+        if let Some(label) = &self.short_label {
+            let trimmed = label.trim();
+            if !trimmed.is_empty() {
+                return trimmed.chars().take(2).collect();
+            }
+        }
+        let trimmed = self.name.trim();
+        let label: String = trimmed.chars().take(2).collect();
+        if label.is_empty() {
+            "WS".to_string()
+        } else {
+            label
+        }
+    }
+
+    pub fn effective_max_depth(&self, global: &DiscoveryConfig) -> usize {
+        self.max_depth.unwrap_or(global.max_depth)
+    }
+
+    pub fn effective_exclude_dirs(&self, global: &DiscoveryConfig) -> Vec<String> {
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        for dir in global.exclude_dirs.iter().chain(&self.exclude_dirs) {
+            if seen.insert(dir.clone()) {
+                out.push(dir.clone());
+            }
+        }
+        out
+    }
+
+    /// Primary human-readable path string for the title bar.
+    pub fn display_path(&self) -> String {
+        if let Some(cw) = &self.code_workspace {
+            return cw.clone();
+        }
+        self.roots.first().cloned().unwrap_or_default()
+    }
+
+    /// Resolves and deduplicates all roots from `roots` and `code_workspace`.
+    /// If one root is an ancestor of another (e.g. `.` and `ginko` in a `.code-workspace`),
+    /// only the top-most ancestor is retained so the file tree never duplicates files.
+    pub fn resolve_roots(&self) -> Result<Vec<ResolvedRoot>, ConfigError> {
+        let mut raw_roots: Vec<ResolvedRoot> = Vec::new();
+
+        for root in &self.roots {
+            let expanded = expand_tilde(root);
+            let canonical = canonicalize_or_normalize(&expanded);
+            let display_name = canonical
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| root.clone());
+            raw_roots.push(ResolvedRoot {
+                path: canonical,
+                display_name,
+            });
+        }
+
+        if let Some(cw_raw) = &self.code_workspace {
+            let cw_path = expand_tilde(cw_raw);
+            let parsed = parse_code_workspace(&cw_path)?;
+            raw_roots.extend(parsed);
+        }
+
+        Ok(deduplicate_overlapping_roots(raw_roots))
+    }
+}
+
+#[derive(Debug, Deserialize)]
+struct CodeWorkspaceFile {
+    #[serde(default)]
+    folders: Vec<CodeWorkspaceFolder>,
+}
+
+#[derive(Debug, Deserialize)]
+struct CodeWorkspaceFolder {
+    path: String,
+    #[serde(default)]
+    name: Option<String>,
+}
+
+/// Parses a VS Code `.code-workspace` file using `json5` (supporting comments and trailing commas).
+pub fn parse_code_workspace(path: &Path) -> Result<Vec<ResolvedRoot>, ConfigError> {
+    let raw = fs::read_to_string(path).map_err(|source| ConfigError::ReadFile {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    let parsed: CodeWorkspaceFile =
+        json5::from_str(&raw).map_err(|source| ConfigError::ParseCodeWorkspace {
+            path: path.to_path_buf(),
+            source,
+        })?;
+    let base_dir = path.parent().unwrap_or_else(|| Path::new("."));
+    let mut out = Vec::with_capacity(parsed.folders.len());
+    for folder in parsed.folders {
+        let expanded = expand_tilde(&folder.path);
+        let joined = if expanded.is_absolute() {
+            expanded
+        } else {
+            base_dir.join(expanded)
+        };
+        let canonical = canonicalize_or_normalize(&joined);
+        let display_name = folder.name.unwrap_or_else(|| {
+            canonical
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_else(|| folder.path.clone())
+        });
+        out.push(ResolvedRoot {
+            path: canonical,
+            display_name,
+        });
+    }
+    Ok(deduplicate_overlapping_roots(out))
+}
+
+/// Removes exact duplicates and any root that is a strict descendant of another root.
+pub fn deduplicate_overlapping_roots(mut roots: Vec<ResolvedRoot>) -> Vec<ResolvedRoot> {
+    // Sort shortest component count first so ancestors are always kept before descendants.
+    roots.sort_by(|a, b| {
+        a.path
+            .components()
+            .count()
+            .cmp(&b.path.components().count())
+            .then_with(|| a.path.cmp(&b.path))
+    });
+
+    let mut kept: Vec<ResolvedRoot> = Vec::with_capacity(roots.len());
+    for candidate in roots {
+        let covered = kept
+            .iter()
+            .any(|existing| candidate.path == existing.path || candidate.path.starts_with(&existing.path));
+        if !covered {
+            kept.push(candidate);
+        }
+    }
+    kept
+}
+
+/// Expands a leading `~` or `~/` using the current user's home directory.
+pub fn expand_tilde(input: &str) -> PathBuf {
+    expand_tilde_with_home(input, user_home_dir().as_deref())
+}
+
+pub fn expand_tilde_with_home(input: &str, home: Option<&Path>) -> PathBuf {
+    if input == "~" {
+        if let Some(h) = home {
+            return h.to_path_buf();
+        }
+    } else if let Some(rest) = input.strip_prefix("~/").or_else(|| input.strip_prefix("~\\")) {
+        if let Some(h) = home {
+            return h.join(rest);
+        }
+    }
+    PathBuf::from(input)
+}
+
+fn user_home_dir() -> Option<PathBuf> {
+    directories::BaseDirs::new().map(|b| b.home_dir().to_path_buf())
+}
+
+fn canonicalize_or_normalize(path: &Path) -> PathBuf {
+    fs::canonicalize(path).unwrap_or_else(|_| lexical_normalize(path))
+}
+
+fn lexical_normalize(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                out.pop();
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
+}
+
+/// Resolves the path to `config.toml` according to SDD-01 priority rules.
+pub fn resolve_config_path() -> PathBuf {
+    resolve_config_path_with_env(
+        std::env::var_os(ENV_CONFIG_PATH).map(PathBuf::from),
+        std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from),
+    )
+}
+
+pub fn resolve_config_path_with_env(
+    env_override: Option<PathBuf>,
+    xdg_config_home: Option<PathBuf>,
+) -> PathBuf {
+    if let Some(override_path) = env_override {
+        if !override_path.as_os_str().is_empty() {
+            let s = override_path.to_string_lossy();
+            return expand_tilde(&s);
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    {
+        if let Some(xdg) = xdg_config_home {
+            if !xdg.as_os_str().is_empty() {
+                return xdg.join("gitvein").join("config.toml");
+            }
+        }
+        if let Some(home) = user_home_dir() {
+            return home.join(".config").join("gitvein").join("config.toml");
+        }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    let _ = xdg_config_home;
+
+    if let Some(proj) = ProjectDirs::from("", "", "gitvein") {
+        return proj.config_dir().join("config.toml");
+    }
+
+    PathBuf::from("config.toml")
+}
+
+/// Resolves the path to volatile session state `state.json`.
+pub fn resolve_state_path() -> PathBuf {
+    resolve_state_path_with_env(std::env::var_os("XDG_STATE_HOME").map(PathBuf::from))
+}
+
+pub fn resolve_state_path_with_env(xdg_state_home: Option<PathBuf>) -> PathBuf {
+    #[cfg(target_os = "linux")]
+    {
+        if let Some(xdg) = xdg_state_home {
+            if !xdg.as_os_str().is_empty() {
+                return xdg.join("gitvein").join("state.json");
+            }
+        }
+        if let Some(home) = user_home_dir() {
+            return home
+                .join(".local")
+                .join("state")
+                .join("gitvein")
+                .join("state.json");
+        }
+    }
+
+    #[cfg(not(target_os = "linux"))]
+    let _ = xdg_state_home;
+
+    if let Some(proj) = ProjectDirs::from("", "", "gitvein") {
+        if let Some(state_dir) = proj.state_dir() {
+            return state_dir.join("state.json");
+        }
+        return proj.data_local_dir().join("state.json");
+    }
+
+    PathBuf::from("state.json")
+}
+
+/// Loads `config.toml` from `path`. If it does not exist, generates a clean default
+/// `config.toml` (without touching any business repositories) and returns it.
+pub fn load_or_init_config(path: &Path) -> Result<AppConfig, ConfigError> {
+    if !path.exists() {
+        let default_cfg = AppConfig::default();
+        let rendered = render_default_config_toml(&default_cfg)?;
+        write_file_atomic_preserving_symlink(path, rendered.as_bytes())?;
+        return Ok(default_cfg);
+    }
+    load_config(path)
+}
+
+pub fn load_config(path: &Path) -> Result<AppConfig, ConfigError> {
+    let raw = fs::read_to_string(path).map_err(|source| ConfigError::ReadFile {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    let cfg: AppConfig = toml::from_str(&raw).map_err(|source| ConfigError::ParseToml {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    Ok(cfg)
+}
+
+pub fn save_config(path: &Path, config: &AppConfig) -> Result<(), ConfigError> {
+    let serialized = toml::to_string_pretty(config)?;
+    write_file_atomic_preserving_symlink(path, serialized.as_bytes())
+}
+
+fn render_default_config_toml(config: &AppConfig) -> Result<String, ConfigError> {
+    let body = toml::to_string_pretty(config)?;
+    Ok(format!(
+        "# GitVein configuration (supports symlinking to e.g. ~/Share/lib/gitvein/config.toml)\n\
+         # Example workspace entries:\n\
+         #\n\
+         # [[workspaces]]\n\
+         # id = \"my-ws\"\n\
+         # name = \"My Workspace\"\n\
+         # roots = [\"~/projects/my-ws\"]\n\
+         # exclude_dirs = [\"dev-data\", \"logs\"]\n\
+         #\n\
+         # [[workspaces]]\n\
+         # id = \"code-ws\"\n\
+         # name = \"Code Workspace\"\n\
+         # code_workspace = \"~/projects/app.code-workspace\"\n\n\
+         {body}"
+    ))
+}
+
+/* ---------- Volatile session state (`state.json`) ---------- */
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct WindowBoundsState {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    #[serde(default)]
+    pub maximized: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum PersistedTab {
+    GitGraph { repo_id: String },
+    Document { path: PathBuf },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct WorkspaceSessionState {
+    pub last_repo_id: Option<String>,
+    pub split_open: bool,
+    pub active_pane: String,
+    pub left_tabs: Vec<PersistedTab>,
+    pub left_active_tab: Option<usize>,
+    pub right_tabs: Vec<PersistedTab>,
+    pub right_active_tab: Option<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppSessionState {
+    pub version: u32,
+    pub window_bounds: Option<WindowBoundsState>,
+    pub active_workspace_id: Option<String>,
+    pub sidebar_open: bool,
+    pub sidebar_width: Option<f32>,
+    pub workspace_states: BTreeMap<String, WorkspaceSessionState>,
+}
+
+impl Default for AppSessionState {
+    fn default() -> Self {
+        Self {
+            version: CONFIG_VERSION,
+            window_bounds: None,
+            active_workspace_id: None,
+            sidebar_open: true,
+            sidebar_width: None,
+            workspace_states: BTreeMap::new(),
+        }
+    }
+}
+
+pub fn load_session_state(path: &Path) -> Result<AppSessionState, ConfigError> {
+    if !path.exists() {
+        return Ok(AppSessionState::default());
+    }
+    let raw = fs::read_to_string(path).map_err(|source| ConfigError::ReadFile {
+        path: path.to_path_buf(),
+        source,
+    })?;
+    let state: AppSessionState =
+        serde_json::from_str(&raw).map_err(|source| ConfigError::ParseJson {
+            path: path.to_path_buf(),
+            source,
+        })?;
+    Ok(state)
+}
+
+pub fn save_session_state(path: &Path, state: &AppSessionState) -> Result<(), ConfigError> {
+    let serialized = serde_json::to_string_pretty(state)?;
+    write_file_atomic_preserving_symlink(path, serialized.as_bytes())
+}
+
+static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// Atomically writes `bytes` to `path` via a sibling temporary file + `fs::rename`.
+/// If `path` is a symlink, resolves the symlink target first so the symlink itself is never replaced.
+pub fn write_file_atomic_preserving_symlink(path: &Path, bytes: &[u8]) -> Result<(), ConfigError> {
+    let target = match fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+        }
+        _ => path.to_path_buf(),
+    };
+
+    if let Some(parent) = target.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent).map_err(|source| ConfigError::WriteFile {
+                path: target.clone(),
+                source,
+            })?;
+        }
+    }
+
+    let parent = target.parent().unwrap_or_else(|| Path::new("."));
+    let file_name = target
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "gitvein".to_string());
+    let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let tmp_path = parent.join(format!(".{file_name}.tmp.{}.{seq}", std::process::id()));
+
+    fs::write(&tmp_path, bytes).map_err(|source| ConfigError::WriteFile {
+        path: tmp_path.clone(),
+        source,
+    })?;
+
+    if let Err(source) = fs::rename(&tmp_path, &target) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(ConfigError::WriteFile {
+            path: target,
+            source,
+        });
+    }
+
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::tempdir;
+
+    #[test]
+    fn config_toml_roundtrip_and_tilde_expansion() {
+        let dir = tempdir().unwrap();
+        let home = dir.path().join("home");
+        fs::create_dir_all(&home).unwrap();
+
+        assert_eq!(
+            expand_tilde_with_home("~/Share/lib", Some(&home)),
+            home.join("Share/lib")
+        );
+        assert_eq!(expand_tilde_with_home("~", Some(&home)), home);
+        assert_eq!(
+            expand_tilde_with_home("/abs/path", Some(&home)),
+            PathBuf::from("/abs/path")
+        );
+
+        let override_path = dir.path().join("custom/config.toml");
+        assert_eq!(ENV_CONFIG_PATH, "GITVEIN_CONFIG_PATH");
+        assert_eq!(
+            resolve_config_path_with_env(Some(override_path.clone()), None),
+            override_path
+        );
+
+        #[cfg(target_os = "linux")]
+        {
+            let xdg_cfg = dir.path().join("xdg-config");
+            assert_eq!(
+                resolve_config_path_with_env(None, Some(xdg_cfg.clone())),
+                xdg_cfg.join("gitvein").join("config.toml")
+            );
+            let xdg_state = dir.path().join("xdg-state");
+            assert_eq!(
+                resolve_state_path_with_env(Some(xdg_state.clone())),
+                xdg_state.join("gitvein").join("state.json")
+            );
+        }
+
+        // Missing file initializes cleanly with defaults
+        let init_cfg = load_or_init_config(&override_path).unwrap();
+        let raw_init = fs::read_to_string(&override_path).unwrap();
+        assert!(raw_init.contains("# GitVein configuration"));
+        assert_eq!(init_cfg.version, CONFIG_VERSION);
+        assert_eq!(init_cfg.discovery.max_depth, 4);
+        assert!(init_cfg
+            .discovery
+            .exclude_dirs
+            .contains(&"node_modules".to_string()));
+        assert!(override_path.exists());
+
+        // Roundtrip with workspaces
+        let mut cfg = init_cfg;
+        cfg.workspaces.push(WorkspaceConfig {
+            id: "fusion".into(),
+            name: "Fusion".into(),
+            short_label: None,
+            roots: vec!["~/Share/repo/e-commerce/fusion".into()],
+            code_workspace: None,
+            max_depth: Some(5),
+            exclude_dirs: vec!["dev-data".into(), "logs".into()],
+        });
+        save_config(&override_path, &cfg).unwrap();
+        let reloaded = load_config(&override_path).unwrap();
+        assert_eq!(reloaded, cfg);
+        assert_eq!(reloaded.workspaces[0].effective_short_label(), "Fu");
+
+        // Atomic state.json save and load
+        let state_path = dir.path().join("state/state.json");
+        let mut state = AppSessionState {
+            active_workspace_id: Some("fusion".into()),
+            window_bounds: Some(WindowBoundsState {
+                x: 100.0,
+                y: 80.0,
+                width: 1440.0,
+                height: 900.0,
+                maximized: false,
+            }),
+            ..Default::default()
+        };
+        state.workspace_states.insert(
+            "fusion".into(),
+            WorkspaceSessionState {
+                last_repo_id: Some("repo-1".into()),
+                split_open: true,
+                active_pane: "left".into(),
+                left_tabs: vec![PersistedTab::GitGraph {
+                    repo_id: "repo-1".into(),
+                }],
+                left_active_tab: Some(0),
+                right_tabs: vec![PersistedTab::Document {
+                    path: PathBuf::from("/tmp/readme.md"),
+                }],
+                right_active_tab: Some(0),
+            },
+        );
+        save_session_state(&state_path, &state).unwrap();
+        let loaded_state = load_session_state(&state_path).unwrap();
+        assert_eq!(loaded_state, state);
+    }
+
+    #[test]
+    fn code_workspace_jsonc_parsing() {
+        let dir = tempdir().unwrap();
+        let ws_dir = dir.path().join("ginko-workspace");
+        fs::create_dir_all(ws_dir.join("ginko")).unwrap();
+        fs::create_dir_all(ws_dir.join("ginko-plugins")).unwrap();
+        let external_dir = dir.path().join("shared-notes");
+        fs::create_dir_all(&external_dir).unwrap();
+
+        let cw_file = ws_dir.join("ginko.code-workspace");
+        fs::write(
+            &cw_file,
+            r#"{
+                // VS Code workspace with comments & trailing commas
+                "folders": [
+                    { "path": ".", "name": "Root" },
+                    { "path": "ginko" },
+                    { "path": "ginko-plugins", },
+                    { "path": "../shared-notes", "name": "Notes" },
+                ],
+                "settings": { "editor.tabSize": 2, },
+            }"#,
+        )
+        .unwrap();
+
+        let roots = parse_code_workspace(&cw_file).unwrap();
+        // "." covers both "ginko" and "ginko-plugins", so only ws_dir and shared-notes remain
+        assert_eq!(roots.len(), 2);
+        let paths: Vec<PathBuf> = roots.iter().map(|r| r.path.clone()).collect();
+        assert!(paths.contains(&fs::canonicalize(&ws_dir).unwrap()));
+        assert!(paths.contains(&fs::canonicalize(&external_dir).unwrap()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn atomic_write_preserves_symlink() {
+        use std::os::unix::fs::symlink;
+
+        let dir = tempdir().unwrap();
+        let target = dir.path().join("lib/config.toml");
+        fs::create_dir_all(target.parent().unwrap()).unwrap();
+        fs::write(&target, "version = 1\n").unwrap();
+
+        let link = dir.path().join("xdg/config.toml");
+        fs::create_dir_all(link.parent().unwrap()).unwrap();
+        symlink(&target, &link).unwrap();
+
+        write_file_atomic_preserving_symlink(&link, b"version = 1\n# updated\n").unwrap();
+        assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        assert_eq!(fs::read_to_string(&target).unwrap(), "version = 1\n# updated\n");
+    }
+}

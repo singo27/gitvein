@@ -1,0 +1,82 @@
+[workspace]
+resolver = "2"
+members = [
+    "vendor/git-graph-core",
+    "crates/gitvein-config",
+    "crates/gitvein-workspace",
+    "crates/gitvein-git",
+    "crates/gitvein-graph",
+    "crates/gitvein-search",
+    "crates/gitvein-ui",
+    "crates/gitvein-app",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.96"
+license = "Apache-2.0 OR MIT"
+
+[workspace.dependencies]
+# Vendored MIT Git engine
+git-graph-core = { path = "vendor/git-graph-core" }
+
+# Internal workspace crates
+gitvein-config = { path = "crates/gitvein-config" }
+gitvein-workspace = { path = "crates/gitvein-workspace" }
+gitvein-git = { path = "crates/gitvein-git" }
+gitvein-graph = { path = "crates/gitvein-graph" }
+gitvein-search = { path = "crates/gitvein-search" }
+gitvein-ui = { path = "crates/gitvein-ui" }
+
+# Native GUI
+gpui = { version = "=0.3.0", default-features = false, features = ["font-kit", "wayland", "windows-manifest"] }
+gpui_platform = { version = "=0.3.0", default-features = false, features = ["multithreaded", "wayland"] }
+gpui-component = { version = "1.1.0", features = ["syntect"] }
+
+# Git / Diff
+imara-diff = "0.2"
+
+# Search & fuzzy matching
+ignore = "0.4"
+grep-searcher = "0.1"
+grep-regex = "0.1"
+grep-matcher = "0.1"
+nucleo-matcher = "0.3"
+
+# File watching & async channels (no tokio)
+notify = "9.0"
+notify-debouncer-mini = "0.8"
+async-channel = "2"
+
+# Config & serialization
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "0.8"
+json5 = "0.4"
+directories = "6"
+
+# Utilities, errors, logging
+thiserror = "2"
+anyhow = "1"
+regex = "1"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tempfile = "3"
+parking_lot = "0.12"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+
+# Windows mmap commit-limit patches from vscode-git-graph-rs (MIT)
+[patch.crates-io]
+gix-commitgraph = { path = "vendor/gix-patches/gix-commitgraph" }
+gix-index = { path = "vendor/gix-patches/gix-index" }
+
+[profile.dev.package."*"]
+debug = false
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
+panic = "unwind"

@@ -1,0 +1,29 @@
+GitVein — Third-Party Notices and Attribution
+=============================================
+
+This project incorporates and adapts code from the following open-source projects:
+
+1. git-graph-core (from neophack/vscode-git-graph-rs, ./native/core & ./third_party)
+   License: MIT License
+   Copyright (c) 2026 penghongxia
+   Vendored under: vendor/git-graph-core/ (trimmed to remove unused gerrit and JSON-RPC dispatch modules)
+   and vendor/gix-patches/{gix-commitgraph,gix-index}/.
+   See vendor/git-graph-core/LICENSE for the full MIT license text.
+   Note: Only the MIT-licensed Rust native engine (./native/core and ./third_party) is used.
+   No TypeScript/webview code from ./src/ or ./web/ is included.
+
+2. GitHalo (https://github.com/chobitsX/githalo)
+   License: Apache License, Version 2.0
+   Adapted components:
+   - Bounded BFS nested Git repository discovery (originally client/src/nested.rs),
+     extended in crates/gitvein-workspace/src/discovery.rs to include root repositories
+     and continue discovering nested repositories inside parent repositories.
+   - Anti-aliased GPU Canvas commit graph lane & Bezier sprite rendering
+     (originally client/src/ui/graph.rs), split into pure layout logic in
+     crates/gitvein-graph/ and GPUI rendering in crates/gitvein-ui/src/git_graph/graph_canvas.rs.
+   - Linux Wayland/CSD window frame helpers (originally client/src/ui/linux_window.rs),
+     adapted in crates/gitvein-ui/src/linux_window.rs.
+
+3. gpui-component (https://github.com/longbridge/gpui-kit) & GPUI (https://github.com/zed-industries/gpui)
+   License: Apache License, Version 2.0
+   Used as standard Cargo crate dependencies.

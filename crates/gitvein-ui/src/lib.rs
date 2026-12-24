@@ -1,0 +1,92 @@
+//! GPUI + `gpui-component` user interface crate for GitVein.
+
+pub mod editor;
+pub mod git_graph;
+pub mod linux_window;
+pub mod search;
+pub mod theme;
+pub mod workbench;
+
+use gpui::{App, KeyBinding, actions};
+
+actions!(
+    gitvein,
+    [
+        QuickOpenFile,
+        OpenContentSearch,
+        ToggleGitGraph,
+        ToggleSplitPane,
+        ToggleSidebar,
+        CloseActiveTab,
+        SwitchWorkspace1,
+        SwitchWorkspace2,
+        SwitchWorkspace3,
+        SwitchWorkspace4,
+        SwitchWorkspace5,
+        SwitchWorkspace6,
+        SwitchWorkspace7,
+        SwitchWorkspace8,
+        SwitchWorkspace9,
+        SaveDocument,
+        FindInDocument,
+        ReplaceInDocument,
+        ToggleMarkdownMode,
+        FocusGraphFilter,
+        DismissOverlay,
+    ]
+);
+
+/// Registers GitVein global and contextual keybindings (Linux/Windows `ctrl-*` and macOS `cmd-*`).
+pub fn init(cx: &mut App) {
+    cx.bind_keys([
+        // Linux / Windows
+        KeyBinding::new("ctrl-p", QuickOpenFile, None),
+        KeyBinding::new("ctrl-shift-f", OpenContentSearch, None),
+        KeyBinding::new("ctrl-shift-f", OpenContentSearch, Some("Input")),
+        KeyBinding::new("ctrl-g", ToggleGitGraph, None),
+        KeyBinding::new("ctrl-\\", ToggleSplitPane, None),
+        KeyBinding::new("ctrl-b", ToggleSidebar, None),
+        KeyBinding::new("ctrl-w", CloseActiveTab, None),
+        KeyBinding::new("ctrl-1", SwitchWorkspace1, None),
+        KeyBinding::new("ctrl-2", SwitchWorkspace2, None),
+        KeyBinding::new("ctrl-3", SwitchWorkspace3, None),
+        KeyBinding::new("ctrl-4", SwitchWorkspace4, None),
+        KeyBinding::new("ctrl-5", SwitchWorkspace5, None),
+        KeyBinding::new("ctrl-6", SwitchWorkspace6, None),
+        KeyBinding::new("ctrl-7", SwitchWorkspace7, None),
+        KeyBinding::new("ctrl-8", SwitchWorkspace8, None),
+        KeyBinding::new("ctrl-9", SwitchWorkspace9, None),
+        KeyBinding::new("ctrl-s", SaveDocument, None),
+        KeyBinding::new("ctrl-s", SaveDocument, Some("Input")),
+        KeyBinding::new("ctrl-f", FindInDocument, None),
+        KeyBinding::new("ctrl-f", FocusGraphFilter, Some("GitGraph")),
+        KeyBinding::new("ctrl-h", ReplaceInDocument, None),
+        KeyBinding::new("ctrl-shift-v", ToggleMarkdownMode, None),
+        KeyBinding::new("escape", DismissOverlay, None),
+        // macOS
+        KeyBinding::new("cmd-p", QuickOpenFile, None),
+        KeyBinding::new("cmd-shift-f", OpenContentSearch, None),
+        KeyBinding::new("cmd-shift-f", OpenContentSearch, Some("Input")),
+        KeyBinding::new("cmd-g", ToggleGitGraph, None),
+        KeyBinding::new("cmd-\\", ToggleSplitPane, None),
+        KeyBinding::new("cmd-b", ToggleSidebar, None),
+        KeyBinding::new("cmd-w", CloseActiveTab, None),
+        KeyBinding::new("cmd-1", SwitchWorkspace1, None),
+        KeyBinding::new("cmd-2", SwitchWorkspace2, None),
+        KeyBinding::new("cmd-3", SwitchWorkspace3, None),
+        KeyBinding::new("cmd-4", SwitchWorkspace4, None),
+        KeyBinding::new("cmd-5", SwitchWorkspace5, None),
+        KeyBinding::new("cmd-6", SwitchWorkspace6, None),
+        KeyBinding::new("cmd-7", SwitchWorkspace7, None),
+        KeyBinding::new("cmd-8", SwitchWorkspace8, None),
+        KeyBinding::new("cmd-9", SwitchWorkspace9, None),
+        KeyBinding::new("cmd-s", SaveDocument, None),
+        KeyBinding::new("cmd-s", SaveDocument, Some("Input")),
+        KeyBinding::new("cmd-f", FindInDocument, None),
+        KeyBinding::new("cmd-f", FocusGraphFilter, Some("GitGraph")),
+        KeyBinding::new("cmd-alt-f", ReplaceInDocument, None),
+        KeyBinding::new("cmd-shift-v", ToggleMarkdownMode, None),
+    ]);
+}
+
+pub use workbench::WorkbenchWindow;
