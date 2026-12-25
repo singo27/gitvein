@@ -1,0 +1,27 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="232 176 592 672" fill="none">
+  <defs>
+    <mask id="mono-cutouts">
+      <rect x="200" y="160" width="624" height="704" fill="#ffffff"/>
+      <circle cx="374" cy="744" r="22" fill="#000000"/>
+      <circle cx="374" cy="512" r="22" fill="#000000"/>
+      <circle cx="554" cy="512" r="22" fill="#000000"/>
+      <circle cx="698" cy="342" r="21" fill="#000000"/>
+    </mask>
+  </defs>
+  <g mask="url(#mono-cutouts)">
+    <g fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round">
+      <path d="M 374 744 L 374 274" stroke-width="48"/>
+      <path d="M 374 744 C 374 636, 554 624, 554 512" stroke-width="42"/>
+      <path d="M 554 512 C 554 398, 374 386, 374 274" stroke-width="42"/>
+      <path d="M 554 512 C 554 426, 698 430, 698 342" stroke-width="40"/>
+    </g>
+    <g fill="currentColor">
+      <circle cx="374" cy="744" r="48"/>
+      <circle cx="374" cy="512" r="48"/>
+      <circle cx="554" cy="512" r="47"/>
+      <circle cx="698" cy="342" r="45"/>
+      <circle cx="374" cy="274" r="56"/>
+    </g>
+  </g>
+</svg>

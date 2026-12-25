@@ -1927,6 +1927,7 @@ dependencies = [
 name = "gitvein-app"
 version = "0.1.0"
 dependencies = [
+ "embed-resource",
  "gitvein-config",
  "gitvein-ui",
  "gitvein-workspace",

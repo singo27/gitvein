@@ -1,0 +1,190 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024" fill="none">
+  <defs>
+    <clipPath id="gvm-clip">
+      <path d="M 924.00 512.00 L 923.88 627.75 L 923.50 663.85 L 922.88 689.93 L 922.00 711.04 L 920.88 729.05 L 919.50 744.88 L 917.86 759.06 L 915.97 771.95 L 913.82 783.77 L 911.40 794.69 L 908.72 804.82 L 905.77 814.28 L 902.54 823.12 L 899.03 831.41 L 895.23 839.19 L 891.14 846.50 L 886.75 853.38 L 882.04 859.84 L 877.01 865.93 L 871.64 871.64 L 865.93 877.01 L 859.84 882.04 L 853.38 886.75 L 846.50 891.14 L 839.19 895.23 L 831.41 899.03 L 823.12 902.54 L 814.28 905.77 L 804.82 908.72 L 794.69 911.40 L 783.77 913.82 L 771.95 915.97 L 759.06 917.86 L 744.88 919.50 L 729.05 920.88 L 711.04 922.00 L 689.93 922.88 L 663.85 923.50 L 627.75 923.88 L 512.00 924.00 L 396.25 923.88 L 360.15 923.50 L 334.07 922.88 L 312.96 922.00 L 294.95 920.88 L 279.12 919.50 L 264.94 917.86 L 252.05 915.97 L 240.23 913.82 L 229.31 911.40 L 219.18 908.72 L 209.72 905.77 L 200.88 902.54 L 192.59 899.03 L 184.81 895.23 L 177.50 891.14 L 170.62 886.75 L 164.16 882.04 L 158.07 877.01 L 152.36 871.64 L 146.99 865.93 L 141.96 859.84 L 137.25 853.38 L 132.86 846.50 L 128.77 839.19 L 124.97 831.41 L 121.46 823.12 L 118.23 814.28 L 115.28 804.82 L 112.60 794.69 L 110.18 783.77 L 108.03 771.95 L 106.14 759.06 L 104.50 744.88 L 103.12 729.05 L 102.00 711.04 L 101.12 689.93 L 100.50 663.85 L 100.12 627.75 L 100.00 512.00 L 100.12 396.25 L 100.50 360.15 L 101.12 334.07 L 102.00 312.96 L 103.12 294.95 L 104.50 279.12 L 106.14 264.94 L 108.03 252.05 L 110.18 240.23 L 112.60 229.31 L 115.28 219.18 L 118.23 209.72 L 121.46 200.88 L 124.97 192.59 L 128.77 184.81 L 132.86 177.50 L 137.25 170.62 L 141.96 164.16 L 146.99 158.07 L 152.36 152.36 L 158.07 146.99 L 164.16 141.96 L 170.62 137.25 L 177.50 132.86 L 184.81 128.77 L 192.59 124.97 L 200.88 121.46 L 209.72 118.23 L 219.18 115.28 L 229.31 112.60 L 240.23 110.18 L 252.05 108.03 L 264.94 106.14 L 279.12 104.50 L 294.95 103.12 L 312.96 102.00 L 334.07 101.12 L 360.15 100.50 L 396.25 100.12 L 512.00 100.00 L 627.75 100.12 L 663.85 100.50 L 689.93 101.12 L 711.04 102.00 L 729.05 103.12 L 744.88 104.50 L 759.06 106.14 L 771.95 108.03 L 783.77 110.18 L 794.69 112.60 L 804.82 115.28 L 814.28 118.23 L 823.12 121.46 L 831.41 124.97 L 839.19 128.77 L 846.50 132.86 L 853.38 137.25 L 859.84 141.96 L 865.93 146.99 L 871.64 152.36 L 877.01 158.07 L 882.04 164.16 L 886.75 170.62 L 891.14 177.50 L 895.23 184.81 L 899.03 192.59 L 902.54 200.88 L 905.77 209.72 L 908.72 219.18 L 911.40 229.31 L 913.82 240.23 L 915.97 252.05 L 917.86 264.94 L 919.50 279.12 L 920.88 294.95 L 922.00 312.96 L 922.88 334.07 L 923.50 360.15 L 923.88 396.25 Z"/>
+    </clipPath>
+
+    <!-- Obsidian slate tile gradient -->
+    <linearGradient id="gvm-bg" x1="100.0" y1="100.0" x2="924.0" y2="924.0" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#262e42"/>
+      <stop offset="46%" stop-color="#171c27"/>
+      <stop offset="100%" stop-color="#0d1018"/>
+    </linearGradient>
+
+    <!-- Ambient multi-vein internal lighting -->
+    <radialGradient id="gvm-ambient-blue" cx="35%" cy="30%" r="55%">
+      <stop offset="0%" stop-color="#5b9cf6" stop-opacity="0.22"/>
+      <stop offset="60%" stop-color="#5b9cf6" stop-opacity="0.05"/>
+      <stop offset="100%" stop-color="#5b9cf6" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="gvm-ambient-green" cx="56%" cy="54%" r="44%">
+      <stop offset="0%" stop-color="#4cc38a" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#4cc38a" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="gvm-ambient-violet" cx="72%" cy="32%" r="36%">
+      <stop offset="0%" stop-color="#b084f5" stop-opacity="0.14"/>
+      <stop offset="100%" stop-color="#b084f5" stop-opacity="0"/>
+    </radialGradient>
+
+    <!-- Glass-bevel specular rim highlight -->
+    <linearGradient id="gvm-rim" x1="512" y1="100.0" x2="512" y2="924.0" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.28"/>
+      <stop offset="28%" stop-color="#a8c7ff" stop-opacity="0.11"/>
+      <stop offset="75%" stop-color="#ffffff" stop-opacity="0.03"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0.09"/>
+    </linearGradient>
+
+    <!-- Calibrated tile drop shadow -->
+    <filter id="gvm-tile-shadow" x="-18%" y="-18%" width="136%" height="142%">
+      <feDropShadow dx="0" dy="20.0" stdDeviation="22.0" flood-color="#000000" flood-opacity="0.44"/>
+    </filter>
+
+    <!-- Vein conduit gradients -->
+    <linearGradient id="gvm-blue" x1="374" y1="752" x2="374" y2="262" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#3a7ff5"/>
+      <stop offset="52%" stop-color="#5b9cf6"/>
+      <stop offset="100%" stop-color="#8cc4ff"/>
+    </linearGradient>
+    <linearGradient id="gvm-green" x1="374" y1="742" x2="554" y2="274" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2ba36f"/>
+      <stop offset="50%" stop-color="#4cc38a"/>
+      <stop offset="100%" stop-color="#7ae6b5"/>
+    </linearGradient>
+    <linearGradient id="gvm-violet" x1="554" y1="512" x2="698" y2="338" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#8a5bf5"/>
+      <stop offset="55%" stop-color="#b084f5"/>
+      <stop offset="100%" stop-color="#d6bcff"/>
+    </linearGradient>
+    <linearGradient id="gvm-head-ring" x1="374" y1="220" x2="374" y2="328" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#c2e2ff"/>
+      <stop offset="48%" stop-color="#6db0ff"/>
+      <stop offset="100%" stop-color="#468af2"/>
+    </linearGradient>
+    <radialGradient id="gvm-head-halo" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#7ec0ff" stop-opacity="0.48"/>
+      <stop offset="55%" stop-color="#5b9cf6" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#5b9cf6" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="gvm-blue-ring" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#8ac2ff"/>
+      <stop offset="100%" stop-color="#4b8df5"/>
+    </linearGradient>
+    <linearGradient id="gvm-green-ring" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#7be8b6"/>
+      <stop offset="100%" stop-color="#36ae78"/>
+    </linearGradient>
+    <linearGradient id="gvm-violet-ring" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#d9c0ff"/>
+      <stop offset="100%" stop-color="#9665ef"/>
+    </linearGradient>
+    <radialGradient id="gvm-head-core" cx="45%" cy="38%" r="60%">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="70%" stop-color="#e8f2ff"/>
+      <stop offset="100%" stop-color="#c6dfff"/>
+    </radialGradient>
+
+    <!-- Soft recessed elevation shadow under veins -->
+    <filter id="gvm-vein-shadow" x="-25%" y="-25%" width="150%" height="150%">
+      <feDropShadow dx="0" dy="10" stdDeviation="11" flood-color="#05070c" flood-opacity="0.58"/>
+    </filter>
+    <!-- Soft colored vein bloom -->
+    <filter id="gvm-glow-blue" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="14" result="b"/>
+      <feColorMatrix in="b" type="matrix"
+        values="0 0 0 0 0.357
+                0 0 0 0 0.612
+                0 0 0 0 0.965
+                0 0 0 0.42 0"/>
+    </filter>
+    <filter id="gvm-glow-green" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="13" result="b"/>
+      <feColorMatrix in="b" type="matrix"
+        values="0 0 0 0 0.298
+                0 0 0 0 0.765
+                0 0 0 0 0.541
+                0 0 0 0.36 0"/>
+    </filter>
+    <filter id="gvm-glow-violet" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="13" result="b"/>
+      <feColorMatrix in="b" type="matrix"
+        values="0 0 0 0 0.690
+                0 0 0 0 0.518
+                0 0 0 0 0.961
+                0 0 0 0.38 0"/>
+    </filter>
+
+  </defs>
+
+  <!-- Outer elevation shadow -->
+  <path d="M 924.00 512.00 L 923.88 627.75 L 923.50 663.85 L 922.88 689.93 L 922.00 711.04 L 920.88 729.05 L 919.50 744.88 L 917.86 759.06 L 915.97 771.95 L 913.82 783.77 L 911.40 794.69 L 908.72 804.82 L 905.77 814.28 L 902.54 823.12 L 899.03 831.41 L 895.23 839.19 L 891.14 846.50 L 886.75 853.38 L 882.04 859.84 L 877.01 865.93 L 871.64 871.64 L 865.93 877.01 L 859.84 882.04 L 853.38 886.75 L 846.50 891.14 L 839.19 895.23 L 831.41 899.03 L 823.12 902.54 L 814.28 905.77 L 804.82 908.72 L 794.69 911.40 L 783.77 913.82 L 771.95 915.97 L 759.06 917.86 L 744.88 919.50 L 729.05 920.88 L 711.04 922.00 L 689.93 922.88 L 663.85 923.50 L 627.75 923.88 L 512.00 924.00 L 396.25 923.88 L 360.15 923.50 L 334.07 922.88 L 312.96 922.00 L 294.95 920.88 L 279.12 919.50 L 264.94 917.86 L 252.05 915.97 L 240.23 913.82 L 229.31 911.40 L 219.18 908.72 L 209.72 905.77 L 200.88 902.54 L 192.59 899.03 L 184.81 895.23 L 177.50 891.14 L 170.62 886.75 L 164.16 882.04 L 158.07 877.01 L 152.36 871.64 L 146.99 865.93 L 141.96 859.84 L 137.25 853.38 L 132.86 846.50 L 128.77 839.19 L 124.97 831.41 L 121.46 823.12 L 118.23 814.28 L 115.28 804.82 L 112.60 794.69 L 110.18 783.77 L 108.03 771.95 L 106.14 759.06 L 104.50 744.88 L 103.12 729.05 L 102.00 711.04 L 101.12 689.93 L 100.50 663.85 L 100.12 627.75 L 100.00 512.00 L 100.12 396.25 L 100.50 360.15 L 101.12 334.07 L 102.00 312.96 L 103.12 294.95 L 104.50 279.12 L 106.14 264.94 L 108.03 252.05 L 110.18 240.23 L 112.60 229.31 L 115.28 219.18 L 118.23 209.72 L 121.46 200.88 L 124.97 192.59 L 128.77 184.81 L 132.86 177.50 L 137.25 170.62 L 141.96 164.16 L 146.99 158.07 L 152.36 152.36 L 158.07 146.99 L 164.16 141.96 L 170.62 137.25 L 177.50 132.86 L 184.81 128.77 L 192.59 124.97 L 200.88 121.46 L 209.72 118.23 L 219.18 115.28 L 229.31 112.60 L 240.23 110.18 L 252.05 108.03 L 264.94 106.14 L 279.12 104.50 L 294.95 103.12 L 312.96 102.00 L 334.07 101.12 L 360.15 100.50 L 396.25 100.12 L 512.00 100.00 L 627.75 100.12 L 663.85 100.50 L 689.93 101.12 L 711.04 102.00 L 729.05 103.12 L 744.88 104.50 L 759.06 106.14 L 771.95 108.03 L 783.77 110.18 L 794.69 112.60 L 804.82 115.28 L 814.28 118.23 L 823.12 121.46 L 831.41 124.97 L 839.19 128.77 L 846.50 132.86 L 853.38 137.25 L 859.84 141.96 L 865.93 146.99 L 871.64 152.36 L 877.01 158.07 L 882.04 164.16 L 886.75 170.62 L 891.14 177.50 L 895.23 184.81 L 899.03 192.59 L 902.54 200.88 L 905.77 209.72 L 908.72 219.18 L 911.40 229.31 L 913.82 240.23 L 915.97 252.05 L 917.86 264.94 L 919.50 279.12 L 920.88 294.95 L 922.00 312.96 L 922.88 334.07 L 923.50 360.15 L 923.88 396.25 Z" fill="#12151e" filter="url(#gvm-tile-shadow)"/>
+
+  <!-- Clipped tile interior -->
+  <g clip-path="url(#gvm-clip)">
+    <rect x="100.0" y="100.0" width="824.0" height="824.0" fill="url(#gvm-bg)"/>
+    <rect x="100.0" y="100.0" width="824.0" height="824.0" fill="url(#gvm-ambient-blue)"/>
+    <rect x="100.0" y="100.0" width="824.0" height="824.0" fill="url(#gvm-ambient-green)"/>
+    <rect x="100.0" y="100.0" width="824.0" height="824.0" fill="url(#gvm-ambient-violet)"/>
+
+    <g >
+      
+      <!-- Subtle luminous vein aura -->
+      <g fill="none" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M 374 744 L 374 274" stroke="#5b9cf6" stroke-width="46" filter="url(#gvm-glow-blue)"/>
+        <path d="M 374 744 C 374 636, 554 624, 554 512 M 554 512 C 554 398, 374 386, 374 274" stroke="#4cc38a" stroke-width="40" filter="url(#gvm-glow-green)"/>
+        <path d="M 554 512 C 554 426, 698 430, 698 342" stroke="#b084f5" stroke-width="38" filter="url(#gvm-glow-violet)"/>
+      </g>
+      <circle cx="374" cy="274" r="96" fill="url(#gvm-head-halo)"/>
+
+      <!-- Layered vein conduits with recessed drop shadow -->
+      <g fill="none" stroke-linecap="round" stroke-linejoin="round" filter="url(#gvm-vein-shadow)">
+        <!-- Emerald merge loop -->
+        <path d="M 374 744 C 374 636, 554 624, 554 512" stroke="url(#gvm-green)" stroke-width="38"/>
+        <path d="M 554 512 C 554 398, 374 386, 374 274" stroke="url(#gvm-green)" stroke-width="38"/>
+        <!-- Violet feature vein -->
+        <path d="M 554 512 C 554 426, 698 430, 698 342" stroke="url(#gvm-violet)" stroke-width="36"/>
+        <!-- Main sapphire trunk -->
+        <path d="M 374 744 L 374 274" stroke="url(#gvm-blue)" stroke-width="44"/>
+      </g>
+
+      <!-- Delicate luminous inner filament highlight ("vein core") -->
+      <g fill="none" stroke-linecap="round" stroke-linejoin="round" opacity="0.25">
+        <path d="M 374 744 C 374 636, 554 624, 554 512" stroke="#d8ffec" stroke-width="5.5"/>
+        <path d="M 554 512 C 554 398, 374 386, 374 274" stroke="#d8ffec" stroke-width="5.5"/>
+        <path d="M 554 512 C 554 426, 698 430, 698 342" stroke="#f3e8ff" stroke-width="5.0"/>
+        <path d="M 374 744 L 374 274" stroke="#e2f0ff" stroke-width="6.5"/>
+      </g>
+
+      <!-- Commit nodes (subtle separation halo + luminous gradient ring + deep obsidian core) -->
+      <g filter="url(#gvm-vein-shadow)">
+        <!-- Bottom root commit (main) -->
+        <circle cx="374" cy="744" r="48.5" fill="#0d1018" opacity="0.56"/>
+        <circle cx="374" cy="744" r="43" fill="url(#gvm-blue-ring)"/>
+        <circle cx="374" cy="744" r="21" fill="#131722"/>
+
+        <!-- Mid commit (main) -->
+        <circle cx="374" cy="512" r="48.5" fill="#0d1018" opacity="0.56"/>
+        <circle cx="374" cy="512" r="43" fill="url(#gvm-blue-ring)"/>
+        <circle cx="374" cy="512" r="21" fill="#131722"/>
+
+        <!-- Mid branch fork commit (emerald; cleanly anchors emerald + violet junction) -->
+        <circle cx="554" cy="512" r="47.5" fill="#0d1018" opacity="0.56"/>
+        <circle cx="554" cy="512" r="42" fill="url(#gvm-green-ring)"/>
+        <circle cx="554" cy="512" r="20.5" fill="#131722"/>
+
+        <!-- Feature tip commit (violet) -->
+        <circle cx="698" cy="342" r="46.5" fill="#0d1018" opacity="0.56"/>
+        <circle cx="698" cy="342" r="41" fill="url(#gvm-violet-ring)"/>
+        <circle cx="698" cy="342" r="19.5" fill="#161425"/>
+
+        <!-- Active HEAD merge commit (main top - radiant ice-white core) -->
+        <circle cx="374" cy="274" r="58" fill="#0d1018" opacity="0.50"/>
+        <circle cx="374" cy="274" r="52" fill="url(#gvm-head-ring)"/>
+        <circle cx="374" cy="274" r="26" fill="url(#gvm-head-core)"/>
+      </g>
+    </g>
+
+    <!-- Crisp bevel rim -->
+    <path d="M 921.50 512.00 L 921.38 627.04 L 921.00 662.93 L 920.38 688.85 L 919.52 709.84 L 918.40 727.73 L 917.03 743.46 L 915.40 757.56 L 913.52 770.37 L 911.38 782.12 L 908.98 792.97 L 906.32 803.05 L 903.38 812.44 L 900.17 821.23 L 896.68 829.47 L 892.91 837.20 L 888.84 844.47 L 884.47 851.30 L 879.79 857.73 L 874.79 863.78 L 869.46 869.46 L 863.78 874.79 L 857.73 879.79 L 851.30 884.47 L 844.47 888.84 L 837.20 892.91 L 829.47 896.68 L 821.23 900.17 L 812.44 903.38 L 803.05 906.32 L 792.97 908.98 L 782.12 911.38 L 770.37 913.52 L 757.56 915.40 L 743.46 917.03 L 727.73 918.40 L 709.84 919.52 L 688.85 920.38 L 662.93 921.00 L 627.04 921.38 L 512.00 921.50 L 396.96 921.38 L 361.07 921.00 L 335.15 920.38 L 314.16 919.52 L 296.27 918.40 L 280.54 917.03 L 266.44 915.40 L 253.63 913.52 L 241.88 911.38 L 231.03 908.98 L 220.95 906.32 L 211.56 903.38 L 202.77 900.17 L 194.53 896.68 L 186.80 892.91 L 179.53 888.84 L 172.70 884.47 L 166.27 879.79 L 160.22 874.79 L 154.54 869.46 L 149.21 863.78 L 144.21 857.73 L 139.53 851.30 L 135.16 844.47 L 131.09 837.20 L 127.32 829.47 L 123.83 821.23 L 120.62 812.44 L 117.68 803.05 L 115.02 792.97 L 112.62 782.12 L 110.48 770.37 L 108.60 757.56 L 106.97 743.46 L 105.60 727.73 L 104.48 709.84 L 103.62 688.85 L 103.00 662.93 L 102.62 627.04 L 102.50 512.00 L 102.62 396.96 L 103.00 361.07 L 103.62 335.15 L 104.48 314.16 L 105.60 296.27 L 106.97 280.54 L 108.60 266.44 L 110.48 253.63 L 112.62 241.88 L 115.02 231.03 L 117.68 220.95 L 120.62 211.56 L 123.83 202.77 L 127.32 194.53 L 131.09 186.80 L 135.16 179.53 L 139.53 172.70 L 144.21 166.27 L 149.21 160.22 L 154.54 154.54 L 160.22 149.21 L 166.27 144.21 L 172.70 139.53 L 179.53 135.16 L 186.80 131.09 L 194.53 127.32 L 202.77 123.83 L 211.56 120.62 L 220.95 117.68 L 231.03 115.02 L 241.88 112.62 L 253.63 110.48 L 266.44 108.60 L 280.54 106.97 L 296.27 105.60 L 314.16 104.48 L 335.15 103.62 L 361.07 103.00 L 396.96 102.62 L 512.00 102.50 L 627.04 102.62 L 662.93 103.00 L 688.85 103.62 L 709.84 104.48 L 727.73 105.60 L 743.46 106.97 L 757.56 108.60 L 770.37 110.48 L 782.12 112.62 L 792.97 115.02 L 803.05 117.68 L 812.44 120.62 L 821.23 123.83 L 829.47 127.32 L 837.20 131.09 L 844.47 135.16 L 851.30 139.53 L 857.73 144.21 L 863.78 149.21 L 869.46 154.54 L 874.79 160.22 L 879.79 166.27 L 884.47 172.70 L 888.84 179.53 L 892.91 186.80 L 896.68 194.53 L 900.17 202.77 L 903.38 211.56 L 906.32 220.95 L 908.98 231.03 L 911.38 241.88 L 913.52 253.63 L 915.40 266.44 L 917.03 280.54 L 918.40 296.27 L 919.52 314.16 L 920.38 335.15 L 921.00 361.07 L 921.38 396.96 Z" stroke="url(#gvm-rim)" stroke-width="5" fill="none"/>
+  </g>
+</svg>

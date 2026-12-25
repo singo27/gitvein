@@ -1,0 +1,34 @@
+// Windows application icon and version metadata for GitVein.
+// Resource ID 1 is used by Windows Explorer, Taskbar, Alt-Tab, and GPUI's window class.
+// Numeric Win32 constants avoid header-path lookup fragility across MSVC / MinGW toolchains.
+
+1 ICON "GitVein.ico"
+
+1 VERSIONINFO
+FILEVERSION GITVEIN_VER_MAJOR,GITVEIN_VER_MINOR,GITVEIN_VER_PATCH,0
+PRODUCTVERSION GITVEIN_VER_MAJOR,GITVEIN_VER_MINOR,GITVEIN_VER_PATCH,0
+FILEFLAGSMASK 0x3fL
+FILEFLAGS 0x0L
+FILEOS 0x40004L
+FILETYPE 0x1L
+FILESUBTYPE 0x0L
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904B0"
+        BEGIN
+            VALUE "CompanyName", "GitVein Contributors"
+            VALUE "FileDescription", "GitVein — Fast, Read-Only Git Graph & Multi-Workspace Workbench"
+            VALUE "FileVersion", GITVEIN_VER_STR
+            VALUE "InternalName", "gitvein"
+            VALUE "LegalCopyright", "Copyright (c) 2026 GitVein Contributors. Dual-licensed under Apache-2.0 OR MIT."
+            VALUE "OriginalFilename", "gitvein.exe"
+            VALUE "ProductName", "GitVein"
+            VALUE "ProductVersion", GITVEIN_VER_STR
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x0409, 1200
+    END
+END

@@ -3,7 +3,7 @@
 use gitvein_config::WorkspaceConfig;
 use gpui::{
     App, Context, Div, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
-    StatefulInteractiveElement as _, Styled, Window, WindowButton, WindowButtonLayout, div,
+    StatefulInteractiveElement as _, Styled, Window, WindowButton, WindowButtonLayout, div, img,
     prelude::FluentBuilder as _, px, rgb,
 };
 
@@ -43,6 +43,7 @@ impl WorkbenchWindow {
             .is_some_and(PanelEntry::is_graph);
         let is_split = self.dock.group_count(cx) > 1;
 
+        let brand_icon_sz = px(self.appearance.scale(16.0).max(14.0));
         let drag_middle = self.window_frame.drag_region(
             div()
                 .flex_1()
@@ -51,6 +52,11 @@ impl WorkbenchWindow {
                 .flex()
                 .items_center()
                 .gap_1p5()
+                .child(
+                    img(crate::brand::app_icon_small())
+                        .size(brand_icon_sz)
+                        .flex_shrink_0(),
+                )
                 .child(
                     div()
                         .font_weight(gpui::FontWeight::SEMIBOLD)

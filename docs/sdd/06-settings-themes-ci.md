@@ -99,11 +99,14 @@ pub struct UiConfig {
 ## 4. 跨平台资产、打包脚本与 GitHub Actions CI/CD
 
 ### 4.1 资产与打包脚本布局
-- `assets/icon/{generate_icon.swift, GitVein-1024.png, GitVein.icns}`：可复现图标脚本与源/目标图标。
-- `assets/macos/Info.plist.template` & `assets/linux/gitvein.desktop`：平台桌面元数据模板。
+- `assets/icon/`：跨平台可复现软件图标全套资产：
+  - `generate_icons.py`：跨平台图标生成流水线（自动调用 Chrome/Chromium、`resvg` 或 `rsvg-convert`）。
+  - `GitVein.svg`（跨平台紧边距超椭圆主图标）、`GitVein-macos.svg`（macOS HIG 规范内边距主图标）、`GitVein-small.svg`（16–32px 小尺寸光学优化源）、`GitVein-mark.svg`（透明彩色品牌标志）、`GitVein-mono.svg`（`currentColor` 单色模板标志）。
+  - `GitVein-1024.png`、`png/{16,24,32,48,64,128,256,512}x*.png`、`GitVein.icns`（macOS 全尺寸 @1x/@2x 图标集）、`GitVein.ico`（Windows 16–256px 多分辨率图标）。
+- `assets/macos/Info.plist.template`、`assets/linux/gitvein.desktop`、`assets/windows/gitvein.rc`：三平台桌面与可执行资源元数据模板（Windows 构建由 `crates/gitvein-app/build.rs` 通过 `embed-resource` 将 `GitVein.ico` 与版本信息嵌入 `gitvein.exe`）。
 - `scripts/package-macos.sh`：构建 macOS `.app`、执行 ad-hoc 签名（`codesign --force --deep --sign -`）、生成并校验 `.dmg`；支持 `--runtime-shaders`（本地无完整 Xcode 时兜底，GitHub Actions macOS Runner 默认使用自带 Xcode 预编译 Metal shaders）及 `--target <triple>`（支持交叉编译 `x86_64-apple-darwin`）。
-- `scripts/package-linux.sh`：构建 `.tar.gz` 与免外部插件的 `.deb`（基于 `dpkg-deb`）。
-- `scripts/package-windows.ps1`：构建便携 `.zip`。
+- `scripts/package-linux.sh`：构建 `.tar.gz` 与免外部插件的 `.deb`（基于 `dpkg-deb`，完整安装 `hicolor` `16x16`–`512x512` PNG 与 `scalable/apps/gitvein.svg`）。
+- `scripts/package-windows.ps1`：构建内置图标的便携 `.zip`。
 
 ### 4.2 GitHub Actions 工作流
 - `.github/workflows/ci.yml`（Push `main` / PR）：在 `ubuntu-22.04`、`macos-15`、`windows-latest` 上运行 `cargo test --workspace` 与 `cargo clippy --workspace --all-targets -- -D warnings`，配合 `Swatinem/rust-cache@v2`。

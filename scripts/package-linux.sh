@@ -25,7 +25,8 @@ mkdir -p "$STAGE_TAR"
 cp "$BIN_PATH" "$STAGE_TAR/gitvein"
 chmod +x "$STAGE_TAR/gitvein"
 cp "$ROOT_DIR/assets/linux/gitvein.desktop" "$STAGE_TAR/gitvein.desktop"
-cp "$ROOT_DIR/assets/icon/GitVein-1024.png" "$STAGE_TAR/gitvein.png"
+cp "$ROOT_DIR/assets/icon/GitVein.svg" "$STAGE_TAR/gitvein.svg"
+cp "$ROOT_DIR/assets/icon/png/512x512.png" "$STAGE_TAR/gitvein.png"
 cp "$ROOT_DIR/LICENSE" "$ROOT_DIR/NOTICE" "$ROOT_DIR/README.md" "$STAGE_TAR/"
 
 tar -C "$(dirname "$STAGE_TAR")" -czf "$TAR_OUT" "$(basename "$STAGE_TAR")"
@@ -39,13 +40,18 @@ if command -v dpkg-deb >/dev/null 2>&1; then
     "$DEB_ROOT/DEBIAN" \
     "$DEB_ROOT/usr/bin" \
     "$DEB_ROOT/usr/share/applications" \
-    "$DEB_ROOT/usr/share/icons/hicolor/1024x1024/apps" \
+    "$DEB_ROOT/usr/share/icons/hicolor/scalable/apps" \
     "$DEB_ROOT/usr/share/doc/gitvein"
 
   cp "$BIN_PATH" "$DEB_ROOT/usr/bin/gitvein"
   chmod 0755 "$DEB_ROOT/usr/bin/gitvein"
   cp "$ROOT_DIR/assets/linux/gitvein.desktop" "$DEB_ROOT/usr/share/applications/gitvein.desktop"
-  cp "$ROOT_DIR/assets/icon/GitVein-1024.png" "$DEB_ROOT/usr/share/icons/hicolor/1024x1024/apps/gitvein.png"
+  cp "$ROOT_DIR/assets/icon/GitVein.svg" "$DEB_ROOT/usr/share/icons/hicolor/scalable/apps/gitvein.svg"
+  for sz in 16 24 32 48 64 128 256 512; do
+    mkdir -p "$DEB_ROOT/usr/share/icons/hicolor/${sz}x${sz}/apps"
+    cp "$ROOT_DIR/assets/icon/png/${sz}x${sz}.png" \
+      "$DEB_ROOT/usr/share/icons/hicolor/${sz}x${sz}/apps/gitvein.png"
+  done
   cp "$ROOT_DIR/LICENSE" "$ROOT_DIR/NOTICE" "$DEB_ROOT/usr/share/doc/gitvein/"
 
   INSTALLED_KB="$(du -sk "$DEB_ROOT/usr" | awk '{print $1}')"

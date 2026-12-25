@@ -3,7 +3,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use gpui::{Context, IntoElement, div, prelude::*, px, rgb};
+use gpui::{Context, IntoElement, div, img, prelude::*, px, rgb};
 
 use super::{SettingsEvent, SettingsModal, action_btn, section_block};
 
@@ -148,24 +148,35 @@ impl SettingsModal {
                 )
                 .child(
                     div()
-                        .p_2p5()
+                        .p_3()
                         .rounded(px(6.0))
                         .bg(rgb(c.background))
                         .border_1()
                         .border_color(rgb(c.border))
                         .flex()
-                        .flex_col()
-                        .gap_1()
-                        .text_xs()
-                        .text_color(rgb(c.muted_foreground))
-                        .child(format!(
-                            "版本：v{}  ·  平台：{}/{}",
-                            env!("CARGO_PKG_VERSION"),
-                            std::env::consts::OS,
-                            std::env::consts::ARCH
-                        ))
-                        .child("引擎：GPUI + gpui-component + git-graph-core (gix 只读)")
-                        .child("协议：Dual-licensed under Apache-2.0 OR MIT"),
+                        .items_center()
+                        .gap_3()
+                        .child(
+                            img(crate::brand::app_icon_large())
+                                .size(px(48.0))
+                                .flex_shrink_0(),
+                        )
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .text_xs()
+                                .text_color(rgb(c.muted_foreground))
+                                .child(format!(
+                                    "版本：v{}  ·  平台：{}/{}",
+                                    env!("CARGO_PKG_VERSION"),
+                                    std::env::consts::OS,
+                                    std::env::consts::ARCH
+                                ))
+                                .child("引擎：GPUI + gpui-component + git-graph-core (gix 只读)")
+                                .child("协议：Dual-licensed under Apache-2.0 OR MIT"),
+                        ),
                 ),
             )
     }

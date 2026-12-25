@@ -17,3 +17,6 @@ tracing-subscriber.workspace = true
 gitvein-config.workspace = true
 gitvein-ui.workspace = true
 gitvein-workspace.workspace = true
+
+[build-dependencies]
+embed-resource = "3"

@@ -1,5 +1,6 @@
 //! GPUI + `gpui-component` user interface crate for GitVein.
 
+pub mod brand;
 pub mod editor;
 pub mod git_graph;
 pub mod i18n;

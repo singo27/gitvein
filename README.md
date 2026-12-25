@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/icon/GitVein.svg" alt="GitVein icon" width="112" height="112" />
+</p>
+
 # GitVein
 
 A fast, lightweight, read-only Git graph viewer and multi-workspace code/Markdown workbench built with Rust, [GPUI](https://github.com/zed-industries/gpui), and [`gitoxide`](https://github.com/GitoxideLabs/gitoxide) (`gix`).

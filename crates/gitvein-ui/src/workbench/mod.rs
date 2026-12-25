@@ -1345,6 +1345,8 @@ impl WorkbenchWindow {
             .active_runtime()
             .is_some_and(|rt| !rt.discovery.repos.is_empty());
 
+        let brand_sz = px(self.appearance.scale(52.0));
+
         div()
             .absolute()
             .inset_0()
@@ -1357,6 +1359,7 @@ impl WorkbenchWindow {
             .p_6()
             .text_xs()
             .text_color(rgb(c.muted_foreground))
+            .child(gpui::img(crate::brand::app_icon_large()).size(brand_sz))
             .child(s.sidebar.empty_workbench_hint)
             .when(has_repos, |this| {
                 this.child(

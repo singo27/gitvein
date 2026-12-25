@@ -1,0 +1,131 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="248 184 560 656" fill="none">
+  <defs>
+
+    <!-- Vein conduit gradients -->
+    <linearGradient id="mk-blue" x1="374" y1="752" x2="374" y2="262" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#3a7ff5"/>
+      <stop offset="52%" stop-color="#5b9cf6"/>
+      <stop offset="100%" stop-color="#8cc4ff"/>
+    </linearGradient>
+    <linearGradient id="mk-green" x1="374" y1="742" x2="554" y2="274" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#2ba36f"/>
+      <stop offset="50%" stop-color="#4cc38a"/>
+      <stop offset="100%" stop-color="#7ae6b5"/>
+    </linearGradient>
+    <linearGradient id="mk-violet" x1="554" y1="512" x2="698" y2="338" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#8a5bf5"/>
+      <stop offset="55%" stop-color="#b084f5"/>
+      <stop offset="100%" stop-color="#d6bcff"/>
+    </linearGradient>
+    <linearGradient id="mk-head-ring" x1="374" y1="220" x2="374" y2="328" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#c2e2ff"/>
+      <stop offset="48%" stop-color="#6db0ff"/>
+      <stop offset="100%" stop-color="#468af2"/>
+    </linearGradient>
+    <radialGradient id="mk-head-halo" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#7ec0ff" stop-opacity="0.48"/>
+      <stop offset="55%" stop-color="#5b9cf6" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#5b9cf6" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="mk-blue-ring" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#8ac2ff"/>
+      <stop offset="100%" stop-color="#4b8df5"/>
+    </linearGradient>
+    <linearGradient id="mk-green-ring" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#7be8b6"/>
+      <stop offset="100%" stop-color="#36ae78"/>
+    </linearGradient>
+    <linearGradient id="mk-violet-ring" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#d9c0ff"/>
+      <stop offset="100%" stop-color="#9665ef"/>
+    </linearGradient>
+    <radialGradient id="mk-head-core" cx="45%" cy="38%" r="60%">
+      <stop offset="0%" stop-color="#ffffff"/>
+      <stop offset="70%" stop-color="#e8f2ff"/>
+      <stop offset="100%" stop-color="#c6dfff"/>
+    </radialGradient>
+
+    <!-- Soft recessed elevation shadow under veins -->
+    <filter id="mk-vein-shadow" x="-25%" y="-25%" width="150%" height="150%">
+      <feDropShadow dx="0" dy="10" stdDeviation="11" flood-color="#05070c" flood-opacity="0.58"/>
+    </filter>
+    <!-- Soft colored vein bloom -->
+    <filter id="mk-glow-blue" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="14" result="b"/>
+      <feColorMatrix in="b" type="matrix"
+        values="0 0 0 0 0.357
+                0 0 0 0 0.612
+                0 0 0 0 0.965
+                0 0 0 0.42 0"/>
+    </filter>
+    <filter id="mk-glow-green" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="13" result="b"/>
+      <feColorMatrix in="b" type="matrix"
+        values="0 0 0 0 0.298
+                0 0 0 0 0.765
+                0 0 0 0 0.541
+                0 0 0 0.36 0"/>
+    </filter>
+    <filter id="mk-glow-violet" x="-40%" y="-40%" width="180%" height="180%">
+      <feGaussianBlur stdDeviation="13" result="b"/>
+      <feColorMatrix in="b" type="matrix"
+        values="0 0 0 0 0.690
+                0 0 0 0 0.518
+                0 0 0 0 0.961
+                0 0 0 0.38 0"/>
+    </filter>
+
+  </defs>
+
+    <g >
+      
+
+      <!-- Layered vein conduits with recessed drop shadow -->
+      <g fill="none" stroke-linecap="round" stroke-linejoin="round" filter="url(#mk-vein-shadow)">
+        <!-- Emerald merge loop -->
+        <path d="M 374 744 C 374 636, 554 624, 554 512" stroke="url(#mk-green)" stroke-width="38"/>
+        <path d="M 554 512 C 554 398, 374 386, 374 274" stroke="url(#mk-green)" stroke-width="38"/>
+        <!-- Violet feature vein -->
+        <path d="M 554 512 C 554 426, 698 430, 698 342" stroke="url(#mk-violet)" stroke-width="36"/>
+        <!-- Main sapphire trunk -->
+        <path d="M 374 744 L 374 274" stroke="url(#mk-blue)" stroke-width="44"/>
+      </g>
+
+      <!-- Delicate luminous inner filament highlight ("vein core") -->
+      <g fill="none" stroke-linecap="round" stroke-linejoin="round" opacity="0.25">
+        <path d="M 374 744 C 374 636, 554 624, 554 512" stroke="#d8ffec" stroke-width="5.5"/>
+        <path d="M 554 512 C 554 398, 374 386, 374 274" stroke="#d8ffec" stroke-width="5.5"/>
+        <path d="M 554 512 C 554 426, 698 430, 698 342" stroke="#f3e8ff" stroke-width="5.0"/>
+        <path d="M 374 744 L 374 274" stroke="#e2f0ff" stroke-width="6.5"/>
+      </g>
+
+      <!-- Commit nodes (subtle separation halo + luminous gradient ring + deep obsidian core) -->
+      <g filter="url(#mk-vein-shadow)">
+        <!-- Bottom root commit (main) -->
+        <circle cx="374" cy="744" r="48.5" fill="#0d1018" opacity="0.56"/>
+        <circle cx="374" cy="744" r="43" fill="url(#mk-blue-ring)"/>
+        <circle cx="374" cy="744" r="21" fill="#131722"/>
+
+        <!-- Mid commit (main) -->
+        <circle cx="374" cy="512" r="48.5" fill="#0d1018" opacity="0.56"/>
+        <circle cx="374" cy="512" r="43" fill="url(#mk-blue-ring)"/>
+        <circle cx="374" cy="512" r="21" fill="#131722"/>
+
+        <!-- Mid branch fork commit (emerald; cleanly anchors emerald + violet junction) -->
+        <circle cx="554" cy="512" r="47.5" fill="#0d1018" opacity="0.56"/>
+        <circle cx="554" cy="512" r="42" fill="url(#mk-green-ring)"/>
+        <circle cx="554" cy="512" r="20.5" fill="#131722"/>
+
+        <!-- Feature tip commit (violet) -->
+        <circle cx="698" cy="342" r="46.5" fill="#0d1018" opacity="0.56"/>
+        <circle cx="698" cy="342" r="41" fill="url(#mk-violet-ring)"/>
+        <circle cx="698" cy="342" r="19.5" fill="#161425"/>
+
+        <!-- Active HEAD merge commit (main top - radiant ice-white core) -->
+        <circle cx="374" cy="274" r="58" fill="#0d1018" opacity="0.50"/>
+        <circle cx="374" cy="274" r="52" fill="url(#mk-head-ring)"/>
+        <circle cx="374" cy="274" r="26" fill="url(#mk-head-core)"/>
+      </g>
+    </g>
+</svg>

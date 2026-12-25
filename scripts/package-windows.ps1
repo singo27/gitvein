@@ -25,6 +25,7 @@ if (Test-Path $ZipOut) { Remove-Item -Force $ZipOut }
 New-Item -ItemType Directory -Force -Path $StageDir | Out-Null
 
 Copy-Item (Join-Path $OutDir "gitvein.exe") $StageDir
+Copy-Item (Join-Path $RootDir "assets\icon\GitVein.ico") (Join-Path $StageDir "GitVein.ico")
 Copy-Item (Join-Path $RootDir "LICENSE") $StageDir
 Copy-Item (Join-Path $RootDir "NOTICE") $StageDir
 Copy-Item (Join-Path $RootDir "README.md") $StageDir
