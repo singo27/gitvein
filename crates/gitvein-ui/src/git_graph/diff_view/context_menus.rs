@@ -3,7 +3,7 @@
 use std::rc::Rc;
 
 use gitvein_config::DiffMode;
-use gitvein_git::DiffDocument;
+use gitvein_git::{DiffDocument, FileChangeKind};
 use gpui::{Context, Pixels, Point, Window};
 use gpui_component::menu::PopupMenuItem;
 
@@ -11,7 +11,7 @@ use super::highlight::{extract_diff_code_line, FlatDiffRow};
 use crate::context_menu::{format_unified_file_diff, format_unified_hunk, ContextTarget};
 use crate::git_graph::{
     GitGraphContextMenuBuilder, GitGraphContextMenuRequest, GitGraphOpenFileAtLineRequest,
-    GitGraphView,
+    GitGraphOpenRevisionFileRequest, GitGraphView,
 };
 use crate::i18n::strings;
 
@@ -78,18 +78,28 @@ pub(super) fn open_diff_row_context_menu(
     let hunk_text = hunks.get(hunk_index).map(format_unified_hunk);
     let file_diff_text = format_unified_file_diff(doc);
     let current_mode = view.diff_mode;
+    let is_deleted_in_rev = view
+        .active_files()
+        .get(view.selected_file_idx)
+        .is_some_and(|f| f.path == rel_path && f.kind == FileChangeKind::Deleted);
+    let open_revision = view
+        .concrete_revision_for_open()
+        .filter(|_| !is_deleted_in_rev);
+    let repo_id = view.repo.id.clone();
 
     view.context_diff_row_idx = Some(row_idx);
 
     let target = ContextTarget::GitDiffLine {
-        repo_id: view.repo.id.clone(),
+        repo_id: repo_id.clone(),
         repo_root: view.repo.root_path.clone(),
-        rel_path,
+        rel_path: rel_path.clone(),
         new_lineno,
         hunk_index,
     };
 
-    let cm = strings(view.appearance.locale).context_menu;
+    let all_strings = strings(view.appearance.locale);
+    let cm = all_strings.context_menu;
+    let gg = all_strings.git_graph;
     let weak = cx.entity().downgrade();
 
     let builder: GitGraphContextMenuBuilder = Rc::new(move |menu, _window, _cx| {
@@ -107,6 +117,11 @@ pub(super) fn open_diff_row_context_menu(
         };
         let jump_path = full_disk_path.clone();
         let w_jump = weak.clone();
+
+        let rev_opt = open_revision.clone();
+        let rev_repo_id = repo_id.clone();
+        let rev_rel_path = rel_path.clone();
+        let w_rev = weak.clone();
 
         let (toggle_label, next_mode) = match current_mode {
             DiffMode::Inline => (cm.switch_diff_side_by_side, DiffMode::SideBySide),
@@ -153,6 +168,21 @@ pub(super) fn open_diff_row_context_menu(
         )
         .separator()
         .item(
+            PopupMenuItem::new(gg.open_at_revision_menu)
+                .disabled(rev_opt.is_none())
+                .on_click(move |_, _, cx| {
+                    if let Some(revision) = rev_opt.clone() {
+                        let _ = w_rev.update(cx, |_, cx| {
+                            cx.emit(GitGraphOpenRevisionFileRequest {
+                                repo_id: rev_repo_id.clone(),
+                                revision,
+                                rel_path: rev_rel_path.clone(),
+                            });
+                        });
+                    }
+                }),
+        )
+        .item(
             PopupMenuItem::new(jump_label)
                 .disabled(!jump_enabled)
                 .on_click(move |_, _, cx| {
@@ -166,9 +196,7 @@ pub(super) fn open_diff_row_context_menu(
         )
         .item(PopupMenuItem::new(toggle_label).on_click(move |_, _, cx| {
             let _ = w_toggle.update(cx, |this, cx| {
-                this.diff_mode = next_mode;
-                this.context_diff_row_idx = None;
-                cx.notify();
+                this.set_diff_mode(next_mode, cx);
             });
         }))
     });

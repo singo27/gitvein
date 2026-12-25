@@ -5,6 +5,7 @@ pub mod diff_view;
 pub mod graph_canvas;
 pub mod inspector;
 mod table;
+mod tag_popover;
 mod toolbar;
 
 use std::collections::HashSet;
@@ -17,15 +18,17 @@ use chrono::{Local, TimeZone};
 use gitvein_config::{DiffMode, InspectorPos, Locale};
 use gitvein_git::{
     CommitDetails, DiffDocument, DiffTarget, FileChangeItem, GitService, GraphPage, GraphQuery,
-    RefBadgeKind, RepoSummary, UNCOMMITTED_HASH,
+    HistorySearchHit, RefBadgeKind, RepoAuthor, RepoSummary, DEFAULT_CONTEXT_LINES,
+    UNCOMMITTED_HASH, WORKING_TREE_REVISION,
 };
 use gitvein_graph::GraphLayout;
 use gitvein_workspace::{DiscoveredRepo, RepoId};
 use gpui::{
-    div, px, rgb, App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, FocusHandle,
-    Focusable, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent,
-    ParentElement as _, Pixels, Point, Render, ScrollStrategy, SharedString,
-    StatefulInteractiveElement as _, Styled, Subscription, UniformListScrollHandle, Window,
+    div, prelude::FluentBuilder as _, px, rgb, App, AppContext as _, ClipboardItem, Context,
+    Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement,
+    KeyDownEvent, MouseButton, MouseDownEvent, ParentElement as _, Pixels, Point, Render,
+    ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled, Subscription,
+    UniformListScrollHandle, Window,
 };
 use gpui_component::dock::{BasePanel, Panel, PanelEvent, PanelInfo, PanelState};
 use gpui_component::input::{InputEvent, InputState};
@@ -38,6 +41,10 @@ use crate::theme::{AppearanceSettings, GitVeinColors};
 use diff_view::HighlightedDiff;
 use inspector::render_inspector;
 use table::RowEntry;
+use tag_popover::TagPopoverState;
+
+const HISTORY_SEARCH_LIMIT: usize = 500;
+const GRAPH_PAGE_NAV_STEP: usize = 15;
 
 #[derive(Debug, Clone)]
 pub struct RepoOption {
@@ -93,9 +100,28 @@ pub struct GitGraphOpenFileAtLineRequest {
     pub line: Option<usize>,
 }
 
+/// Request to open a file snapshot at a concrete Git commit revision in a read-only editor tab.
+#[derive(Debug, Clone)]
+pub struct GitGraphOpenRevisionFileRequest {
+    pub repo_id: RepoId,
+    pub revision: String,
+    pub rel_path: String,
+}
+
 /// Localized toast feedback emitted by Git Graph context menu actions (clipboard copies, etc.).
 #[derive(Debug, Clone)]
 pub struct GitGraphToastRequest(pub String);
+
+/// Pure keyboard navigation actions for the commit graph table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum GraphNavAction {
+    Up,
+    Down,
+    Home,
+    End,
+    PageUp,
+    PageDown,
+}
 
 pub struct GitGraphView {
     pub(super) repo: DiscoveredRepo,
@@ -121,12 +147,25 @@ pub struct GitGraphView {
     pub(super) active_diff: Option<DiffDocument>,
     pub(super) highlighted_diff: Option<Arc<HighlightedDiff>>,
     pub(super) diff_loading: bool,
+    pub(super) hunk_row_indices: Vec<usize>,
+    pub(super) active_hunk_index: Option<usize>,
+    pub(super) diff_context_lines: usize,
+    pub(super) active_diff_file: Option<(String, Option<String>)>,
 
     pub(super) diff_mode: DiffMode,
     pub(super) inspector_pos: InspectorPos,
     inspector_open: bool,
     repo_dropdown_open: bool,
     branch_dropdown_open: bool,
+    pub(super) author_dropdown_open: bool,
+    pub(super) repo_authors: Vec<RepoAuthor>,
+    pub(super) authors_loaded: bool,
+    pub(super) authors_loading: bool,
+    pub(super) history_search_mode: bool,
+    pub(super) history_search_loading: bool,
+    pub(super) history_search_hits: Vec<HistorySearchHit>,
+    pub(super) history_search_error: Option<String>,
+    tag_popover: Option<TagPopoverState>,
     pub(super) context_highlight: Option<ContextTarget>,
     pub(super) context_diff_row_idx: Option<usize>,
 
@@ -135,10 +174,14 @@ pub struct GitGraphView {
     pub(super) diff_scroll: UniformListScrollHandle,
     pub(super) files_scroll: UniformListScrollHandle,
     focus_handle: FocusHandle,
+    pub(super) table_focus_handle: FocusHandle,
 
     graph_gen: Arc<AtomicU64>,
     detail_gen: Arc<AtomicU64>,
     diff_gen: Arc<AtomicU64>,
+    history_search_gen: Arc<AtomicU64>,
+    authors_gen: Arc<AtomicU64>,
+    tag_gen: Arc<AtomicU64>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -148,6 +191,7 @@ impl EventEmitter<GitGraphContextMenuRequest> for GitGraphView {}
 impl EventEmitter<GitGraphTabContextMenuRequest> for GitGraphView {}
 impl EventEmitter<GitGraphOpenInOtherSplitRequest> for GitGraphView {}
 impl EventEmitter<GitGraphOpenFileAtLineRequest> for GitGraphView {}
+impl EventEmitter<GitGraphOpenRevisionFileRequest> for GitGraphView {}
 impl EventEmitter<GitGraphToastRequest> for GitGraphView {}
 impl EventEmitter<PanelEvent> for GitGraphView {}
 
@@ -265,7 +309,19 @@ impl GitGraphView {
                 let text = input.read(cx).value().to_string();
                 if this.query.text_filter != text {
                     this.query.text_filter = text;
-                    this.reload_graph(window, cx);
+                    if this.history_search_mode {
+                        if this.query.text_filter.trim().is_empty() {
+                            this.history_search_gen.fetch_add(1, Ordering::SeqCst);
+                            this.history_search_loading = false;
+                            this.history_search_hits.clear();
+                            this.history_search_error = None;
+                            cx.notify();
+                        } else {
+                            this.run_history_search(window, cx);
+                        }
+                    } else {
+                        this.reload_graph(window, cx);
+                    }
                 }
             }
         });
@@ -297,11 +353,24 @@ impl GitGraphView {
             active_diff: None,
             highlighted_diff: None,
             diff_loading: false,
+            hunk_row_indices: Vec::new(),
+            active_hunk_index: None,
+            diff_context_lines: DEFAULT_CONTEXT_LINES,
+            active_diff_file: None,
             diff_mode: default_diff_mode,
             inspector_pos: default_inspector_pos,
             inspector_open: true,
             repo_dropdown_open: false,
             branch_dropdown_open: false,
+            author_dropdown_open: false,
+            repo_authors: Vec::new(),
+            authors_loaded: false,
+            authors_loading: false,
+            history_search_mode: false,
+            history_search_loading: false,
+            history_search_hits: Vec::new(),
+            history_search_error: None,
+            tag_popover: None,
             context_highlight: None,
             context_diff_row_idx: None,
             filter_input,
@@ -309,9 +378,13 @@ impl GitGraphView {
             diff_scroll: UniformListScrollHandle::new(),
             files_scroll: UniformListScrollHandle::new(),
             focus_handle: cx.focus_handle(),
+            table_focus_handle: cx.focus_handle(),
             graph_gen: Arc::new(AtomicU64::new(0)),
             detail_gen: Arc::new(AtomicU64::new(0)),
             diff_gen: Arc::new(AtomicU64::new(0)),
+            history_search_gen: Arc::new(AtomicU64::new(0)),
+            authors_gen: Arc::new(AtomicU64::new(0)),
+            tag_gen: Arc::new(AtomicU64::new(0)),
             _subscriptions: vec![sub],
         };
         view.reload_graph(window, cx);
@@ -384,16 +457,48 @@ impl GitGraphView {
 
     pub(super) fn has_active_filters(&self) -> bool {
         self.query.branch.is_some()
+            || self.query.author.is_some()
             || self.query.path_filter.is_some()
             || !self.query.text_filter.trim().is_empty()
+            || self.history_search_mode
     }
 
     pub(super) fn clear_all_filters(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.query.branch = None;
+        self.query.author = None;
         self.query.path_filter = None;
         self.query.text_filter.clear();
-        self.filter_input
-            .update(cx, |inp, cx| inp.set_value("", window, cx));
+        self.history_search_mode = false;
+        self.history_search_loading = false;
+        self.history_search_hits.clear();
+        self.history_search_error = None;
+        self.history_search_gen.fetch_add(1, Ordering::SeqCst);
+        let placeholder = strings(self.appearance.locale).git_graph.filter_placeholder;
+        self.filter_input.update(cx, |inp, cx| {
+            inp.set_placeholder(placeholder, window, cx);
+            inp.set_value("", window, cx);
+        });
+        self.reload_graph(window, cx);
+    }
+
+    pub(super) fn filter_by_author(
+        &mut self,
+        author_name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.query.author = Some(author_name);
+        self.author_dropdown_open = false;
+        if self.history_search_mode {
+            self.history_search_mode = false;
+            self.history_search_loading = false;
+            self.history_search_hits.clear();
+            self.history_search_error = None;
+            self.history_search_gen.fetch_add(1, Ordering::SeqCst);
+            let placeholder = strings(self.appearance.locale).git_graph.filter_placeholder;
+            self.filter_input
+                .update(cx, |inp, cx| inp.set_placeholder(placeholder, window, cx));
+        }
         self.reload_graph(window, cx);
     }
 
@@ -406,7 +511,420 @@ impl GitGraphView {
         self.query.text_filter = text.clone();
         self.filter_input
             .update(cx, |inp, cx| inp.set_value(text, window, cx));
+        if self.history_search_mode {
+            self.run_history_search(window, cx);
+        } else {
+            self.reload_graph(window, cx);
+        }
+    }
+
+    /// Jumps to the previous diff hunk and centers it in the diff viewport.
+    pub fn prev_hunk(&mut self, cx: &mut Context<Self>) {
+        let Some(next) = step_hunk_index(self.active_hunk_index, self.hunk_row_indices.len(), -1)
+        else {
+            return;
+        };
+        self.active_hunk_index = Some(next);
+        if let Some(&row_idx) = self.hunk_row_indices.get(next) {
+            self.diff_scroll
+                .scroll_to_item(row_idx, ScrollStrategy::Center);
+        }
+        cx.notify();
+    }
+
+    /// Jumps to the next diff hunk and centers it in the diff viewport.
+    pub fn next_hunk(&mut self, cx: &mut Context<Self>) {
+        let Some(next) = step_hunk_index(self.active_hunk_index, self.hunk_row_indices.len(), 1)
+        else {
+            return;
+        };
+        self.active_hunk_index = Some(next);
+        if let Some(&row_idx) = self.hunk_row_indices.get(next) {
+            self.diff_scroll
+                .scroll_to_item(row_idx, ScrollStrategy::Center);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn set_diff_mode(&mut self, mode: DiffMode, cx: &mut Context<Self>) {
+        if self.diff_mode != mode {
+            self.diff_mode = mode;
+            self.context_diff_row_idx = None;
+            self.sync_hunk_navigation(true);
+            if let Some(hunk_idx) = self.active_hunk_index {
+                if let Some(&row_idx) = self.hunk_row_indices.get(hunk_idx) {
+                    self.diff_scroll
+                        .scroll_to_item(row_idx, ScrollStrategy::Center);
+                }
+            }
+            cx.notify();
+        }
+    }
+
+    pub(super) fn sync_hunk_navigation(&mut self, preserve_active: bool) {
+        self.hunk_row_indices = self
+            .highlighted_diff
+            .as_ref()
+            .map(|hl| hl.hunk_row_indices(self.diff_mode).to_vec())
+            .unwrap_or_default();
+        let total = self.hunk_row_indices.len();
+        if total == 0 {
+            self.active_hunk_index = None;
+        } else if preserve_active {
+            self.active_hunk_index = Some(
+                self.active_hunk_index
+                    .map_or(0, |idx| idx.min(total.saturating_sub(1))),
+            );
+        } else {
+            self.active_hunk_index = Some(0);
+        }
+    }
+
+    pub(super) fn expand_diff_context(
+        &mut self,
+        extra_lines: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.diff_context_lines = self.diff_context_lines.saturating_add(extra_lines);
+        self.reload_diff_with_context(window, cx);
+    }
+
+    pub(super) fn expand_all_diff_context(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.diff_context_lines = usize::MAX;
+        self.reload_diff_with_context(window, cx);
+    }
+
+    pub(super) fn reset_diff_context(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.diff_context_lines = DEFAULT_CONTEXT_LINES;
+        self.reload_diff_with_context(window, cx);
+    }
+
+    pub(super) fn concrete_revision_for_open(&self) -> Option<String> {
+        resolve_open_revision(self.selected_hash.as_deref(), self.compare_hash.as_deref())
+    }
+
+    pub(super) fn is_history_search_active(&self) -> bool {
+        self.history_search_mode && !self.query.text_filter.trim().is_empty()
+    }
+
+    pub(super) fn toggle_history_search_mode(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.history_search_mode {
+            self.exit_history_search(window, cx);
+            return;
+        }
+        self.history_search_mode = true;
+        self.history_search_error = None;
+        let placeholder = strings(self.appearance.locale)
+            .git_graph
+            .full_history_placeholder;
+        self.filter_input.update(cx, |inp, cx| {
+            inp.set_placeholder(placeholder, window, cx);
+            inp.focus(window, cx);
+        });
+        if !self.query.text_filter.trim().is_empty() {
+            self.run_history_search(window, cx);
+        } else {
+            cx.notify();
+        }
+    }
+
+    pub(super) fn exit_history_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.history_search_mode = false;
+        self.history_search_loading = false;
+        self.history_search_hits.clear();
+        self.history_search_error = None;
+        self.history_search_gen.fetch_add(1, Ordering::SeqCst);
+        let placeholder = strings(self.appearance.locale).git_graph.filter_placeholder;
+        self.filter_input
+            .update(cx, |inp, cx| inp.set_placeholder(placeholder, window, cx));
         self.reload_graph(window, cx);
+    }
+
+    pub(super) fn run_history_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let query_text = self.query.text_filter.trim().to_string();
+        if query_text.is_empty() {
+            self.history_search_gen.fetch_add(1, Ordering::SeqCst);
+            self.history_search_loading = false;
+            self.history_search_hits.clear();
+            self.history_search_error = None;
+            cx.notify();
+            return;
+        }
+
+        let gen = self.history_search_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        self.history_search_loading = true;
+        self.history_search_error = None;
+        let repo = self.repo.clone();
+        let service = Arc::clone(&self.git_service);
+        let gen_counter = Arc::clone(&self.history_search_gen);
+        cx.notify();
+
+        cx.spawn_in(window, async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(
+                    async move { service.search_history(&repo, &query_text, HISTORY_SEARCH_LIMIT) },
+                )
+                .await;
+
+            if gen_counter.load(Ordering::Relaxed) != gen {
+                return;
+            }
+
+            let _ = this.update_in(cx, |view, window, cx| {
+                view.history_search_loading = false;
+                match result {
+                    Ok(hits) => {
+                        let first_hash = hits.first().map(|h| h.hash.clone());
+                        let keep_selected = view
+                            .selected_hash
+                            .as_deref()
+                            .is_some_and(|sel| hits.iter().any(|h| h.hash == sel));
+                        view.history_search_hits = hits;
+                        view.history_search_error = None;
+                        if !keep_selected {
+                            if let Some(h) = first_hash {
+                                view.select_commit(h, false, window, cx);
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        view.history_search_hits.clear();
+                        view.history_search_error = Some(e.to_string());
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn load_repo_authors(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let gen = self.authors_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        self.authors_loading = true;
+        let repo = self.repo.clone();
+        let service = Arc::clone(&self.git_service);
+        let gen_counter = Arc::clone(&self.authors_gen);
+        cx.notify();
+
+        cx.spawn_in(window, async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { service.repo_authors(&repo) })
+                .await;
+
+            if gen_counter.load(Ordering::Relaxed) != gen {
+                return;
+            }
+
+            let _ = this.update(cx, |view, cx| {
+                view.authors_loading = false;
+                view.authors_loaded = true;
+                if let Ok(authors) = result {
+                    view.repo_authors = dedupe_repo_authors(authors);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn open_tag_details(
+        &mut self,
+        tag_name: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.repo_dropdown_open = false;
+        self.branch_dropdown_open = false;
+        self.author_dropdown_open = false;
+
+        let gen = self.tag_gen.fetch_add(1, Ordering::SeqCst) + 1;
+        self.tag_popover = Some(TagPopoverState {
+            tag_name: tag_name.clone(),
+            loading: true,
+            details: None,
+            error: None,
+        });
+        let repo = self.repo.clone();
+        let service = Arc::clone(&self.git_service);
+        let gen_counter = Arc::clone(&self.tag_gen);
+        cx.notify();
+
+        cx.spawn_in(window, async move |this, cx| {
+            let result = cx
+                .background_executor()
+                .spawn(async move { service.tag_details(&repo, &tag_name) })
+                .await;
+
+            if gen_counter.load(Ordering::Relaxed) != gen {
+                return;
+            }
+
+            let _ = this.update(cx, |view, cx| {
+                if let Some(popover) = &mut view.tag_popover {
+                    popover.loading = false;
+                    match result {
+                        Ok(details) => {
+                            popover.details = Some(details);
+                            popover.error = None;
+                        }
+                        Err(err) => {
+                            popover.details = None;
+                            popover.error = Some(err.to_string());
+                        }
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn dismiss_tag_popover(&mut self, cx: &mut Context<Self>) {
+        if self.tag_popover.is_some() {
+            self.tag_gen.fetch_add(1, Ordering::SeqCst);
+            self.tag_popover = None;
+            cx.notify();
+        }
+    }
+
+    pub(super) fn handle_graph_key_down(
+        &mut self,
+        ev: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mods = &ev.keystroke.modifiers;
+        let key = ev.keystroke.key.as_str();
+
+        // Alt+Up / Alt+Down or F7 / Shift+F7 navigate diff hunks when inspector is open
+        if mods.alt && !mods.control && !mods.platform {
+            match key {
+                "up" => {
+                    self.prev_hunk(cx);
+                    cx.stop_propagation();
+                    window.prevent_default();
+                    return;
+                }
+                "down" => {
+                    self.next_hunk(cx);
+                    cx.stop_propagation();
+                    window.prevent_default();
+                    return;
+                }
+                _ => {}
+            }
+        }
+        if key == "f7" && !mods.control && !mods.platform && !mods.alt {
+            if mods.shift {
+                self.prev_hunk(cx);
+            } else {
+                self.next_hunk(cx);
+            }
+            cx.stop_propagation();
+            window.prevent_default();
+            return;
+        }
+
+        if mods.control || mods.platform || mods.alt {
+            return;
+        }
+
+        let action = match key {
+            "up" | "k" => Some(GraphNavAction::Up),
+            "down" | "j" => Some(GraphNavAction::Down),
+            "home" => Some(GraphNavAction::Home),
+            "end" => Some(GraphNavAction::End),
+            "pageup" => Some(GraphNavAction::PageUp),
+            "pagedown" => Some(GraphNavAction::PageDown),
+            _ => None,
+        };
+
+        if let Some(action) = action {
+            self.navigate_graph(action, window, cx);
+            cx.stop_propagation();
+            window.prevent_default();
+        }
+    }
+
+    fn navigate_graph(
+        &mut self,
+        action: GraphNavAction,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let total = self.total_rows();
+        if total == 0 {
+            return;
+        }
+        let current = self.selected_row_index();
+        let Some(target_idx) =
+            compute_nav_target_index(current, total, action, GRAPH_PAGE_NAV_STEP)
+        else {
+            return;
+        };
+
+        // If already at the final row and pressing Down/End/PageDown when more commits exist, load next page.
+        if !self.is_history_search_active()
+            && !self.loading
+            && current == Some(total - 1)
+            && target_idx == total - 1
+            && matches!(
+                action,
+                GraphNavAction::Down | GraphNavAction::End | GraphNavAction::PageDown
+            )
+            && self.page.as_ref().is_some_and(|p| p.more_available)
+        {
+            self.load_more_commits(window, cx);
+            return;
+        }
+
+        let Some(hash) = self.row_hash_at(target_idx) else {
+            return;
+        };
+        let strategy = match action {
+            GraphNavAction::Up | GraphNavAction::Down => ScrollStrategy::Nearest,
+            GraphNavAction::Home
+            | GraphNavAction::End
+            | GraphNavAction::PageUp
+            | GraphNavAction::PageDown => ScrollStrategy::Center,
+        };
+        self.list_scroll.scroll_to_item(target_idx, strategy);
+        if self.selected_hash.as_deref() != Some(hash.as_str()) || self.compare_hash.is_some() {
+            self.select_commit(hash, false, window, cx);
+        }
+    }
+
+    fn selected_row_index(&self) -> Option<usize> {
+        let sel = self.selected_hash.as_deref()?;
+        if self.is_history_search_active() {
+            return self.history_search_hits.iter().position(|h| h.hash == sel);
+        }
+        let page = self.page.as_ref()?;
+        let offset = usize::from(page.uncommitted.is_some());
+        if sel == UNCOMMITTED_HASH && page.uncommitted.is_some() {
+            return Some(0);
+        }
+        page.commits
+            .iter()
+            .position(|c| c.hash == sel)
+            .map(|pos| pos + offset)
+    }
+
+    fn row_hash_at(&self, index: usize) -> Option<String> {
+        if self.is_history_search_active() {
+            return self.history_search_hits.get(index).map(|h| h.hash.clone());
+        }
+        self.row_commit_at(index).map(|entry| match entry {
+            RowEntry::Uncommitted(_) => UNCOMMITTED_HASH.to_string(),
+            RowEntry::Commit(cm) => cm.hash.clone(),
+        })
     }
 
     pub(super) fn filter_by_ref(
@@ -559,9 +1077,18 @@ impl GitGraphView {
     }
 
     pub fn dismiss_popups(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.repo_dropdown_open || self.branch_dropdown_open {
+        if self.repo_dropdown_open
+            || self.branch_dropdown_open
+            || self.author_dropdown_open
+            || self.tag_popover.is_some()
+        {
             self.repo_dropdown_open = false;
             self.branch_dropdown_open = false;
+            self.author_dropdown_open = false;
+            if self.tag_popover.is_some() {
+                self.tag_gen.fetch_add(1, Ordering::SeqCst);
+                self.tag_popover = None;
+            }
             cx.notify();
             return true;
         }
@@ -579,10 +1106,19 @@ impl GitGraphView {
         self.repo = repo;
         self.child_repo_roots = child_repo_roots;
         self.query.branch = None;
+        self.query.author = None;
         self.query.path_filter = None;
         self.query.text_filter.clear();
-        self.filter_input
-            .update(cx, |inp, cx| inp.set_value("", window, cx));
+        self.history_search_mode = false;
+        self.history_search_loading = false;
+        self.history_search_hits.clear();
+        self.history_search_error = None;
+        self.history_search_gen.fetch_add(1, Ordering::SeqCst);
+        let placeholder = strings(self.appearance.locale).git_graph.filter_placeholder;
+        self.filter_input.update(cx, |inp, cx| {
+            inp.set_placeholder(placeholder, window, cx);
+            inp.set_value("", window, cx);
+        });
         self.selected_hash = None;
         self.compare_hash = None;
         self.details = None;
@@ -590,9 +1126,20 @@ impl GitGraphView {
         self.existing_disk_files.clear();
         self.active_diff = None;
         self.highlighted_diff = None;
+        self.hunk_row_indices.clear();
+        self.active_hunk_index = None;
+        self.diff_context_lines = DEFAULT_CONTEXT_LINES;
+        self.active_diff_file = None;
         self.selected_file_idx = 0;
         self.repo_dropdown_open = false;
         self.branch_dropdown_open = false;
+        self.author_dropdown_open = false;
+        self.repo_authors.clear();
+        self.authors_loaded = false;
+        self.authors_loading = false;
+        self.authors_gen.fetch_add(1, Ordering::SeqCst);
+        self.tag_popover = None;
+        self.tag_gen.fetch_add(1, Ordering::SeqCst);
         self.context_highlight = None;
         self.context_diff_row_idx = None;
         self.reload_graph(window, cx);
@@ -685,6 +1232,9 @@ impl GitGraphView {
                             view.details = None;
                             view.active_diff = None;
                             view.highlighted_diff = None;
+                            view.hunk_row_indices.clear();
+                            view.active_hunk_index = None;
+                            view.active_diff_file = None;
                         }
                     }
                     Err(e) => {
@@ -856,6 +1406,9 @@ impl GitGraphView {
                         } else {
                             view.active_diff = None;
                             view.highlighted_diff = None;
+                            view.hunk_row_indices.clear();
+                            view.active_hunk_index = None;
+                            view.active_diff_file = None;
                         }
                     }
                     Err(err) => {
@@ -863,6 +1416,9 @@ impl GitGraphView {
                         view.existing_disk_files.clear();
                         view.active_diff = None;
                         view.highlighted_diff = None;
+                        view.hunk_row_indices.clear();
+                        view.active_hunk_index = None;
+                        view.active_diff_file = None;
                         let is_en = view.appearance.locale == Locale::EnUs;
                         let msg = if is_en {
                             format!("Failed to load commit details: {err}")
@@ -930,6 +1486,9 @@ impl GitGraphView {
                         } else {
                             view.active_diff = None;
                             view.highlighted_diff = None;
+                            view.hunk_row_indices.clear();
+                            view.active_hunk_index = None;
+                            view.active_diff_file = None;
                         }
                     }
                     Err(err) => {
@@ -937,6 +1496,9 @@ impl GitGraphView {
                         view.existing_disk_files.clear();
                         view.active_diff = None;
                         view.highlighted_diff = None;
+                        view.hunk_row_indices.clear();
+                        view.active_hunk_index = None;
+                        view.active_diff_file = None;
                         let is_en = view.appearance.locale == Locale::EnUs;
                         let msg = if is_en {
                             format!("Failed to compare commits: {err}")
@@ -959,6 +1521,24 @@ impl GitGraphView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.active_diff_file = Some((file_path, old_path));
+        self.diff_context_lines = DEFAULT_CONTEXT_LINES;
+        self.spawn_file_diff_load(false, window, cx);
+    }
+
+    fn reload_diff_with_context(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.spawn_file_diff_load(true, window, cx);
+    }
+
+    fn spawn_file_diff_load(
+        &mut self,
+        preserve_hunk: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((file_path, old_path)) = self.active_diff_file.clone() else {
+            return;
+        };
         let Some(selected) = self.selected_hash.clone() else {
             return;
         };
@@ -973,6 +1553,7 @@ impl GitGraphView {
             DiffTarget::Commit(selected)
         };
 
+        let context_lines = self.diff_context_lines;
         let gen = self.diff_gen.fetch_add(1, Ordering::SeqCst) + 1;
         self.diff_loading = true;
         let repo = self.repo.clone();
@@ -984,11 +1565,12 @@ impl GitGraphView {
             let res = cx
                 .background_executor()
                 .spawn(async move {
-                    let doc = service.file_diff_with_old_path(
+                    let doc = service.file_diff_with_context(
                         &repo,
                         &target,
                         &file_path,
                         old_path.as_deref(),
+                        context_lines,
                     )?;
                     let highlighted = Arc::new(HighlightedDiff::from_document(&doc));
                     Ok::<_, gitvein_git::GitError>((doc, highlighted))
@@ -1006,11 +1588,23 @@ impl GitGraphView {
                         view.active_diff = Some(doc);
                         view.highlighted_diff = Some(highlighted);
                         view.context_diff_row_idx = None;
-                        view.diff_scroll.scroll_to_item(0, ScrollStrategy::Top);
+                        view.sync_hunk_navigation(preserve_hunk);
+                        if preserve_hunk {
+                            if let Some(hunk_idx) = view.active_hunk_index {
+                                if let Some(&row_idx) = view.hunk_row_indices.get(hunk_idx) {
+                                    view.diff_scroll
+                                        .scroll_to_item(row_idx, ScrollStrategy::Center);
+                                }
+                            }
+                        } else {
+                            view.diff_scroll.scroll_to_item(0, ScrollStrategy::Top);
+                        }
                     }
                     Err(err) => {
                         view.active_diff = None;
                         view.highlighted_diff = None;
+                        view.hunk_row_indices.clear();
+                        view.active_hunk_index = None;
                         let is_en = view.appearance.locale == Locale::EnUs;
                         let msg = if is_en {
                             format!("Failed to load diff: {err}")
@@ -1027,7 +1621,11 @@ impl GitGraphView {
     }
 
     fn total_rows(&self) -> usize {
-        self.layout.rows.len()
+        if self.is_history_search_active() {
+            self.history_search_hits.len()
+        } else {
+            self.layout.rows.len()
+        }
     }
 
     fn row_commit_at(&self, index: usize) -> Option<RowEntry<'_>> {
@@ -1101,9 +1699,26 @@ impl Render for GitGraphView {
             .flex()
             .flex_col()
             .overflow_hidden()
-            .capture_key_down(cx.listener(|this, ev: &gpui::KeyDownEvent, _, cx| {
-                if ev.keystroke.key == "escape" && this.dismiss_popups(cx) {
-                    cx.stop_propagation();
+            .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                if ev.keystroke.key == "escape" {
+                    if this.dismiss_popups(cx) {
+                        cx.stop_propagation();
+                        window.prevent_default();
+                    } else if this.history_search_mode {
+                        this.exit_history_search(window, cx);
+                        cx.stop_propagation();
+                        window.prevent_default();
+                    }
+                }
+            }))
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                if !this
+                    .filter_input
+                    .read(cx)
+                    .focus_handle(cx)
+                    .is_focused(window)
+                {
+                    this.handle_graph_key_down(ev, window, cx);
                 }
             }))
             .child(self.render_toolbar(cx))
@@ -1115,6 +1730,94 @@ impl Render for GitGraphView {
                     .overflow_hidden()
                     .child(body),
             )
+            .when_some(self.tag_popover.as_ref(), |this, popover| {
+                this.child(self.render_tag_popover(popover, cx))
+            })
+    }
+}
+
+pub(super) fn compute_nav_target_index(
+    current: Option<usize>,
+    total: usize,
+    action: GraphNavAction,
+    page_step: usize,
+) -> Option<usize> {
+    if total == 0 {
+        return None;
+    }
+    let last = total - 1;
+    let step = page_step.max(1);
+    let next = match action {
+        GraphNavAction::Up => current.map_or(0, |i| i.saturating_sub(1)),
+        GraphNavAction::Down => current.map_or(0, |i| i.saturating_add(1).min(last)),
+        GraphNavAction::Home => 0,
+        GraphNavAction::End => last,
+        GraphNavAction::PageUp => current.map_or(0, |i| i.saturating_sub(step)),
+        GraphNavAction::PageDown => current.map_or(0, |i| i.saturating_add(step).min(last)),
+    };
+    Some(next.min(last))
+}
+
+pub(super) fn step_hunk_index(current: Option<usize>, total: usize, delta: isize) -> Option<usize> {
+    if total == 0 {
+        return None;
+    }
+    if delta >= 0 {
+        let step = delta as usize;
+        Some(match current {
+            Some(idx) => (idx.min(total - 1) + step) % total,
+            None => 0,
+        })
+    } else {
+        let step = delta.unsigned_abs() % total;
+        Some(match current {
+            Some(idx) => (idx.min(total - 1) + total - step) % total,
+            None => total - 1,
+        })
+    }
+}
+
+/// Resolves the concrete commit revision eligible for "Open File at Revision":
+/// returns `None` for uncommitted working tree, or `to` when comparing two concrete commits.
+pub(super) fn resolve_open_revision(
+    selected_hash: Option<&str>,
+    compare_hash: Option<&str>,
+) -> Option<String> {
+    let candidate = compare_hash.or(selected_hash)?;
+    if candidate.is_empty() || candidate == UNCOMMITTED_HASH || candidate == WORKING_TREE_REVISION {
+        None
+    } else {
+        Some(candidate.to_string())
+    }
+}
+
+/// Deduplicates repository authors by case-insensitive name (keeping first email) while
+/// preserving sort order so the Author filter dropdown has clean, unique entries matching
+/// `git-graph-core`'s author-name filter semantics.
+pub(super) fn dedupe_repo_authors(authors: Vec<RepoAuthor>) -> Vec<RepoAuthor> {
+    let mut seen = HashSet::<String>::new();
+    let mut out = Vec::with_capacity(authors.len());
+    for author in authors {
+        let name = author.name.trim();
+        if name.is_empty() {
+            continue;
+        }
+        let key = name.to_lowercase();
+        if seen.insert(key) {
+            out.push(RepoAuthor {
+                name: name.to_string(),
+                email: author.email.trim().to_string(),
+            });
+        }
+    }
+    out
+}
+
+pub(super) fn format_author_dropdown_label(author: &RepoAuthor) -> String {
+    if author.email.is_empty() {
+        author.name.clone()
+    } else {
+        format!("{} <{}>", author.name, author.email)
     }
 }
 
@@ -1165,4 +1868,155 @@ pub(super) fn format_timestamp(ts: i64, locale: Locale) -> String {
         .single()
         .map(|dt| dt.format("%Y-%m-%d").to_string())
         .unwrap_or_default()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::tag_popover::{format_tag_timestamp, format_tagger_line};
+    use super::*;
+
+    #[test]
+    fn keyboard_nav_index_clamping_covers_all_actions() {
+        // Empty list always returns None
+        for act in [
+            GraphNavAction::Up,
+            GraphNavAction::Down,
+            GraphNavAction::Home,
+            GraphNavAction::End,
+            GraphNavAction::PageUp,
+            GraphNavAction::PageDown,
+        ] {
+            assert_eq!(compute_nav_target_index(None, 0, act, 15), None);
+            assert_eq!(compute_nav_target_index(Some(0), 0, act, 15), None);
+        }
+
+        // Single-row list clamps to 0
+        assert_eq!(
+            compute_nav_target_index(Some(0), 1, GraphNavAction::Down, 15),
+            Some(0)
+        );
+        assert_eq!(
+            compute_nav_target_index(Some(0), 1, GraphNavAction::Up, 15),
+            Some(0)
+        );
+        assert_eq!(
+            compute_nav_target_index(None, 1, GraphNavAction::End, 15),
+            Some(0)
+        );
+
+        // Multi-row list boundaries and paging
+        assert_eq!(
+            compute_nav_target_index(None, 25, GraphNavAction::Down, 10),
+            Some(0)
+        );
+        assert_eq!(
+            compute_nav_target_index(Some(0), 25, GraphNavAction::Up, 10),
+            Some(0)
+        );
+        assert_eq!(
+            compute_nav_target_index(Some(0), 25, GraphNavAction::Down, 10),
+            Some(1)
+        );
+        assert_eq!(
+            compute_nav_target_index(Some(24), 25, GraphNavAction::Down, 10),
+            Some(24)
+        );
+        assert_eq!(
+            compute_nav_target_index(Some(12), 25, GraphNavAction::Home, 10),
+            Some(0)
+        );
+        assert_eq!(
+            compute_nav_target_index(Some(2), 25, GraphNavAction::End, 10),
+            Some(24)
+        );
+        assert_eq!(
+            compute_nav_target_index(Some(5), 25, GraphNavAction::PageUp, 10),
+            Some(0)
+        );
+        assert_eq!(
+            compute_nav_target_index(Some(18), 25, GraphNavAction::PageUp, 10),
+            Some(8)
+        );
+        assert_eq!(
+            compute_nav_target_index(Some(18), 25, GraphNavAction::PageDown, 10),
+            Some(24)
+        );
+        assert_eq!(
+            compute_nav_target_index(Some(4), 25, GraphNavAction::PageDown, 10),
+            Some(14)
+        );
+    }
+
+    #[test]
+    fn step_hunk_index_wraps_and_handles_empty() {
+        assert_eq!(step_hunk_index(None, 0, 1), None);
+        assert_eq!(step_hunk_index(Some(0), 0, -1), None);
+        assert_eq!(step_hunk_index(None, 3, 1), Some(0));
+        assert_eq!(step_hunk_index(None, 3, -1), Some(2));
+        assert_eq!(step_hunk_index(Some(0), 3, 1), Some(1));
+        assert_eq!(step_hunk_index(Some(2), 3, 1), Some(0));
+        assert_eq!(step_hunk_index(Some(0), 3, -1), Some(2));
+        assert_eq!(step_hunk_index(Some(2), 3, -1), Some(1));
+    }
+
+    #[test]
+    fn resolve_open_revision_rejects_uncommitted_and_picks_compare_target() {
+        assert_eq!(resolve_open_revision(None, None), None);
+        assert_eq!(resolve_open_revision(Some(UNCOMMITTED_HASH), None), None);
+        assert_eq!(
+            resolve_open_revision(Some(WORKING_TREE_REVISION), None),
+            None
+        );
+        assert_eq!(
+            resolve_open_revision(Some("abc1234"), None),
+            Some("abc1234".to_string())
+        );
+        assert_eq!(
+            resolve_open_revision(Some("abc1234"), Some("def5678")),
+            Some("def5678".to_string())
+        );
+        assert_eq!(
+            resolve_open_revision(Some("abc1234"), Some(UNCOMMITTED_HASH)),
+            None
+        );
+    }
+
+    #[test]
+    fn author_and_tag_helpers_deduplicate_and_format_cleanly() {
+        let deduped = dedupe_repo_authors(vec![
+            RepoAuthor {
+                name: "Alice".into(),
+                email: "alice@example.com".into(),
+            },
+            RepoAuthor {
+                name: "alice".into(),
+                email: "alice@work.com".into(),
+            },
+            RepoAuthor {
+                name: "  ".into(),
+                email: "empty@example.com".into(),
+            },
+            RepoAuthor {
+                name: "Bob".into(),
+                email: String::new(),
+            },
+        ]);
+        assert_eq!(deduped.len(), 2);
+        assert_eq!(
+            format_author_dropdown_label(&deduped[0]),
+            "Alice <alice@example.com>"
+        );
+        assert_eq!(format_author_dropdown_label(&deduped[1]), "Bob");
+
+        assert_eq!(
+            format_tagger_line("Alice", "alice@example.com"),
+            "Alice <alice@example.com>"
+        );
+        assert_eq!(format_tagger_line("Alice", ""), "Alice");
+        assert_eq!(format_tagger_line("", "a@b.c"), "<a@b.c>");
+        assert_eq!(format_tagger_line("", ""), "");
+        assert_eq!(format_tag_timestamp(0), "");
+        assert_eq!(format_tag_timestamp(-10), "");
+        assert!(!format_tag_timestamp(1_700_000_000).is_empty());
+    }
 }

@@ -7,7 +7,7 @@ use std::sync::LazyLock;
 
 use gitvein_config::DiffMode;
 use gitvein_git::{DiffDocument, DiffLineKind};
-use gpui::{rgb, FontStyle, HighlightStyle, SharedString};
+use gpui::{rgb, FontStyle, HighlightStyle, Hsla, SharedString};
 use gpui_component::highlighter::HighlightTheme;
 use syntect::parsing::{ParseState, Scope, ScopeStack, SyntaxReference, SyntaxSet};
 
@@ -33,6 +33,7 @@ pub struct HighlightedCell {
     pub lineno: u32,
     pub content: SharedString,
     pub spans: LineHighlightSpans,
+    pub emphasized_ranges: Vec<Range<usize>>,
 }
 
 /// One uniform-height row in the virtualized diff list.
@@ -49,6 +50,7 @@ pub enum FlatDiffRow {
         new_lineno: Option<u32>,
         content: SharedString,
         spans: LineHighlightSpans,
+        emphasized_ranges: Vec<Range<usize>>,
     },
     SplitLine {
         hunk_index: usize,
@@ -76,10 +78,13 @@ pub(super) fn extract_diff_code_line(kind: DiffLineKind, content: &str) -> Strin
 pub struct HighlightedDiff {
     pub inline_rows: Vec<FlatDiffRow>,
     pub split_rows: Vec<FlatDiffRow>,
+    pub inline_hunk_rows: Vec<usize>,
+    pub split_hunk_rows: Vec<usize>,
 }
 
 impl HighlightedDiff {
-    /// Builds flattened Inline and Side-by-Side rows with `syntect` semantic spans.
+    /// Builds flattened Inline and Side-by-Side rows with `syntect` semantic spans,
+    /// intraline word-level emphasis ranges, and per-mode hunk row indices.
     /// Safe and intended to run on `cx.background_executor()`.
     pub fn from_document(doc: &DiffDocument) -> Self {
         let DiffDocument::Text { path, hunks, .. } = doc else {
@@ -98,15 +103,19 @@ impl HighlightedDiff {
         }
         let mut inline_rows = Vec::with_capacity(inline_capacity);
         let mut split_rows = Vec::with_capacity(split_capacity);
+        let mut inline_hunk_rows = Vec::with_capacity(hunks.len());
+        let mut split_hunk_rows = Vec::with_capacity(hunks.len());
         let mut scope_cache = HashMap::<Scope, Option<&'static str>>::new();
         let mut highlighted_lines = 0usize;
 
         for (hunk_index, hunk) in hunks.iter().enumerate() {
             let header = SharedString::from(hunk.header.clone());
+            inline_hunk_rows.push(inline_rows.len());
             inline_rows.push(FlatDiffRow::HunkHeader {
                 hunk_index,
                 header: header.clone(),
             });
+            split_hunk_rows.push(split_rows.len());
             split_rows.push(FlatDiffRow::HunkHeader { hunk_index, header });
 
             // Maintain separate old/new parse states per hunk so multi-line constructs
@@ -147,6 +156,7 @@ impl HighlightedDiff {
                     new_lineno: line.new_lineno,
                     content: SharedString::from(line.content.clone()),
                     spans,
+                    emphasized_ranges: line.emphasized_ranges.clone(),
                 });
             }
 
@@ -169,6 +179,7 @@ impl HighlightedDiff {
                         lineno: cell.lineno,
                         content: SharedString::from(cell.content.clone()),
                         spans,
+                        emphasized_ranges: cell.emphasized_ranges.clone(),
                     }
                 });
 
@@ -187,6 +198,7 @@ impl HighlightedDiff {
                         lineno: cell.lineno,
                         content: SharedString::from(cell.content.clone()),
                         spans,
+                        emphasized_ranges: cell.emphasized_ranges.clone(),
                     }
                 });
 
@@ -201,6 +213,8 @@ impl HighlightedDiff {
         Self {
             inline_rows,
             split_rows,
+            inline_hunk_rows,
+            split_hunk_rows,
         }
     }
 
@@ -210,6 +224,223 @@ impl HighlightedDiff {
             DiffMode::SideBySide => &self.split_rows,
         }
     }
+
+    pub fn hunk_row_indices(&self, mode: DiffMode) -> &[usize] {
+        match mode {
+            DiffMode::Inline => &self.inline_hunk_rows,
+            DiffMode::SideBySide => &self.split_hunk_rows,
+        }
+    }
+}
+
+/// Returns `true` when `doc` is a text diff with at least one hunk and hidden lines exist
+/// outside the currently visible hunks (before, between, or after hunks).
+pub fn has_hidden_context(doc: &DiffDocument) -> bool {
+    let DiffDocument::Text {
+        hunks,
+        old_line_count,
+        new_line_count,
+        ..
+    } = doc
+    else {
+        return false;
+    };
+    if hunks.is_empty() {
+        return false;
+    }
+    let covered_old: u32 = hunks.iter().map(|h| h.old_count).sum();
+    let covered_new: u32 = hunks.iter().map(|h| h.new_count).sum();
+    covered_old < *old_line_count || covered_new < *new_line_count
+}
+
+/// Theme-aware background color for intraline emphasized byte spans, tuned for legibility
+/// in both dark and light presets over the base added/deleted row tint.
+pub fn intraline_emphasis_bg(kind: DiffLineKind, c: GitVeinColors) -> Option<Hsla> {
+    let alpha = if c.is_dark { 0.36 } else { 0.30 };
+    match kind {
+        DiffLineKind::Added => Some(GitVeinColors::with_alpha(c.success, alpha)),
+        DiffLineKind::Deleted => Some(GitVeinColors::with_alpha(c.error, alpha)),
+        DiffLineKind::Context => None,
+    }
+}
+
+fn floor_char_boundary_idx(s: &str, mut idx: usize) -> usize {
+    idx = idx.min(s.len());
+    while idx > 0 && !s.is_char_boundary(idx) {
+        idx -= 1;
+    }
+    idx
+}
+
+fn ceil_char_boundary_idx(s: &str, mut idx: usize) -> usize {
+    idx = idx.min(s.len());
+    while idx < s.len() && !s.is_char_boundary(idx) {
+        idx += 1;
+    }
+    idx
+}
+
+/// Sanitizes byte ranges to sorted, merged, non-empty, UTF-8 char-boundary-aligned ranges
+/// within `0..content.len()`.
+fn sanitize_emphasized_ranges(content: &str, ranges: &[Range<usize>]) -> Vec<Range<usize>> {
+    if content.is_empty() || ranges.is_empty() {
+        return Vec::new();
+    }
+    let len = content.len();
+    let mut cleaned: Vec<Range<usize>> = ranges
+        .iter()
+        .filter_map(|r| {
+            if r.start >= r.end || r.start >= len {
+                return None;
+            }
+            let start = floor_char_boundary_idx(content, r.start);
+            let end = ceil_char_boundary_idx(content, r.end.min(len));
+            (start < end).then_some(start..end)
+        })
+        .collect();
+    cleaned.sort_by_key(|r| (r.start, r.end));
+
+    let mut merged: Vec<Range<usize>> = Vec::with_capacity(cleaned.len());
+    for range in cleaned {
+        if let Some(last) = merged.last_mut() {
+            if last.end >= range.start {
+                last.end = last.end.max(range.end);
+                continue;
+            }
+        }
+        merged.push(range);
+    }
+    merged
+}
+
+/// Combines `syntect` syntax foreground spans with intraline emphasized byte ranges into
+/// sorted, non-overlapping, UTF-8 char-boundary-safe `gpui::HighlightStyle` runs.
+///
+/// Overlapping syntax and intraline spans are split cleanly at every boundary so syntax
+/// foreground colors are preserved underneath the intraline emphasis background.
+pub fn build_line_highlight_runs(
+    content: &str,
+    spans: &[(Range<usize>, &'static str)],
+    emphasized_ranges: &[Range<usize>],
+    kind: DiffLineKind,
+    c: GitVeinColors,
+    highlight_theme: Option<&HighlightTheme>,
+) -> Vec<(Range<usize>, HighlightStyle)> {
+    if content.is_empty() {
+        return Vec::new();
+    }
+    let len = content.len();
+
+    let mut valid_syntax: Vec<(Range<usize>, &'static str)> = spans
+        .iter()
+        .filter_map(|(r, name)| {
+            if r.start < r.end
+                && r.end <= len
+                && content.is_char_boundary(r.start)
+                && content.is_char_boundary(r.end)
+            {
+                Some((r.clone(), *name))
+            } else {
+                None
+            }
+        })
+        .collect();
+    valid_syntax.sort_by_key(|(r, _)| (r.start, r.end));
+
+    let emphasis_bg = intraline_emphasis_bg(kind, c);
+    let valid_emph = if emphasis_bg.is_some() {
+        sanitize_emphasized_ranges(content, emphasized_ranges)
+    } else {
+        Vec::new()
+    };
+
+    if valid_syntax.is_empty() && valid_emph.is_empty() {
+        return Vec::new();
+    }
+
+    // Fast path when there is no intraline emphasis: emit syntax spans directly.
+    if valid_emph.is_empty() {
+        return valid_syntax
+            .into_iter()
+            .map(|(range, name)| (range, resolve_highlight_style(name, c, highlight_theme)))
+            .collect();
+    }
+
+    // Fast path when there are no syntax spans: emit emphasized background runs directly.
+    if valid_syntax.is_empty() {
+        let style = HighlightStyle {
+            background_color: emphasis_bg,
+            ..Default::default()
+        };
+        return valid_emph.into_iter().map(|r| (r, style)).collect();
+    }
+
+    let mut boundaries = Vec::with_capacity((valid_syntax.len() + valid_emph.len()) * 2);
+    for (r, _) in &valid_syntax {
+        boundaries.push(r.start);
+        boundaries.push(r.end);
+    }
+    for r in &valid_emph {
+        boundaries.push(r.start);
+        boundaries.push(r.end);
+    }
+    boundaries.sort_unstable();
+    boundaries.dedup();
+
+    let mut runs: Vec<(Range<usize>, HighlightStyle)> = Vec::with_capacity(boundaries.len());
+    let mut last_key: Option<(Option<&'static str>, bool)> = None;
+    let mut syn_idx = 0usize;
+    let mut emph_idx = 0usize;
+
+    for pair in boundaries.windows(2) {
+        let start = pair[0];
+        let end = pair[1];
+        if start >= end {
+            continue;
+        }
+
+        while syn_idx < valid_syntax.len() && valid_syntax[syn_idx].0.end <= start {
+            syn_idx += 1;
+        }
+        let token = valid_syntax
+            .get(syn_idx)
+            .filter(|(r, _)| r.start <= start && r.end >= end)
+            .map(|(_, name)| *name);
+
+        while emph_idx < valid_emph.len() && valid_emph[emph_idx].end <= start {
+            emph_idx += 1;
+        }
+        let is_emph = valid_emph
+            .get(emph_idx)
+            .is_some_and(|r| r.start <= start && r.end >= end);
+
+        if token.is_none() && !is_emph {
+            last_key = None;
+            continue;
+        }
+
+        let key = (token, is_emph);
+        if last_key == Some(key) {
+            if let Some((last_range, _)) = runs.last_mut() {
+                if last_range.end == start {
+                    last_range.end = end;
+                    continue;
+                }
+            }
+        }
+
+        let mut style = match token {
+            Some(name) => resolve_highlight_style(name, c, highlight_theme),
+            None => HighlightStyle::default(),
+        };
+        if is_emph {
+            style.background_color = emphasis_bg;
+        }
+        runs.push((start..end, style));
+        last_key = Some(key);
+    }
+
+    runs
 }
 
 struct LineHighlighter {
@@ -763,5 +994,169 @@ mod tests {
             let comment = resolve_highlight_style("comment", colors, None);
             assert_eq!(comment.font_style, Some(FontStyle::Italic));
         }
+    }
+
+    #[test]
+    fn intraline_and_syntect_span_intersection_splits_cleanly() {
+        let line = "let greeting = \"hello_world\";";
+        let syntax_spans = vec![(0..3, "keyword"), (15..28, "string")];
+        // Intraline emphasis covers "world" inside the string literal (22..27) and overlaps outside
+        let emphasized = vec![1..2, 22..27];
+
+        for colors in [DARK_COLORS, LIGHT_COLORS] {
+            let runs = build_line_highlight_runs(
+                line,
+                &syntax_spans,
+                &emphasized,
+                DiffLineKind::Added,
+                colors,
+                None,
+            );
+            let expected_bg = intraline_emphasis_bg(DiffLineKind::Added, colors);
+            assert!(expected_bg.is_some());
+
+            // Verify sorted, non-overlapping, valid UTF-8 boundaries
+            for w in runs.windows(2) {
+                assert!(w[0].0.end <= w[1].0.start);
+            }
+            for (r, _) in &runs {
+                assert!(r.start < r.end && r.end <= line.len());
+                assert!(line.is_char_boundary(r.start));
+                assert!(line.is_char_boundary(r.end));
+            }
+
+            // "let" split into 0..1 (keyword, no bg), 1..2 (keyword + bg), 2..3 (keyword, no bg)
+            let kw_color = resolve_highlight_style("keyword", colors, None).color;
+            let str_color = resolve_highlight_style("string", colors, None).color;
+            assert!(runs.iter().any(|(r, st)| *r == (0..1)
+                && st.color == kw_color
+                && st.background_color.is_none()));
+            assert!(runs.iter().any(|(r, st)| *r == (1..2)
+                && st.color == kw_color
+                && st.background_color == expected_bg));
+            assert!(runs.iter().any(|(r, st)| *r == (2..3)
+                && st.color == kw_color
+                && st.background_color.is_none()));
+
+            // String split into 15..22 (string, no bg), 22..27 (string + bg), 27..28 (string, no bg)
+            assert!(runs.iter().any(|(r, st)| *r == (15..22)
+                && st.color == str_color
+                && st.background_color.is_none()));
+            assert!(runs.iter().any(|(r, st)| *r == (22..27)
+                && st.color == str_color
+                && st.background_color == expected_bg));
+            assert!(runs.iter().any(|(r, st)| *r == (27..28)
+                && st.color == str_color
+                && st.background_color.is_none()));
+        }
+    }
+
+    #[test]
+    fn intraline_span_merging_handles_utf8_cjk_emoji_and_bad_boundaries() {
+        let line = "let msg = \"你好🚀世界\";";
+        let hi_start = line.find("你好").unwrap();
+        let emoji_start = line.find("🚀").unwrap();
+        let world_end = line.find("世界").unwrap() + "世界".len();
+        let syntax_spans = highlight_single_line("src/lib.rs", line);
+
+        // Intentionally pass misaligned mid-character byte offsets + out-of-bounds end
+        let bad_emphasized = vec![
+            (hi_start + 1)..(emoji_start + 2),
+            emoji_start..(world_end + 99),
+        ];
+        let runs = build_line_highlight_runs(
+            line,
+            &syntax_spans,
+            &bad_emphasized,
+            DiffLineKind::Deleted,
+            DARK_COLORS,
+            None,
+        );
+        assert!(!runs.is_empty());
+        for (r, _) in &runs {
+            assert!(r.start < r.end && r.end <= line.len());
+            assert!(line.is_char_boundary(r.start));
+            assert!(line.is_char_boundary(r.end));
+            // Must be sliceable without panic
+            let _ = &line[r.clone()];
+        }
+        assert!(runs.iter().any(|(_, st)| st.background_color.is_some()));
+
+        // Context lines never receive intraline emphasis backgrounds
+        let ctx_range = hi_start..world_end;
+        let ctx_runs = build_line_highlight_runs(
+            line,
+            &[],
+            std::slice::from_ref(&ctx_range),
+            DiffLineKind::Context,
+            DARK_COLORS,
+            None,
+        );
+        assert!(ctx_runs.is_empty());
+    }
+
+    #[test]
+    fn highlighted_diff_propagates_emphasized_ranges_and_maps_hunk_row_indices() {
+        use gitvein_git::compute_text_diff_with_context;
+
+        let mut old_lines: Vec<String> = (1..=30).map(|i| format!("let val_{i} = {i};")).collect();
+        let mut new_lines = old_lines.clone();
+        new_lines[2] = "let val_3 = 300;".to_string();
+        new_lines[26] = "let val_27 = 2700;".to_string();
+        old_lines.push(String::new());
+        new_lines.push(String::new());
+
+        let doc = compute_text_diff("src/calc.rs", &old_lines.join("\n"), &new_lines.join("\n"));
+        assert!(has_hidden_context(&doc));
+
+        let hl = HighlightedDiff::from_document(&doc);
+
+        // Verify hunk_row_indices point directly to HunkHeader rows in both Inline and SideBySide
+        for mode in [DiffMode::Inline, DiffMode::SideBySide] {
+            let indices = hl.hunk_row_indices(mode);
+            let rows = hl.rows(mode);
+            assert_eq!(indices.len(), 2);
+            for (expected_hunk, &row_idx) in indices.iter().enumerate() {
+                assert!(
+                    matches!(
+                        rows.get(row_idx),
+                        Some(FlatDiffRow::HunkHeader { hunk_index, .. }) if *hunk_index == expected_hunk
+                    ),
+                    "mode {mode:?}: expected HunkHeader({expected_hunk}) at row {row_idx}"
+                );
+            }
+        }
+        // Inline and SideBySide have different row offsets for hunk 1 because deleted+added pair on one split row
+        assert_ne!(
+            hl.hunk_row_indices(DiffMode::Inline)[1],
+            hl.hunk_row_indices(DiffMode::SideBySide)[1]
+        );
+
+        // Intraline emphasized_ranges propagated into both InlineLine and SplitLine cells
+        assert!(hl.inline_rows.iter().any(|r| matches!(
+            r,
+            FlatDiffRow::InlineLine {
+                kind: DiffLineKind::Added,
+                emphasized_ranges,
+                ..
+            } if !emphasized_ranges.is_empty()
+        )));
+        assert!(hl.split_rows.iter().any(|r| matches!(
+            r,
+            FlatDiffRow::SplitLine {
+                left: Some(left),
+                right: Some(right),
+                ..
+            } if !left.emphasized_ranges.is_empty() && !right.emphasized_ranges.is_empty()
+        )));
+
+        // Full context expansion removes hidden context
+        let expanded = compute_text_diff_with_context(
+            "src/calc.rs",
+            &old_lines.join("\n"),
+            &new_lines.join("\n"),
+            usize::MAX,
+        );
+        assert!(!has_hidden_context(&expanded));
     }
 }

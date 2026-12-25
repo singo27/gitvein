@@ -8,25 +8,28 @@ mod context_menus;
 mod highlight;
 
 pub use highlight::{
-    find_syntax_for_path, highlight_single_line, resolve_highlight_style, FlatDiffRow,
-    HighlightedCell, HighlightedDiff, LineHighlightSpans,
+    build_line_highlight_runs, find_syntax_for_path, has_hidden_context, highlight_single_line,
+    intraline_emphasis_bg, resolve_highlight_style, FlatDiffRow, HighlightedCell, HighlightedDiff,
+    LineHighlightSpans,
 };
 
 use std::ops::Range;
 use std::sync::Arc;
 
 use gitvein_config::Locale;
-use gitvein_git::{DiffDocument, DiffLineKind, FileChangeItem};
+use gitvein_git::{
+    DiffDocument, DiffLineKind, FileChangeItem, FileChangeKind, DEFAULT_CONTEXT_LINES,
+};
 use gpui::{
-    div, prelude::FluentBuilder as _, px, rgb, uniform_list, Context, HighlightStyle,
-    InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled, StyledText,
+    div, prelude::FluentBuilder as _, px, rgb, uniform_list, Context, InteractiveElement as _,
+    IntoElement, MouseButton, MouseDownEvent, ParentElement as _, SharedString,
+    StatefulInteractiveElement as _, Styled, StyledText,
 };
 use gpui_component::highlighter::HighlightTheme;
 use gpui_component::ActiveTheme as _;
 
 use self::context_menus::{open_diff_row_context_menu, SplitClickSide};
-use super::{GitGraphEvent, GitGraphView};
+use super::{GitGraphEvent, GitGraphOpenRevisionFileRequest, GitGraphView};
 use crate::context_menu::ContextTarget;
 use crate::i18n::strings;
 use crate::theme::GitVeinColors;
@@ -34,37 +37,23 @@ use crate::theme::GitVeinColors;
 fn render_highlighted_text(
     content: &SharedString,
     spans: &[(Range<usize>, &'static str)],
+    emphasized_ranges: &[Range<usize>],
+    kind: DiffLineKind,
     c: GitVeinColors,
     highlight_theme: &HighlightTheme,
 ) -> gpui::AnyElement {
     if content.is_empty() {
         return div().child(" ").into_any_element();
     }
-    if spans.is_empty() {
-        return div()
-            .text_color(rgb(c.foreground))
-            .child(content.clone())
-            .into_any_element();
-    }
 
-    let len = content.len();
-    let runs: Vec<(Range<usize>, HighlightStyle)> = spans
-        .iter()
-        .filter_map(|(range, name)| {
-            if range.start < range.end
-                && range.end <= len
-                && content.is_char_boundary(range.start)
-                && content.is_char_boundary(range.end)
-            {
-                Some((
-                    range.clone(),
-                    resolve_highlight_style(name, c, Some(highlight_theme)),
-                ))
-            } else {
-                None
-            }
-        })
-        .collect();
+    let runs = build_line_highlight_runs(
+        content.as_ref(),
+        spans,
+        emphasized_ranges,
+        kind,
+        c,
+        Some(highlight_theme),
+    );
 
     if runs.is_empty() {
         div()
@@ -182,7 +171,17 @@ pub(super) fn render_diff_pane(
                                         hunk_index: *hunk_index,
                                     };
                                     let is_ctx = view.is_diff_row_highlighted(idx, &ctx_target);
+                                    let is_active_hunk =
+                                        view.active_hunk_index == Some(*hunk_index);
                                     let ent_ctx = entity.clone();
+                                    let hunk_bg = if is_active_hunk {
+                                        GitVeinColors::with_alpha(
+                                            c.primary,
+                                            if c.is_dark { 0.22 } else { 0.18 },
+                                        )
+                                    } else {
+                                        GitVeinColors::with_alpha(c.primary, 0.1)
+                                    };
                                     div()
                                         .id(("diff-hunk", idx))
                                         .h(px(line_h))
@@ -190,13 +189,23 @@ pub(super) fn render_diff_pane(
                                         .px_2()
                                         .flex()
                                         .items_center()
-                                        .bg(GitVeinColors::with_alpha(c.primary, 0.1))
+                                        .bg(hunk_bg)
+                                        .when(is_active_hunk && !is_ctx, |d| {
+                                            d.border_l_2().border_color(rgb(c.primary))
+                                        })
                                         .when(is_ctx, |d| {
                                             d.border_1().border_color(GitVeinColors::with_alpha(
                                                 c.primary, 0.55,
                                             ))
                                         })
-                                        .text_color(rgb(c.muted_foreground))
+                                        .text_color(if is_active_hunk {
+                                            rgb(c.foreground)
+                                        } else {
+                                            rgb(c.muted_foreground)
+                                        })
+                                        .when(is_active_hunk, |d| {
+                                            d.font_weight(gpui::FontWeight::MEDIUM)
+                                        })
                                         .truncate()
                                         .on_mouse_down(
                                             MouseButton::Right,
@@ -220,6 +229,7 @@ pub(super) fn render_diff_pane(
                                     new_lineno,
                                     content,
                                     spans,
+                                    emphasized_ranges,
                                 } => {
                                     let ctx_target = ContextTarget::GitDiffLine {
                                         repo_id: view.repo.id.clone(),
@@ -327,6 +337,8 @@ pub(super) fn render_diff_pane(
                                                 .child(render_highlighted_text(
                                                     content,
                                                     spans,
+                                                    emphasized_ranges,
+                                                    *kind,
                                                     c,
                                                     &highlight_theme,
                                                 )),
@@ -444,6 +456,8 @@ pub(super) fn render_diff_pane(
                                                             d.child(render_highlighted_text(
                                                                 &cell.content,
                                                                 &cell.spans,
+                                                                &cell.emphasized_ranges,
+                                                                cell.kind,
                                                                 c,
                                                                 &highlight_theme,
                                                             ))
@@ -502,6 +516,8 @@ pub(super) fn render_diff_pane(
                                                             d.child(render_highlighted_text(
                                                                 &cell.content,
                                                                 &cell.spans,
+                                                                &cell.emphasized_ranges,
+                                                                cell.kind,
                                                                 c,
                                                                 &highlight_theme,
                                                             ))
@@ -540,6 +556,18 @@ pub(super) fn render_diff_pane(
             let hist_path = file.path.clone();
             let disk_path = repo_root.join(&file.path);
             let exists = view.existing_disk_files.contains(&file.path);
+            let hunk_total = view.hunk_row_indices.len();
+            let hunk_current = view
+                .active_hunk_index
+                .map_or(1, |i| i + 1)
+                .min(hunk_total.max(1));
+            let hidden_ctx = view.active_diff.as_ref().is_some_and(has_hidden_context);
+            let is_expanded_ctx = view.diff_context_lines > DEFAULT_CONTEXT_LINES;
+            let open_rev = view
+                .concrete_revision_for_open()
+                .filter(|_| file.kind != FileChangeKind::Deleted);
+            let rev_repo_id = view.repo.id.clone();
+            let rev_rel_path = file.path.clone();
             this.child(
                 div()
                     .h(px(28.0))
@@ -566,8 +594,150 @@ pub(super) fn render_diff_pane(
                         div()
                             .flex()
                             .items_center()
-                            .gap_1p5()
+                            .gap_1()
                             .flex_shrink_0()
+                            .when(hunk_total > 0, |d| {
+                                d.child(
+                                    div()
+                                        .px_1p5()
+                                        .py_0p5()
+                                        .rounded(px(4.0))
+                                        .bg(GitVeinColors::with_alpha(c.primary, 0.14))
+                                        .border_1()
+                                        .border_color(GitVeinColors::with_alpha(c.primary, 0.4))
+                                        .text_color(rgb(c.foreground))
+                                        .child(format!("Hunk {hunk_current} / {hunk_total}")),
+                                )
+                                .child(
+                                    div()
+                                        .id("diff-hdr-prev-hunk")
+                                        .px_1p5()
+                                        .py_0p5()
+                                        .rounded(px(4.0))
+                                        .bg(rgb(c.background))
+                                        .border_1()
+                                        .border_color(rgb(c.border))
+                                        .text_color(rgb(c.muted_foreground))
+                                        .hover(move |st| {
+                                            st.border_color(rgb(c.primary))
+                                                .text_color(rgb(c.foreground))
+                                        })
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.prev_hunk(cx);
+                                        }))
+                                        .child(format!("↑ {}", s.git_graph.prev_hunk)),
+                                )
+                                .child(
+                                    div()
+                                        .id("diff-hdr-next-hunk")
+                                        .px_1p5()
+                                        .py_0p5()
+                                        .rounded(px(4.0))
+                                        .bg(rgb(c.background))
+                                        .border_1()
+                                        .border_color(rgb(c.border))
+                                        .text_color(rgb(c.muted_foreground))
+                                        .hover(move |st| {
+                                            st.border_color(rgb(c.primary))
+                                                .text_color(rgb(c.foreground))
+                                        })
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.next_hunk(cx);
+                                        }))
+                                        .child(format!("↓ {}", s.git_graph.next_hunk)),
+                                )
+                            })
+                            .when(hidden_ctx, |d| {
+                                d.child(
+                                    div()
+                                        .id("diff-hdr-expand-20")
+                                        .px_1p5()
+                                        .py_0p5()
+                                        .rounded(px(4.0))
+                                        .bg(rgb(c.background))
+                                        .border_1()
+                                        .border_color(rgb(c.border))
+                                        .text_color(rgb(c.muted_foreground))
+                                        .hover(move |st| {
+                                            st.border_color(rgb(c.primary))
+                                                .text_color(rgb(c.foreground))
+                                        })
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.expand_diff_context(20, window, cx);
+                                        }))
+                                        .child(s.git_graph.expand_context_20),
+                                )
+                                .child(
+                                    div()
+                                        .id("diff-hdr-expand-all")
+                                        .px_1p5()
+                                        .py_0p5()
+                                        .rounded(px(4.0))
+                                        .bg(rgb(c.background))
+                                        .border_1()
+                                        .border_color(rgb(c.border))
+                                        .text_color(rgb(c.muted_foreground))
+                                        .hover(move |st| {
+                                            st.border_color(rgb(c.primary))
+                                                .text_color(rgb(c.foreground))
+                                        })
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.expand_all_diff_context(window, cx);
+                                        }))
+                                        .child(s.git_graph.expand_all_context),
+                                )
+                            })
+                            .when(is_expanded_ctx, |d| {
+                                d.child(
+                                    div()
+                                        .id("diff-hdr-collapse-ctx")
+                                        .px_1p5()
+                                        .py_0p5()
+                                        .rounded(px(4.0))
+                                        .bg(rgb(c.background))
+                                        .border_1()
+                                        .border_color(rgb(c.border))
+                                        .text_color(rgb(c.muted_foreground))
+                                        .hover(move |st| {
+                                            st.border_color(rgb(c.primary))
+                                                .text_color(rgb(c.foreground))
+                                        })
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(|this, _, window, cx| {
+                                            this.reset_diff_context(window, cx);
+                                        }))
+                                        .child(s.git_graph.collapse_context),
+                                )
+                            })
+                            .when_some(open_rev, |d, revision| {
+                                let rid = rev_repo_id.clone();
+                                let rel = rev_rel_path.clone();
+                                d.child(
+                                    div()
+                                        .id("diff-hdr-open-revision")
+                                        .px_2()
+                                        .py_0p5()
+                                        .rounded(px(4.0))
+                                        .bg(rgb(c.background))
+                                        .border_1()
+                                        .border_color(rgb(c.border))
+                                        .text_color(rgb(c.foreground))
+                                        .hover(move |st| st.border_color(rgb(c.primary)))
+                                        .cursor_pointer()
+                                        .on_click(cx.listener(move |_, _, _, cx| {
+                                            cx.emit(GitGraphOpenRevisionFileRequest {
+                                                repo_id: rid.clone(),
+                                                revision: revision.clone(),
+                                                rel_path: rel.clone(),
+                                            });
+                                        }))
+                                        .child(s.git_graph.open_at_revision),
+                                )
+                            })
                             .child(
                                 div()
                                     .id("diff-hdr-history")

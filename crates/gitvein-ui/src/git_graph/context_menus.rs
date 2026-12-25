@@ -206,7 +206,7 @@ impl GitGraphView {
                     menu = menu.item(PopupMenuItem::new(cm.filter_by_author).on_click(
                         move |_, window, cx| {
                             let _ = w_author.update(cx, |this, cx| {
-                                this.filter_by_text(author_filter.clone(), window, cx);
+                                this.filter_by_author(author_filter.clone(), window, cx);
                             });
                         },
                     ));
