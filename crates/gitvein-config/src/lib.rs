@@ -254,8 +254,7 @@ impl AppConfig {
         } else {
             DEFAULT_UI_SCALE
         };
-        self.ui.ui_scale =
-            (raw_scale.clamp(MIN_UI_SCALE, MAX_UI_SCALE) * 100.0).round() / 100.0;
+        self.ui.ui_scale = (raw_scale.clamp(MIN_UI_SCALE, MAX_UI_SCALE) * 100.0).round() / 100.0;
         let raw_font = if self.ui.font_size.is_finite() {
             self.ui.font_size
         } else {
@@ -402,7 +401,10 @@ impl Default for DiscoveryConfig {
             max_depth: 4,
             max_dirs: 4_000,
             follow_symlinks: false,
-            exclude_dirs: DEFAULT_EXCLUDE_DIRS.iter().map(|s| (*s).to_string()).collect(),
+            exclude_dirs: DEFAULT_EXCLUDE_DIRS
+                .iter()
+                .map(|s| (*s).to_string())
+                .collect(),
         }
     }
 }
@@ -609,9 +611,9 @@ pub fn deduplicate_overlapping_roots(mut roots: Vec<ResolvedRoot>) -> Vec<Resolv
 
     let mut kept: Vec<ResolvedRoot> = Vec::with_capacity(roots.len());
     for candidate in roots {
-        let covered = kept
-            .iter()
-            .any(|existing| candidate.path == existing.path || candidate.path.starts_with(&existing.path));
+        let covered = kept.iter().any(|existing| {
+            candidate.path == existing.path || candidate.path.starts_with(&existing.path)
+        });
         if !covered {
             kept.push(candidate);
         }
@@ -629,7 +631,10 @@ pub fn expand_tilde_with_home(input: &str, home: Option<&Path>) -> PathBuf {
         if let Some(h) = home {
             return h.to_path_buf();
         }
-    } else if let Some(rest) = input.strip_prefix("~/").or_else(|| input.strip_prefix("~\\")) {
+    } else if let Some(rest) = input
+        .strip_prefix("~/")
+        .or_else(|| input.strip_prefix("~\\"))
+    {
         if let Some(h) = home {
             return h.join(rest);
         }
@@ -1090,8 +1095,14 @@ mod tests {
         symlink(&target, &link).unwrap();
 
         write_file_atomic_preserving_symlink(&link, b"version = 1\n# updated\n").unwrap();
-        assert!(fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
-        assert_eq!(fs::read_to_string(&target).unwrap(), "version = 1\n# updated\n");
+        assert!(fs::symlink_metadata(&link)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(
+            fs::read_to_string(&target).unwrap(),
+            "version = 1\n# updated\n"
+        );
     }
 
     #[test]

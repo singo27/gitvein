@@ -187,9 +187,7 @@ fn ensure_within_canonical_roots(
             if let Ok(canonical_self) = fs::canonicalize(&abs_path) {
                 if canonical_roots.contains(&canonical_self)
                     && raw_allowed_roots.iter().any(|raw_root| {
-                        resolve_leaf_path_without_following(raw_root)
-                            .ok()
-                            .as_ref()
+                        resolve_leaf_path_without_following(raw_root).ok().as_ref()
                             == Some(&candidate)
                     })
                 {
@@ -325,10 +323,7 @@ fn ensure_not_workspace_root(
     Ok(())
 }
 
-fn ensure_not_git_path(
-    resolved_path: &Path,
-    canonical_roots: &[PathBuf],
-) -> Result<(), FsOpError> {
+fn ensure_not_git_path(resolved_path: &Path, canonical_roots: &[PathBuf]) -> Result<(), FsOpError> {
     // Check relative to the deepest matched workspace root so ancestors above the workspace
     // cannot trigger false positives, while still blocking a `.git` root itself.
     let matched_root = canonical_roots
@@ -375,10 +370,15 @@ pub fn create_file_safe(
 ) -> Result<PathBuf, FsOpError> {
     validate_entry_name(name)?;
     let canonical_roots = canonicalize_allowed_roots(allowed_roots);
-    let target = ensure_within_canonical_roots(&parent_dir.join(name), allowed_roots, &canonical_roots)?;
+    let target =
+        ensure_within_canonical_roots(&parent_dir.join(name), allowed_roots, &canonical_roots)?;
     ensure_not_git_path(&target, &canonical_roots)?;
 
-    match OpenOptions::new().write(true).create_new(true).open(&target) {
+    match OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&target)
+    {
         Ok(_) => Ok(target),
         Err(err) if err.kind() == ErrorKind::AlreadyExists => Err(FsOpError::AlreadyExists(target)),
         Err(err) => Err(FsOpError::Io(err)),
@@ -395,7 +395,8 @@ pub fn create_dir_safe(
 ) -> Result<PathBuf, FsOpError> {
     validate_entry_name(name)?;
     let canonical_roots = canonicalize_allowed_roots(allowed_roots);
-    let target = ensure_within_canonical_roots(&parent_dir.join(name), allowed_roots, &canonical_roots)?;
+    let target =
+        ensure_within_canonical_roots(&parent_dir.join(name), allowed_roots, &canonical_roots)?;
     ensure_not_git_path(&target, &canonical_roots)?;
 
     match fs::create_dir(&target) {
@@ -1112,7 +1113,11 @@ mod tests {
         fs::write(&file, "hello trash").unwrap();
         delete_entry_safe(&file, &roots, DeleteMode::Trash).unwrap();
         assert!(!file.exists());
-        assert!(xdg_data.join("Trash").join("files").join("trash_me.txt").is_file());
+        assert!(xdg_data
+            .join("Trash")
+            .join("files")
+            .join("trash_me.txt")
+            .is_file());
         assert!(xdg_data
             .join("Trash")
             .join("info")

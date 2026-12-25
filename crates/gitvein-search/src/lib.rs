@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Instant;
 
+use gitvein_workspace::{resolve_repo_for_path, DiscoveredRepo, RepoId};
 use grep_matcher::Matcher as GrepMatcher;
 use grep_regex::RegexMatcherBuilder;
 use grep_searcher::sinks::UTF8;
@@ -20,7 +21,6 @@ use nucleo_matcher::{Config as NucleoConfig, Matcher as NucleoMatcher, Utf32Str}
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
-use gitvein_workspace::{resolve_repo_for_path, DiscoveredRepo, RepoId};
 
 pub const DEFAULT_MAX_MATCHES: usize = 5_000;
 pub const DEFAULT_MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
@@ -331,7 +331,9 @@ pub fn replace_in_files_within_roots(
             continue;
         }
         if !canonical_roots.is_empty()
-            && !canonical_roots.iter().any(|root| canonical.starts_with(root))
+            && !canonical_roots
+                .iter()
+                .any(|root| canonical.starts_with(root))
         {
             summary.failed_files.push((
                 path.clone(),
@@ -398,7 +400,10 @@ pub fn build_replace_regex(query: &ContentSearchQuery) -> Result<regex::Regex, S
         .map_err(|e| SearchError::InvalidRegex(e.to_string()))
 }
 
-fn write_preserving_symlink(target: &Path, bytes: &[u8]) -> Result<(), gitvein_config::ConfigError> {
+fn write_preserving_symlink(
+    target: &Path,
+    bytes: &[u8],
+) -> Result<(), gitvein_config::ConfigError> {
     gitvein_config::write_file_atomic_preserving_symlink(target, bytes)
 }
 
@@ -476,15 +481,17 @@ pub fn excerpt_line_utf8_safe(
     let start_char = first_char_pos.saturating_sub(lead_context);
     let end_char = (start_char + max_chars).min(char_indices.len());
 
-    let start_byte = char_indices
-        .get(start_char)
-        .map_or(0, |(b, _)| *b);
+    let start_byte = char_indices.get(start_char).map_or(0, |(b, _)| *b);
     let end_byte = char_indices
         .get(end_char)
         .map_or(trimmed.len(), |(b, _)| *b);
 
     let prefix = if start_char > 0 { "…" } else { "" };
-    let suffix = if end_char < char_indices.len() { "…" } else { "" };
+    let suffix = if end_char < char_indices.len() {
+        "…"
+    } else {
+        ""
+    };
     let prefix_len = prefix.len();
     let snippet = &trimmed[start_byte..end_byte];
     let preview = format!("{prefix}{snippet}{suffix}");
@@ -595,11 +602,7 @@ pub fn build_file_index(
 }
 
 /// Fuzzy-ranks `files` against `query` using `nucleo-matcher` and returns up to `limit` hits.
-pub fn fuzzy_search_files(
-    files: &[IndexedFile],
-    query: &str,
-    limit: usize,
-) -> Vec<QuickOpenMatch> {
+pub fn fuzzy_search_files(files: &[IndexedFile], query: &str, limit: usize) -> Vec<QuickOpenMatch> {
     let trimmed = query.trim();
     if trimmed.is_empty() {
         return files
@@ -640,9 +643,9 @@ pub fn fuzzy_search_files(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use tempfile::tempdir;
     use gitvein_config::ResolvedRoot;
     use gitvein_workspace::discover_workspace_repos;
+    use tempfile::tempdir;
 
     #[test]
     fn content_search_case_word_regex_options() {
@@ -833,7 +836,11 @@ mod tests {
         let dir = tempdir().unwrap();
         let root = fs::canonicalize(dir.path()).unwrap();
         fs::create_dir_all(root.join("fusion-server/.git")).unwrap();
-        fs::write(root.join("fusion-server/.git/HEAD"), "ref: refs/heads/main\n").unwrap();
+        fs::write(
+            root.join("fusion-server/.git/HEAD"),
+            "ref: refs/heads/main\n",
+        )
+        .unwrap();
         fs::create_dir_all(root.join("fusion-server/src")).unwrap();
         fs::create_dir_all(root.join("docs")).unwrap();
         fs::write(root.join("fusion-server/src/auth.rs"), "pub fn auth() {}").unwrap();
@@ -852,7 +859,9 @@ mod tests {
         );
         let index = build_file_index(&[root], &disc.repos, &[], 50_000);
         assert_eq!(index.len(), 3);
-        assert!(index.iter().any(|f| f.rel_path == "docs/architecture.md" && f.repo_id.is_none()));
+        assert!(index
+            .iter()
+            .any(|f| f.rel_path == "docs/architecture.md" && f.repo_id.is_none()));
 
         let hits = fuzzy_search_files(&index, "fus/auth", 10);
         assert!(!hits.is_empty());
@@ -956,7 +965,10 @@ mod tests {
             .unwrap()
             .file_type()
             .is_symlink());
-        assert_eq!(fs::read_to_string(&real_inside).unwrap(), "hello REDACTED\n");
+        assert_eq!(
+            fs::read_to_string(&real_inside).unwrap(),
+            "hello REDACTED\n"
+        );
 
         // Outside file MUST remain completely untouched
         assert_eq!(fs::read_to_string(&outside_file).unwrap(), "hello secret\n");

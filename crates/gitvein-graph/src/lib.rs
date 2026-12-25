@@ -6,8 +6,8 @@
 //! - Explicit `merge_in_lanes` when multiple active lanes converge onto the same commit
 //! - `LaneStateSnapshot` for O(K * L) incremental pagination without recomputing prior rows
 
-use serde::{Deserialize, Serialize};
 use gitvein_git::{CommitRow, GraphPage};
+use serde::{Deserialize, Serialize};
 
 pub const COLOR_COUNT: usize = 8;
 
@@ -70,9 +70,7 @@ impl GraphLayout {
     /// Builds a complete layout from a `GraphPage` (including optional row 0 `UncommittedRow`).
     pub fn from_page(page: &GraphPage) -> Self {
         let mut layout = Self {
-            rows: Vec::with_capacity(
-                page.commits.len() + usize::from(page.uncommitted.is_some()),
-            ),
+            rows: Vec::with_capacity(page.commits.len() + usize::from(page.uncommitted.is_some())),
             max_lanes: 1,
             has_uncommitted_row: page.uncommitted.is_some(),
             compact_mode: false,
@@ -83,7 +81,10 @@ impl GraphLayout {
             let color_idx = layout.tail_state.next_color();
             let mut parent_edges = Vec::new();
             if let Some(head_hash) = &uncommitted.head_hash {
-                layout.tail_state.active_lanes.push(Some((head_hash.clone(), color_idx)));
+                layout
+                    .tail_state
+                    .active_lanes
+                    .push(Some((head_hash.clone(), color_idx)));
                 parent_edges.push(ParentEdge {
                     to_lane: 0,
                     color_idx,
@@ -171,13 +172,7 @@ impl GraphLayout {
             let row = layout_one_commit(&mut self.tail_state, commit);
             let row_width = row
                 .lane
-                .max(
-                    row.through_lanes
-                        .iter()
-                        .map(|(l, _)| *l)
-                        .max()
-                        .unwrap_or(0),
-                )
+                .max(row.through_lanes.iter().map(|(l, _)| *l).max().unwrap_or(0))
                 .max(
                     row.merge_in_lanes
                         .iter()
@@ -243,8 +238,11 @@ fn layout_one_commit(state: &mut LaneStateSnapshot, commit: &CommitRow) -> Graph
 
     let mut parent_edges = Vec::with_capacity(commit.parents.len());
     for (parent_idx, parent_hash) in commit.parents.iter().enumerate() {
-        if let Some((existing_lane, existing_color)) =
-            state.active_lanes.iter().enumerate().find_map(|(idx, slot)| {
+        if let Some((existing_lane, existing_color)) = state
+            .active_lanes
+            .iter()
+            .enumerate()
+            .find_map(|(idx, slot)| {
                 slot.as_ref()
                     .filter(|(h, _)| h == parent_hash)
                     .map(|(_, c)| (idx, *c))

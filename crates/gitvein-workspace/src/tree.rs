@@ -434,11 +434,19 @@ mod tests {
         let mut tree = build_workspace_tree(&resolved, &[], &excludes);
         let names: Vec<&str> = tree.iter().map(|n| n.name.as_str()).collect();
         // Directories first (case-insensitive), then files (including hidden .env.example, excluding .git and node_modules)
-        assert_eq!(names, vec!["Alpha", "zeta", ".env.example", "A.md", "b.txt"]);
+        assert_eq!(
+            names,
+            vec!["Alpha", "zeta", ".env.example", "A.md", "b.txt"]
+        );
         assert!(!tree[0].children_loaded);
 
         let exclude_set: HashSet<String> = excludes.into_iter().collect();
-        let toggled = toggle_dir_node(&mut tree, &root.join("Alpha"), &HashMap::new(), &exclude_set);
+        let toggled = toggle_dir_node(
+            &mut tree,
+            &root.join("Alpha"),
+            &HashMap::new(),
+            &exclude_set,
+        );
         assert!(toggled);
         assert!(tree[0].expanded);
         assert!(tree[0].children_loaded);
@@ -472,7 +480,12 @@ mod tests {
         let exclude_set = HashSet::new();
 
         // Expand `a`
-        assert!(toggle_dir_node(&mut tree, &root.join("a"), &repo_map, &exclude_set));
+        assert!(toggle_dir_node(
+            &mut tree,
+            &root.join("a"),
+            &repo_map,
+            &exclude_set
+        ));
         let a_node = tree.iter().find(|n| n.name == "a").unwrap();
         let loop_node = a_node
             .children
@@ -492,8 +505,18 @@ mod tests {
             .unwrap()
             .path
             .clone();
-        assert!(toggle_dir_node(&mut tree, &loop_path, &repo_map, &exclude_set));
-        assert!(toggle_dir_node(&mut tree, &to_b_path, &repo_map, &exclude_set));
+        assert!(toggle_dir_node(
+            &mut tree,
+            &loop_path,
+            &repo_map,
+            &exclude_set
+        ));
+        assert!(toggle_dir_node(
+            &mut tree,
+            &to_b_path,
+            &repo_map,
+            &exclude_set
+        ));
 
         // Inside `a/to_b`, `file_in_b.txt` is visible, while `to_a` (pointing back to ancestor `a`) is cycle-stopped
         let a_node = tree.iter().find(|n| n.name == "a").unwrap();
@@ -506,18 +529,31 @@ mod tests {
 
         let to_b_node = a_node.children.iter().find(|n| n.name == "to_b").unwrap();
         assert!(to_b_node.children.iter().any(|n| n.name == "file_in_b.txt"));
-        let to_a_node = to_b_node.children.iter().find(|n| n.name == "to_a").unwrap();
+        let to_a_node = to_b_node
+            .children
+            .iter()
+            .find(|n| n.name == "to_a")
+            .unwrap();
         assert!(to_a_node.children_loaded);
         assert!(to_a_node.children.is_empty());
         let to_a_path = to_a_node.path.clone();
 
         // Toggling `a/to_b/to_a` does NOT load any children
-        assert!(toggle_dir_node(&mut tree, &to_a_path, &repo_map, &exclude_set));
+        assert!(toggle_dir_node(
+            &mut tree,
+            &to_a_path,
+            &repo_map,
+            &exclude_set
+        ));
         let visible = flatten_visible_nodes(&tree);
         assert!(visible.len() < 20);
         let a_node = tree.iter().find(|n| n.name == "a").unwrap();
         let to_b_node = a_node.children.iter().find(|n| n.name == "to_b").unwrap();
-        let to_a_node = to_b_node.children.iter().find(|n| n.name == "to_a").unwrap();
+        let to_a_node = to_b_node
+            .children
+            .iter()
+            .find(|n| n.name == "to_a")
+            .unwrap();
         assert!(to_a_node.children.is_empty());
     }
 }

@@ -8,10 +8,10 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use async_channel::{Receiver, Sender, TrySendError};
+use gitvein_config::ResolvedRoot;
 use notify::{RecursiveMode, Watcher};
 use notify_debouncer_mini::{new_debouncer, DebounceEventResult, DebouncedEventBatch, Debouncer};
 use tracing::{debug, warn};
-use gitvein_config::ResolvedRoot;
 
 use crate::{resolve_repo_for_path, DiscoveredRepo, RepoId};
 
@@ -108,10 +108,7 @@ impl WorkspaceWatcher {
             move |res: DebounceEventResult| match res {
                 Ok(DebouncedEventBatch::Events(events)) => {
                     let paths: Vec<PathBuf> = events.into_iter().map(|e| e.path).collect();
-                    let open_snapshot = open_files_cb
-                        .read()
-                        .map(|g| g.clone())
-                        .unwrap_or_default();
+                    let open_snapshot = open_files_cb.read().map(|g| g.clone()).unwrap_or_default();
                     let signals = classify_watch_batch(
                         &paths,
                         &roots_for_cb,
@@ -119,13 +116,7 @@ impl WorkspaceWatcher {
                         &exclude_set_for_cb,
                         &open_snapshot,
                     );
-                    dispatch_watch_signals(
-                        &tx_cb,
-                        signals,
-                        &repos_cb,
-                        &roots_for_cb,
-                        &overflow_cb,
-                    );
+                    dispatch_watch_signals(&tx_cb, signals, &repos_cb, &roots_for_cb, &overflow_cb);
                 }
                 Ok(DebouncedEventBatch::Rescan) => {
                     overflow_cb.store(false, Ordering::Release);
@@ -253,9 +244,7 @@ impl WorkspaceWatcher {
                     continue;
                 }
 
-                let remaining = state
-                    .max_watch_dirs
-                    .saturating_sub(state.watched_dir_count);
+                let remaining = state.max_watch_dirs.saturating_sub(state.watched_dir_count);
                 if remaining == 0 {
                     warn!(
                         limit = state.max_watch_dirs,
@@ -361,9 +350,7 @@ fn dispatch_watch_signals(
     roots: &[PathBuf],
     overflow: &AtomicBool,
 ) {
-    if overflow.swap(false, Ordering::AcqRel)
-        && !emit_rescan_signals(tx, repos, roots, overflow)
-    {
+    if overflow.swap(false, Ordering::AcqRel) && !emit_rescan_signals(tx, repos, roots, overflow) {
         return;
     }
 
@@ -687,7 +674,9 @@ mod tests {
             root.join("node_modules/pkg/index.js"),
             root.join("tmp/cache/scratch.txt"),
         ];
-        assert!(classify_watch_batch(&noise_batch, &roots_vec, &repos, &excludes, &open).is_empty());
+        assert!(
+            classify_watch_batch(&noise_batch, &roots_vec, &repos, &excludes, &open).is_empty()
+        );
 
         // Real signals under `/tmp/...` must NOT be dropped by ancestor `"tmp"` component
         let real_batch = vec![
@@ -743,7 +732,10 @@ mod tests {
             }
             std::thread::sleep(Duration::from_millis(25));
         }
-        assert!(got_open, "expected OpenFileModified signal from live debouncer");
+        assert!(
+            got_open,
+            "expected OpenFileModified signal from live debouncer"
+        );
     }
 
     #[test]
@@ -829,7 +821,8 @@ mod tests {
         let excludes = vec!["node_modules".to_string(), "target".to_string()];
 
         // Because `root` has `.git`, `root` is watched with RecursiveMode::NonRecursive
-        let watcher = WorkspaceWatcher::start(&resolved, repos.clone(), excludes.clone(), 80).unwrap();
+        let watcher =
+            WorkspaceWatcher::start(&resolved, repos.clone(), excludes.clone(), 80).unwrap();
         assert_eq!(watcher.mode, WatchMode::Full);
 
         // Excluded subdir must NOT be watched
@@ -851,14 +844,20 @@ mod tests {
         let deadline = std::time::Instant::now() + Duration::from_secs(2);
         while std::time::Instant::now() < deadline {
             if let Ok(sig) = watcher.receiver.try_recv() {
-                if matches!(sig, WatchSignal::WorktreeChanged { .. } | WatchSignal::TreeChanged { .. }) {
+                if matches!(
+                    sig,
+                    WatchSignal::WorktreeChanged { .. } | WatchSignal::TreeChanged { .. }
+                ) {
                     got_signal = true;
                     break;
                 }
             }
             std::thread::sleep(Duration::from_millis(25));
         }
-        assert!(got_signal, "expected watch signal from dynamically watched subdir");
+        assert!(
+            got_signal,
+            "expected watch signal from dynamically watched subdir"
+        );
 
         // In GitOnlyFallback mode (triggered by tiny max_watch_dirs = 0), watch_new_subdirs is a no-op
         let fallback_watcher = WorkspaceWatcher::start_with_max_watch_dirs(

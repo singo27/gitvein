@@ -503,30 +503,38 @@ mod tests {
     fn format_unified_hunk_and_file_diff_preserve_prefixes_and_header() {
         let hunk = DiffHunk {
             header: "@@ -10,3 +10,4 @@".to_string(),
+            old_start: 10,
+            old_count: 3,
+            new_start: 10,
+            new_count: 4,
             lines: vec![
                 DiffLine {
                     kind: DiffLineKind::Context,
                     old_lineno: Some(10),
                     new_lineno: Some(10),
                     content: "fn main() {".to_string(),
+                    emphasized_ranges: Vec::new(),
                 },
                 DiffLine {
                     kind: DiffLineKind::Deleted,
                     old_lineno: Some(11),
                     new_lineno: None,
                     content: "    println!(\"old\");".to_string(),
+                    emphasized_ranges: Vec::new(),
                 },
                 DiffLine {
                     kind: DiffLineKind::Added,
                     old_lineno: None,
                     new_lineno: Some(11),
                     content: "    println!(\"new\");".to_string(),
+                    emphasized_ranges: Vec::new(),
                 },
                 DiffLine {
                     kind: DiffLineKind::Added,
                     old_lineno: None,
                     new_lineno: Some(12),
                     content: "    println!(\"extra\");".to_string(),
+                    emphasized_ranges: Vec::new(),
                 },
             ],
             split_rows: Vec::new(),
@@ -546,6 +554,8 @@ mod tests {
             hunks: vec![hunk],
             total_additions: 2,
             total_deletions: 1,
+            old_line_count: 12,
+            new_line_count: 13,
         };
         assert_eq!(
             format_unified_file_diff(&doc).as_deref(),

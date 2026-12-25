@@ -475,7 +475,8 @@ mod tests {
         // Without custom excludes: .dotfiles, .dotfiles/nvim, .custom-hidden, and app are found;
         // .vscode (in DEFAULT_EXCLUDE_DIRS) and .git internals are skipped.
         let disc = discover_workspace_repos(&roots, 4, 4000, false, &[]);
-        let found_roots: HashSet<PathBuf> = disc.repos.iter().map(|r| r.root_path.clone()).collect();
+        let found_roots: HashSet<PathBuf> =
+            disc.repos.iter().map(|r| r.root_path.clone()).collect();
         assert!(found_roots.contains(&dotfiles));
         assert!(found_roots.contains(&dotfiles_nvim));
         assert!(found_roots.contains(&custom_hidden));
@@ -484,9 +485,13 @@ mod tests {
         assert!(!found_roots.contains(&fake_in_dot_git));
 
         // With explicit exclude for ".custom-hidden", it is skipped while ".dotfiles" remains discovered
-        let disc_excl = discover_workspace_repos(&roots, 4, 4000, false, &[".custom-hidden".into()]);
-        let found_excl: HashSet<PathBuf> =
-            disc_excl.repos.iter().map(|r| r.root_path.clone()).collect();
+        let disc_excl =
+            discover_workspace_repos(&roots, 4, 4000, false, &[".custom-hidden".into()]);
+        let found_excl: HashSet<PathBuf> = disc_excl
+            .repos
+            .iter()
+            .map(|r| r.root_path.clone())
+            .collect();
         assert!(found_excl.contains(&dotfiles));
         assert!(found_excl.contains(&dotfiles_nvim));
         assert!(!found_excl.contains(&custom_hidden));

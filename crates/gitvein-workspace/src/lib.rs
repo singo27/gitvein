@@ -18,9 +18,7 @@ pub use fs_ops::{
     create_dir_safe, create_file_safe, delete_entry_safe, ensure_within_roots, rename_entry_safe,
     validate_entry_name, DeleteMode, FsOpError,
 };
-pub use tree::{
-    build_workspace_tree, load_children, FileTreeNode, MAX_DIR_CHILDREN,
-};
+pub use tree::{build_workspace_tree, load_children, FileTreeNode, MAX_DIR_CHILDREN};
 pub use watcher::{WatchMode, WatchSignal, WorkspaceWatcher, DEFAULT_MAX_WATCH_DIRS};
 
 const FNV1A_64_OFFSET_BASIS: u64 = 0xcbf29ce484222325;
