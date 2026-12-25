@@ -1,13 +1,13 @@
 //! Themed Tag Details popover showing annotated/lightweight tag metadata, target commit,
 //! tagger info, message, copy actions, and jump-to-commit navigation.
 
-use chrono::{Local, TimeZone};
 use gitvein_config::Locale;
 use gitvein_git::TagDetails;
 use gpui::{
     div, prelude::FluentBuilder as _, px, rgb, Context, InteractiveElement as _, IntoElement,
     MouseButton, ParentElement as _, StatefulInteractiveElement as _, Styled,
 };
+use jiff::{tz::TimeZone, Timestamp};
 
 use super::GitGraphView;
 use crate::i18n::strings;
@@ -28,10 +28,13 @@ pub(super) fn format_tag_timestamp(ts: i64) -> String {
     if ts <= 0 {
         return String::new();
     }
-    Local
-        .timestamp_opt(ts, 0)
-        .single()
-        .map(|dt| dt.format("%Y-%m-%d %H:%M").to_string())
+    Timestamp::from_second(ts)
+        .ok()
+        .map(|t| {
+            t.to_zoned_datetime(TimeZone::system())
+                .strftime("%Y-%m-%d %H:%M")
+                .to_string()
+        })
         .unwrap_or_default()
 }
 

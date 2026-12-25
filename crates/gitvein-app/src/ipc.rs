@@ -889,18 +889,50 @@ mod tcp_ipc {
         stream.set_read_timeout(Some(timeout))?;
         stream.set_write_timeout(Some(timeout))?;
 
-        // Authenticate with the 128-bit hex token before sending the JSON command.
-        writeln!(stream, "{AUTH_PREFIX}{}", lock.token)?;
-        write_json_line(&mut stream, request)?;
+        // Authenticate with the 128-bit hex token and send the JSON command in a single write
+        // so the server cannot close the socket between lines and trigger EPIPE.
+        let encoded = serde_json::to_string(request)
+            .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
+        let mut payload =
+            Vec::with_capacity(AUTH_PREFIX.len() + lock.token.len() + 1 + encoded.len() + 1);
+        payload.extend_from_slice(AUTH_PREFIX.as_bytes());
+        payload.extend_from_slice(lock.token.as_bytes());
+        payload.push(b'\n');
+        payload.extend_from_slice(encoded.as_bytes());
+        payload.push(b'\n');
+
+        let write_err = match stream.write_all(&payload).and_then(|()| stream.flush()) {
+            Ok(()) => None,
+            Err(err)
+                if matches!(
+                    err.kind(),
+                    ErrorKind::BrokenPipe
+                        | ErrorKind::ConnectionReset
+                        | ErrorKind::ConnectionAborted
+                ) =>
+            {
+                // The server may reject invalid auth and close the socket before the write
+                // completes; try reading its JSON error response before reporting the I/O error.
+                Some(err)
+            }
+            Err(err) => return Err(IpcError::Io(err)),
+        };
 
         let mut reader = BufReader::new(stream);
-        let Some(line) = read_bounded_line(&mut reader)? else {
-            return Err(IpcError::Protocol(
-                "primary instance closed TCP IPC connection without a response".to_string(),
-            ));
-        };
-        serde_json::from_str::<OpenResponse>(line.trim())
-            .map_err(|err| IpcError::Protocol(format!("invalid JSON response: {err}")))
+        match read_bounded_line(&mut reader) {
+            Ok(Some(line)) => serde_json::from_str::<OpenResponse>(line.trim())
+                .map_err(|err| IpcError::Protocol(format!("invalid JSON response: {err}"))),
+            Ok(None) => {
+                if let Some(err) = write_err {
+                    Err(IpcError::Io(err))
+                } else {
+                    Err(IpcError::Protocol(
+                        "primary instance closed TCP IPC connection without a response".to_string(),
+                    ))
+                }
+            }
+            Err(err) => Err(IpcError::Io(write_err.unwrap_or(err))),
+        }
     }
 
     #[cfg(test)]
@@ -1436,8 +1468,25 @@ mod tests {
             bad_stream
                 .set_read_timeout(Some(DEFAULT_IPC_TIMEOUT))
                 .expect("set timeout");
-            writeln!(bad_stream, "AUTH 00000000000000000000000000000000").expect("write bad auth");
-            write_json_line(&mut bad_stream, &initial_req).expect("write cmd");
+            bad_stream
+                .set_write_timeout(Some(DEFAULT_IPC_TIMEOUT))
+                .expect("set write timeout");
+            let encoded = serde_json::to_string(&initial_req).expect("serialize cmd");
+            let payload = format!("AUTH 00000000000000000000000000000000\n{encoded}\n");
+            if let Err(err) = bad_stream
+                .write_all(payload.as_bytes())
+                .and_then(|()| bad_stream.flush())
+            {
+                assert!(
+                    matches!(
+                        err.kind(),
+                        io::ErrorKind::BrokenPipe
+                            | io::ErrorKind::ConnectionReset
+                            | io::ErrorKind::ConnectionAborted
+                    ),
+                    "unexpected write error: {err}"
+                );
+            }
             let mut reader = BufReader::new(bad_stream);
             let line = read_bounded_line(&mut reader)
                 .expect("read bad response")

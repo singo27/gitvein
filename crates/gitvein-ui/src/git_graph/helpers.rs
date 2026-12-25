@@ -2,9 +2,9 @@
 
 use std::collections::HashSet;
 
-use chrono::{Local, TimeZone};
 use gitvein_config::Locale;
 use gitvein_git::{RepoAuthor, UNCOMMITTED_HASH, WORKING_TREE_REVISION};
+use jiff::{tz::TimeZone, Timestamp};
 
 use super::GraphNavAction;
 
@@ -105,7 +105,7 @@ pub(super) fn format_timestamp(ts: i64, locale: Locale) -> String {
     if ts <= 0 {
         return String::new();
     }
-    let now = Local::now().timestamp();
+    let now = Timestamp::now().as_second();
     let diff = now - ts;
     let is_en = locale == Locale::EnUs;
     if (0..60).contains(&diff) {
@@ -135,10 +135,13 @@ pub(super) fn format_timestamp(ts: i64, locale: Locale) -> String {
             format!("{days} 天前")
         };
     }
-    Local
-        .timestamp_opt(ts, 0)
-        .single()
-        .map(|dt| dt.format("%Y-%m-%d").to_string())
+    Timestamp::from_second(ts)
+        .ok()
+        .map(|t| {
+            t.to_zoned_datetime(TimeZone::system())
+                .strftime("%Y-%m-%d")
+                .to_string()
+        })
         .unwrap_or_default()
 }
 

@@ -381,6 +381,16 @@ pub fn create_file_safe(
     {
         Ok(_) => Ok(target),
         Err(err) if err.kind() == ErrorKind::AlreadyExists => Err(FsOpError::AlreadyExists(target)),
+        // On Windows, `CreateFileW` with `CREATE_NEW` returns `ERROR_ACCESS_DENIED`
+        // (`ErrorKind::PermissionDenied`) when `target` already exists as a directory.
+        Err(err)
+            if matches!(
+                err.kind(),
+                ErrorKind::PermissionDenied | ErrorKind::IsADirectory
+            ) && fs::symlink_metadata(&target).is_ok() =>
+        {
+            Err(FsOpError::AlreadyExists(target))
+        }
         Err(err) => Err(FsOpError::Io(err)),
     }
 }

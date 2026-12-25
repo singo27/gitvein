@@ -4,7 +4,6 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use chrono::{SecondsFormat, Utc};
 use gitvein_config::{
     expand_tilde, write_file_atomic_preserving_symlink, AppConfig, ThemeMode, ThemePreset,
     UiDensity, DEFAULT_UI_SCALE,
@@ -13,6 +12,7 @@ use gpui::{
     div, img, prelude::*, px, rems, rgb, ClipboardItem, Context, IntoElement, MouseButton,
     MouseDownEvent, Window,
 };
+use jiff::Timestamp;
 
 use crate::i18n::{self, SettingsStrings};
 use crate::theme::GitVeinColors;
@@ -167,7 +167,10 @@ impl DiagnosticsSnapshot {
     }
 
     fn now_utc() -> String {
-        Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true)
+        let now = Timestamp::now();
+        Timestamp::from_second(now.as_second())
+            .unwrap_or(now)
+            .to_string()
     }
 }
 
@@ -802,8 +805,12 @@ mod tests {
             .as_str()
             .expect("generated_at_utc string");
         assert!(
-            chrono::DateTime::parse_from_rfc3339(ts).is_ok(),
+            ts.parse::<jiff::Timestamp>().is_ok(),
             "generated_at_utc should be valid ISO-8601/RFC3339, got: {ts}"
+        );
+        assert!(
+            ts.ends_with('Z') && !ts.contains('.'),
+            "generated_at_utc should be second-precision UTC RFC3339, got: {ts}"
         );
 
         // Strict privacy assertion: zero sensitive workspace names, IDs, or paths leak.

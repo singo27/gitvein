@@ -16,6 +16,7 @@ version = "0.3.0"
 edition = "2021"
 rust-version = "1.96"
 license = "Apache-2.0 OR MIT"
+publish = false
 
 [workspace.dependencies]
 # Vendored MIT Git engine
@@ -64,7 +65,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tempfile = "3"
 trash = "5"
 parking_lot = "0.12"
-chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+jiff = "1"
 
 # Windows mmap commit-limit patches from vscode-git-graph-rs (MIT)
 [patch.crates-io]

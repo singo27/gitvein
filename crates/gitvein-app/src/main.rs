@@ -157,22 +157,23 @@ fn apply_cli_targets_to_startup(
         .is_some_and(|e| e.eq_ignore_ascii_case("code-workspace"));
 
     let is_regular_file = !is_code_ws && first.is_file();
+    let first_canon = std::fs::canonicalize(first).unwrap_or_else(|_| first.clone());
 
     let matched_existing = config.workspaces.iter().find_map(|ws| {
         if is_code_ws {
             ws.code_workspace.as_deref().and_then(|cw| {
                 let cwp = gitvein_config::expand_tilde(cw);
                 let canon = std::fs::canonicalize(&cwp).unwrap_or(cwp);
-                (canon == *first).then(|| ws.id.clone())
+                (canon == first_canon).then(|| ws.id.clone())
             })
         } else {
             ws.roots.iter().find_map(|r| {
                 let rp = gitvein_config::expand_tilde(r);
                 let canon = std::fs::canonicalize(&rp).unwrap_or(rp);
                 let matches = if is_regular_file {
-                    first.starts_with(&canon)
+                    first_canon.starts_with(&canon)
                 } else {
-                    canon == *first
+                    canon == first_canon
                 };
                 matches.then(|| ws.id.clone())
             })
