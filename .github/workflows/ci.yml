@@ -10,6 +10,35 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  fmt:
+    name: Format Check (rustfmt)
+    runs-on: ubuntu-22.04
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+
+      - name: Check workspace formatting
+        run: cargo fmt --all -- --check
+
+  license-audit:
+    name: License & Advisory Audit (cargo-deny)
+    runs-on: ubuntu-22.04
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Run cargo-deny audit
+        uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          command: check
+
   check-and-test:
     name: Test & Clippy (${{ matrix.os }})
     runs-on: ${{ matrix.os }}
