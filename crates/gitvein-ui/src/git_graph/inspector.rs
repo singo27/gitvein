@@ -221,6 +221,27 @@ fn render_inspector_left(
             } else {
                 String::new()
             };
+            let body_text = if details.is_uncommitted {
+                match locale {
+                    Locale::ZhCn => format!(
+                        "当前工作区存在 {} 个未提交改动文件（只读审阅，点击下方文件查看 Diff 或跳转编辑）。",
+                        details.files.len()
+                    ),
+                    Locale::EnUs => {
+                        let file_noun = if details.files.len() == 1 {
+                            "file"
+                        } else {
+                            "files"
+                        };
+                        format!(
+                            "{} uncommitted changed {file_noun} in the working tree (read-only review; select a file to inspect its diff or open to edit).",
+                            details.files.len()
+                        )
+                    }
+                }
+            } else {
+                details.body.clone()
+            };
             this.child(
                 div()
                     .id("inspector-commit-meta")
@@ -255,7 +276,7 @@ fn render_inspector_left(
                             .text_color(rgb(c.foreground))
                             .max_h(px(54.0))
                             .overflow_hidden()
-                            .child(details.body.clone()),
+                            .child(body_text),
                     )
                     .when(!parents.is_empty(), |d| {
                         d.child(

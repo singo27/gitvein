@@ -3,7 +3,7 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
@@ -13,7 +13,7 @@ use notify::{RecursiveMode, Watcher};
 use notify_debouncer_mini::{new_debouncer, DebounceEventResult, DebouncedEventBatch, Debouncer};
 use tracing::{debug, warn};
 
-use crate::{resolve_repo_for_path, DiscoveredRepo, RepoId};
+use crate::{resolve_repo_for_canonical_path, DiscoveredRepo, RepoId};
 
 /// Above this estimated directory count, proactively fall back to `.git`-only watching
 /// to avoid exhausting Linux `fs.inotify.max_user_watches`.
@@ -49,12 +49,20 @@ struct ActiveWatchState {
     max_watch_dirs: usize,
 }
 
+#[derive(Debug, Default)]
+struct OpenFilesShared {
+    version: u64,
+    paths: Vec<PathBuf>,
+    already_canonical: bool,
+}
+
 pub struct WorkspaceWatcher {
     state: Mutex<ActiveWatchState>,
     tx: Sender<WatchSignal>,
     pub receiver: Receiver<WatchSignal>,
     pub mode: WatchMode,
-    open_files: Arc<RwLock<HashSet<PathBuf>>>,
+    open_files: Arc<RwLock<OpenFilesShared>>,
+    open_files_version: Arc<AtomicU64>,
     overflow: Arc<AtomicBool>,
     exclude_dirs: HashSet<String>,
     roots: Vec<PathBuf>,
@@ -89,8 +97,11 @@ impl WorkspaceWatcher {
     ) -> Result<Self, notify::Error> {
         let (tx, rx) = async_channel::bounded(256);
         let tx_cb = tx.clone();
-        let open_files: Arc<RwLock<HashSet<PathBuf>>> = Arc::new(RwLock::new(HashSet::new()));
+        let open_files: Arc<RwLock<OpenFilesShared>> =
+            Arc::new(RwLock::new(OpenFilesShared::default()));
         let open_files_cb = Arc::clone(&open_files);
+        let open_files_version = Arc::new(AtomicU64::new(0));
+        let open_files_ver_cb = Arc::clone(&open_files_version);
         let overflow = Arc::new(AtomicBool::new(false));
         let overflow_cb = Arc::clone(&overflow);
         let exclude_set: HashSet<String> = exclude_dirs.into_iter().collect();
@@ -103,18 +114,38 @@ impl WorkspaceWatcher {
             .collect();
         let roots_for_cb = roots_cb.clone();
 
+        let mut cached_open_version = 0u64;
+        let mut cached_open_files: HashSet<PathBuf> = HashSet::new();
+
         let mut debouncer = new_debouncer(
             Duration::from_millis(debounce_ms.max(20)),
             move |res: DebounceEventResult| match res {
                 Ok(DebouncedEventBatch::Events(events)) => {
                     let paths: Vec<PathBuf> = events.into_iter().map(|e| e.path).collect();
-                    let open_snapshot = open_files_cb.read().map(|g| g.clone()).unwrap_or_default();
+                    if open_files_ver_cb.load(Ordering::Acquire) != cached_open_version {
+                        let snapshot = open_files_cb
+                            .read()
+                            .map(|g| (g.version, g.paths.clone(), g.already_canonical))
+                            .ok();
+                        if let Some((ver, raw_paths, already_canonical)) = snapshot {
+                            cached_open_files.clear();
+                            if already_canonical {
+                                cached_open_files.extend(raw_paths);
+                            } else {
+                                for p in raw_paths {
+                                    let canonical = fs::canonicalize(&p).unwrap_or(p);
+                                    cached_open_files.insert(canonical);
+                                }
+                            }
+                            cached_open_version = ver;
+                        }
+                    }
                     let signals = classify_watch_batch(
                         &paths,
                         &roots_for_cb,
                         &repos_cb,
                         &exclude_set_for_cb,
-                        &open_snapshot,
+                        &cached_open_files,
                     );
                     dispatch_watch_signals(&tx_cb, signals, &repos_cb, &roots_for_cb, &overflow_cb);
                 }
@@ -187,6 +218,7 @@ impl WorkspaceWatcher {
             receiver: rx,
             mode,
             open_files,
+            open_files_version,
             overflow,
             exclude_dirs: exclude_set,
             roots: roots_cb,
@@ -196,13 +228,27 @@ impl WorkspaceWatcher {
 
     /// Updates the set of currently open editor file paths so disk modifications trigger
     /// `WatchSignal::OpenFileModified`.
+    ///
+    /// Performs **zero disk I/O** on the caller thread; non-canonical paths are canonicalized
+    /// lazily on the background watcher thread when events arrive.
     pub fn set_open_files(&self, paths: impl IntoIterator<Item = PathBuf>) {
+        self.update_open_files(paths, false);
+    }
+
+    /// Updates the set of currently open editor file paths when all entries are already
+    /// canonicalized (e.g., from `DockManager::open_document_paths`), avoiding disk I/O
+    /// on both the caller thread and the background watcher thread.
+    pub fn set_open_files_canonical(&self, paths: impl IntoIterator<Item = PathBuf>) {
+        self.update_open_files(paths, true);
+    }
+
+    fn update_open_files(&self, paths: impl IntoIterator<Item = PathBuf>, already_canonical: bool) {
         if let Ok(mut guard) = self.open_files.write() {
-            guard.clear();
-            for p in paths {
-                let canonical = fs::canonicalize(&p).unwrap_or(p);
-                guard.insert(canonical);
-            }
+            let next_ver = guard.version.wrapping_add(1).max(1);
+            guard.version = next_ver;
+            guard.paths = paths.into_iter().collect();
+            guard.already_canonical = already_canonical;
+            self.open_files_version.store(next_ver, Ordering::Release);
         }
     }
 
@@ -498,7 +544,7 @@ pub fn classify_watch_batch(
             open_modified.insert(canonical.clone());
         }
 
-        if let Some(repo_id) = resolve_repo_for_path(repos, &canonical) {
+        if let Some(repo_id) = resolve_repo_for_canonical_path(repos, &canonical) {
             worktree_repos.insert(repo_id);
             worktree_paths.insert(canonical.clone());
         }
@@ -886,6 +932,64 @@ mod tests {
         assert_eq!(
             capped_watcher.watch_new_subdirs(std::slice::from_ref(&root)),
             0
+        );
+    }
+
+    #[test]
+    fn set_open_files_canonical_and_lazy_non_canonical_both_emit_open_file_modified() {
+        let dir = tempdir().unwrap();
+        let root = fs::canonicalize(dir.path()).unwrap();
+        let file_a = root.join("a.rs");
+        let file_b = root.join("b.rs");
+        fs::write(&file_a, "fn a() {}\n").unwrap();
+        fs::write(&file_b, "fn b() {}\n").unwrap();
+
+        let resolved = vec![ResolvedRoot {
+            path: root.clone(),
+            display_name: "demo".into(),
+        }];
+        let watcher = WorkspaceWatcher::start(&resolved, Vec::new(), Vec::new(), 60).unwrap();
+
+        // 1. Pre-canonicalized fast path
+        watcher.set_open_files_canonical([file_a.clone()]);
+        fs::write(&file_a, "fn a() { /* updated */ }\n").unwrap();
+
+        let mut got_a = false;
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while std::time::Instant::now() < deadline {
+            if let Ok(WatchSignal::OpenFileModified { paths }) = watcher.receiver.try_recv() {
+                if paths.contains(&file_a) {
+                    got_a = true;
+                    break;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(
+            got_a,
+            "expected OpenFileModified via set_open_files_canonical"
+        );
+
+        // 2. Non-canonical path (with `..` segment) is canonicalized lazily on the watcher thread
+        fs::create_dir_all(root.join("sub_dir")).unwrap();
+        let non_canonical_b = root.join("sub_dir/../b.rs");
+        watcher.set_open_files([non_canonical_b]);
+        fs::write(&file_b, "fn b() { /* updated */ }\n").unwrap();
+
+        let mut got_b = false;
+        let deadline = std::time::Instant::now() + Duration::from_secs(2);
+        while std::time::Instant::now() < deadline {
+            if let Ok(WatchSignal::OpenFileModified { paths }) = watcher.receiver.try_recv() {
+                if paths.contains(&file_b) {
+                    got_b = true;
+                    break;
+                }
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(
+            got_b,
+            "expected OpenFileModified via lazy background canonicalization in set_open_files"
         );
     }
 }

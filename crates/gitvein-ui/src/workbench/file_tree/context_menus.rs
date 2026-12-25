@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use gitvein_workspace::{resolve_repo_for_path, RepoId};
+use gitvein_workspace::{resolve_repo_for_canonical_path, RepoId};
 use gpui::{ClipboardItem, Context, Pixels, Point, Window};
 use gpui_component::menu::PopupMenuItem;
 
@@ -37,7 +37,7 @@ impl WorkbenchWindow {
         let (repo_id, repo_rel_path) = self
             .active_runtime()
             .and_then(|rt| {
-                let rid = resolve_repo_for_path(&rt.discovery.repos, &path)?;
+                let rid = resolve_repo_for_canonical_path(&rt.discovery.repos, &path)?;
                 let repo = rt.discovery.repo_by_id(&rid)?;
                 let repo_rel = relative_path_slash(&repo.root_path, &path);
                 Some((Some(rid), Some(repo_rel)))

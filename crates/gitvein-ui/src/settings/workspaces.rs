@@ -10,6 +10,7 @@ use gpui::{
 use gpui_component::input::Input;
 use gpui_component::Sizable as _;
 
+use crate::i18n;
 use crate::theme::GitVeinColors;
 
 use super::{action_btn, chip_tag, primary_btn, section_block, stepper_btn, SettingsModal};
@@ -98,11 +99,14 @@ impl SettingsModal {
     }
 
     fn prompt_add_folder_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let prompt = i18n::strings(self.appearance.locale)
+            .settings
+            .prompt_select_workspace_folder;
         let rx = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
             multiple: true,
-            prompt: Some("选择工作区文件夹".into()),
+            prompt: Some(prompt.into()),
         });
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(paths))) = rx.await {
@@ -124,11 +128,14 @@ impl SettingsModal {
     }
 
     fn prompt_add_code_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let prompt = i18n::strings(self.appearance.locale)
+            .settings
+            .prompt_select_code_workspace;
         let rx = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("选择 VS Code .code-workspace 文件".into()),
+            prompt: Some(prompt.into()),
         });
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(paths))) = rx.await {
@@ -149,11 +156,14 @@ impl SettingsModal {
         let Some(idx) = self.selected_ws_idx else {
             return;
         };
+        let prompt = i18n::strings(self.appearance.locale)
+            .settings
+            .prompt_append_root_folder;
         let rx = cx.prompt_for_paths(PathPromptOptions {
             files: false,
             directories: true,
             multiple: true,
-            prompt: Some("选择要追加的根目录".into()),
+            prompt: Some(prompt.into()),
         });
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(paths))) = rx.await {
@@ -181,11 +191,14 @@ impl SettingsModal {
         let Some(idx) = self.selected_ws_idx else {
             return;
         };
+        let prompt = i18n::strings(self.appearance.locale)
+            .settings
+            .prompt_bind_code_workspace;
         let rx = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("绑定 .code-workspace 文件".into()),
+            prompt: Some(prompt.into()),
         });
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(paths))) = rx.await {
@@ -256,6 +269,7 @@ impl SettingsModal {
 
     pub(super) fn render_workspaces_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let c = self.appearance.colors;
+        let s = i18n::strings(self.appearance.locale).settings;
         let ws_count = self.config.workspaces.len();
         let selected_idx = self.selected_ws_idx;
         let selected_ws = selected_idx.and_then(|i| self.config.workspaces.get(i).cloned());
@@ -272,6 +286,8 @@ impl SettingsModal {
                     .gap_2()
                     .child(
                         div()
+                            .flex_1()
+                            .min_w_0()
                             .flex()
                             .flex_col()
                             .gap_0p5()
@@ -280,13 +296,16 @@ impl SettingsModal {
                                     .text_sm()
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .text_color(rgb(c.foreground))
-                                    .child(format!("已配置工作区 ({ws_count})")),
+                                    .child(format!(
+                                        "{} ({ws_count})",
+                                        s.configured_workspaces_prefix
+                                    )),
                             )
                             .child(
                                 div()
                                     .text_xs()
                                     .text_color(rgb(c.muted_foreground))
-                                    .child("排序直接对应 Cmd/Ctrl + 1..9 快速切换快捷键"),
+                                    .child(s.workspaces_shortcut_hint),
                             ),
                     )
                     .child(
@@ -294,15 +313,14 @@ impl SettingsModal {
                             .flex()
                             .items_center()
                             .gap_1p5()
+                            .flex_shrink_0()
+                            .child(primary_btn("ws-add-folder", s.add_folder, c).on_click(
+                                cx.listener(|this, _, window, cx| {
+                                    this.prompt_add_folder_workspace(window, cx);
+                                }),
+                            ))
                             .child(
-                                primary_btn("ws-add-folder", "+ 添加文件夹", c).on_click(
-                                    cx.listener(|this, _, window, cx| {
-                                        this.prompt_add_folder_workspace(window, cx);
-                                    }),
-                                ),
-                            )
-                            .child(
-                                action_btn("ws-add-codews", "+ 导入 .code-workspace", c).on_click(
+                                action_btn("ws-add-codews", s.import_code_workspace, c).on_click(
                                     cx.listener(|this, _, window, cx| {
                                         this.prompt_add_code_workspace(window, cx);
                                     }),
@@ -320,7 +338,7 @@ impl SettingsModal {
                     .border_color(rgb(c.border))
                     .text_xs()
                     .text_color(rgb(c.muted_foreground))
-                    .child("暂无工作区。点击上方「+ 添加文件夹」或「+ 导入 .code-workspace」即可开始。")
+                    .child(s.workspaces_empty_hint)
                     .into_any_element()
             } else {
                 div()
@@ -334,7 +352,11 @@ impl SettingsModal {
                         let shortcut_badge = if i < 9 {
                             format!(
                                 "{}{}",
-                                if cfg!(target_os = "macos") { "⌘" } else { "^" },
+                                if cfg!(target_os = "macos") {
+                                    "⌘"
+                                } else {
+                                    "^"
+                                },
                                 i + 1
                             )
                         } else {
@@ -377,11 +399,7 @@ impl SettingsModal {
                                         div()
                                             .size(px(26.0))
                                             .rounded(px(6.0))
-                                            .bg(if is_sel {
-                                                rgb(c.primary)
-                                            } else {
-                                                rgb(c.card)
-                                            })
+                                            .bg(if is_sel { rgb(c.primary) } else { rgb(c.card) })
                                             .text_color(if is_sel {
                                                 rgb(c.primary_foreground)
                                             } else {
@@ -442,16 +460,16 @@ impl SettingsModal {
                                     .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                         cx.stop_propagation()
                                     })
-                                    .child(stepper_btn(("ws-up", i), "↑", c).on_click(
-                                        cx.listener(move |this, _, _, cx| {
+                                    .child(stepper_btn(("ws-up", i), "↑", c).on_click(cx.listener(
+                                        move |this, _, _, cx| {
                                             this.move_workspace(i, -1, cx);
-                                        }),
-                                    ))
-                                    .child(stepper_btn(("ws-dn", i), "↓", c).on_click(
-                                        cx.listener(move |this, _, _, cx| {
+                                        },
+                                    )))
+                                    .child(stepper_btn(("ws-dn", i), "↓", c).on_click(cx.listener(
+                                        move |this, _, _, cx| {
                                             this.move_workspace(i, 1, cx);
-                                        }),
-                                    ))
+                                        },
+                                    )))
                                     .child(
                                         div()
                                             .id(("ws-del", i))
@@ -472,7 +490,7 @@ impl SettingsModal {
                                             .on_click(cx.listener(move |this, _, window, cx| {
                                                 this.delete_workspace(i, window, cx);
                                             }))
-                                            .child("删除"),
+                                            .child(s.delete),
                                     ),
                             )
                     }))
@@ -481,258 +499,264 @@ impl SettingsModal {
             // Selected workspace inline detail editor
             .when_some(selected_ws.zip(selected_idx), |this, (ws, idx)| {
                 this.child(
-                    section_block(
-                        "编辑选中工作区",
-                        "修改名称、2 字符徽标、多根目录、.code-workspace 绑定或专属扫描规则",
-                        c,
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .flex()
-                                    .flex_col()
-                                    .gap_1()
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(rgb(c.muted_foreground))
-                                            .child("显示名称"),
-                                    )
-                                    .child(Input::new(&self.ws_name_input).small()),
-                            )
-                            .child(
-                                div()
-                                    .w(px(140.0))
-                                    .flex()
-                                    .flex_col()
-                                    .gap_1()
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(rgb(c.muted_foreground))
-                                            .child("左侧 2 字符缩写"),
-                                    )
-                                    .child(Input::new(&self.ws_short_input).small()),
-                            )
-                            .child(
-                                div()
-                                    .pt(px(18.0))
-                                    .child(action_btn("ws-save-meta", "应用", c).on_click(
-                                        cx.listener(|this, _, _, cx| {
+                    section_block(s.edit_workspace_title, s.edit_workspace_desc, c)
+                        .child(
+                            div()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .flex()
+                                        .flex_col()
+                                        .gap_1()
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(rgb(c.muted_foreground))
+                                                .child(s.ws_display_name_label),
+                                        )
+                                        .child(Input::new(&self.ws_name_input).small()),
+                                )
+                                .child(
+                                    div()
+                                        .w(px(self.appearance.scale(148.0)))
+                                        .flex()
+                                        .flex_col()
+                                        .gap_1()
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(rgb(c.muted_foreground))
+                                                .child(s.ws_short_label),
+                                        )
+                                        .child(Input::new(&self.ws_short_input).small()),
+                                )
+                                .child(div().pt(px(18.0)).child(
+                                    action_btn("ws-save-meta", s.apply, c).on_click(cx.listener(
+                                        |this, _, _, cx| {
                                             this.commit_selected_workspace_meta(cx);
-                                        }),
+                                        },
                                     )),
-                            ),
-                    )
-                    // Roots list
-                    .child(
-                        div()
-                            .mt_2()
-                            .flex()
-                            .flex_col()
-                            .gap_1p5()
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(rgb(c.muted_foreground))
-                                            .child("根目录列表 (roots)"),
-                                    )
-                                    .child(
-                                        action_btn("ws-append-root", "+ 追加目录", c).on_click(
-                                            cx.listener(|this, _, window, cx| {
-                                                this.prompt_append_root_to_selected(window, cx);
-                                            }),
+                                )),
+                        )
+                        // Roots list
+                        .child(
+                            div()
+                                .mt_2()
+                                .flex()
+                                .flex_col()
+                                .gap_1p5()
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(rgb(c.muted_foreground))
+                                                .child(s.ws_roots_label),
+                                        )
+                                        .child(
+                                            action_btn("ws-append-root", s.ws_append_root, c)
+                                                .on_click(cx.listener(|this, _, window, cx| {
+                                                    this.prompt_append_root_to_selected(window, cx);
+                                                })),
                                         ),
-                                    ),
-                            )
-                            .children(ws.roots.iter().enumerate().map(|(ri, root)| {
-                                div()
-                                    .id(("ws-root-row", ri))
-                                    .px_2()
-                                    .py_1()
-                                    .rounded(px(4.0))
-                                    .bg(rgb(c.background))
-                                    .border_1()
-                                    .border_color(rgb(c.border))
-                                    .flex()
-                                    .items_center()
-                                    .justify_between()
-                                    .gap_2()
-                                    .text_xs()
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .truncate()
-                                            .text_color(rgb(c.foreground))
-                                            .child(root.clone()),
-                                    )
-                                    .child(
-                                        div()
-                                            .id(("ws-root-rm", ri))
-                                            .px_1()
-                                            .text_color(rgb(c.muted_foreground))
-                                            .hover(move |s| s.text_color(rgb(c.error)))
-                                            .cursor_pointer()
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                if let Some(w) = this.config.workspaces.get_mut(idx)
-                                                {
-                                                    if ri < w.roots.len() {
-                                                        w.roots.remove(ri);
-                                                        this.emit_change(true, None, cx);
+                                )
+                                .children(ws.roots.iter().enumerate().map(|(ri, root)| {
+                                    div()
+                                        .id(("ws-root-row", ri))
+                                        .px_2()
+                                        .py_1()
+                                        .rounded(px(4.0))
+                                        .bg(rgb(c.background))
+                                        .border_1()
+                                        .border_color(rgb(c.border))
+                                        .flex()
+                                        .items_center()
+                                        .justify_between()
+                                        .gap_2()
+                                        .text_xs()
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .truncate()
+                                                .text_color(rgb(c.foreground))
+                                                .child(root.clone()),
+                                        )
+                                        .child(
+                                            div()
+                                                .id(("ws-root-rm", ri))
+                                                .px_1()
+                                                .text_color(rgb(c.muted_foreground))
+                                                .hover(move |st| st.text_color(rgb(c.error)))
+                                                .cursor_pointer()
+                                                .on_click(cx.listener(move |this, _, _, cx| {
+                                                    if let Some(w) =
+                                                        this.config.workspaces.get_mut(idx)
+                                                    {
+                                                        if ri < w.roots.len() {
+                                                            w.roots.remove(ri);
+                                                            this.emit_change(true, None, cx);
+                                                        }
                                                     }
-                                                }
-                                            }))
-                                            .child("×"),
-                                    )
-                            })),
-                    )
-                    // .code-workspace binding
-                    .child(
-                        div()
-                            .mt_2()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .flex()
-                                    .flex_col()
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(rgb(c.muted_foreground))
-                                            .child(".code-workspace 绑定"),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(rgb(c.foreground))
-                                            .truncate()
-                                            .child(
-                                                ws.code_workspace
-                                                    .clone()
-                                                    .unwrap_or_else(|| "（未绑定）".to_string()),
-                                            ),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_1()
-                                    .child(action_btn("ws-pick-cw", "选择", c).on_click(
-                                        cx.listener(|this, _, window, cx| {
-                                            this.prompt_set_code_workspace_for_selected(window, cx);
+                                                }))
+                                                .child("×"),
+                                        )
+                                })),
+                        )
+                        // .code-workspace binding
+                        .child(
+                            div()
+                                .mt_2()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .flex()
+                                        .flex_col()
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(rgb(c.muted_foreground))
+                                                .child(s.ws_code_workspace_label),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(rgb(c.foreground))
+                                                .truncate()
+                                                .child(
+                                                    ws.code_workspace.clone().unwrap_or_else(
+                                                        || s.ws_unbound.to_string(),
+                                                    ),
+                                                ),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_1()
+                                        .child(action_btn("ws-pick-cw", s.ws_choose, c).on_click(
+                                            cx.listener(|this, _, window, cx| {
+                                                this.prompt_set_code_workspace_for_selected(
+                                                    window, cx,
+                                                );
+                                            }),
+                                        ))
+                                        .when(ws.code_workspace.is_some(), |d| {
+                                            d.child(
+                                                action_btn("ws-clear-cw", s.ws_clear, c).on_click(
+                                                    cx.listener(move |this, _, _, cx| {
+                                                        if let Some(w) =
+                                                            this.config.workspaces.get_mut(idx)
+                                                        {
+                                                            w.code_workspace = None;
+                                                            this.emit_change(true, None, cx);
+                                                        }
+                                                    }),
+                                                ),
+                                            )
                                         }),
-                                    ))
-                                    .when(ws.code_workspace.is_some(), |d| {
-                                        d.child(action_btn("ws-clear-cw", "清除", c).on_click(
+                                ),
+                        )
+                        // Per-workspace max_depth override & extra exclude dirs
+                        .child(
+                            div()
+                                .mt_2()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(rgb(c.muted_foreground))
+                                        .child(s.ws_max_depth_label),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_1p5()
+                                        .child(stepper_btn("ws-depth-dec", "−", c).on_click(
                                             cx.listener(move |this, _, _, cx| {
+                                                let global_d = this.config.discovery.max_depth;
                                                 if let Some(w) = this.config.workspaces.get_mut(idx)
                                                 {
-                                                    w.code_workspace = None;
+                                                    let cur = w.max_depth.unwrap_or(global_d);
+                                                    w.max_depth =
+                                                        Some(cur.saturating_sub(1).max(1));
                                                     this.emit_change(true, None, cx);
                                                 }
                                             }),
                                         ))
-                                    }),
-                            ),
-                    )
-                    // Per-workspace max_depth override & extra exclude dirs
-                    .child(
-                        div()
-                            .mt_2()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(rgb(c.muted_foreground))
-                                    .child("嵌套扫描深度覆盖 (max_depth)"),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_1p5()
-                                    .child(stepper_btn("ws-depth-dec", "−", c).on_click(
-                                        cx.listener(move |this, _, _, cx| {
-                                            let global_d = this.config.discovery.max_depth;
-                                            if let Some(w) = this.config.workspaces.get_mut(idx) {
-                                                let cur = w.max_depth.unwrap_or(global_d);
-                                                w.max_depth = Some(cur.saturating_sub(1).max(1));
-                                                this.emit_change(true, None, cx);
-                                            }
-                                        }),
-                                    ))
-                                    .child(
-                                        div()
-                                            .min_w(px(64.0))
-                                            .text_center()
-                                            .text_xs()
-                                            .text_color(rgb(c.foreground))
-                                            .child(
-                                                ws.max_depth
-                                                    .map(|d| format!("{d} 层"))
-                                                    .unwrap_or_else(|| "跟随全局".to_string()),
-                                            ),
-                                    )
-                                    .child(stepper_btn("ws-depth-inc", "+", c).on_click(
-                                        cx.listener(move |this, _, _, cx| {
-                                            let global_d = this.config.discovery.max_depth;
-                                            if let Some(w) = this.config.workspaces.get_mut(idx) {
-                                                let cur = w.max_depth.unwrap_or(global_d);
-                                                w.max_depth = Some((cur + 1).min(12));
-                                                this.emit_change(true, None, cx);
-                                            }
-                                        }),
-                                    ))
-                                    .when(ws.max_depth.is_some(), |d| {
-                                        d.child(action_btn("ws-depth-reset", "跟随全局", c).on_click(
+                                        .child(
+                                            div()
+                                                .min_w(px(self.appearance.scale(84.0)))
+                                                .px_1()
+                                                .whitespace_nowrap()
+                                                .text_center()
+                                                .text_xs()
+                                                .text_color(rgb(c.foreground))
+                                                .child(
+                                                    ws.max_depth
+                                                        .map(|d| s.format_depth(d))
+                                                        .unwrap_or_else(|| {
+                                                            s.ws_follow_global.to_string()
+                                                        }),
+                                                ),
+                                        )
+                                        .child(stepper_btn("ws-depth-inc", "+", c).on_click(
                                             cx.listener(move |this, _, _, cx| {
+                                                let global_d = this.config.discovery.max_depth;
                                                 if let Some(w) = this.config.workspaces.get_mut(idx)
                                                 {
-                                                    w.max_depth = None;
+                                                    let cur = w.max_depth.unwrap_or(global_d);
+                                                    w.max_depth = Some((cur + 1).min(12));
                                                     this.emit_change(true, None, cx);
                                                 }
                                             }),
                                         ))
-                                    }),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .mt_2()
-                            .flex()
-                            .flex_col()
-                            .gap_1p5()
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(rgb(c.muted_foreground))
-                                    .child("工作区额外排除目录"),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_wrap()
-                                    .gap_1()
-                                    .children(ws.exclude_dirs.iter().enumerate().map(|(ei, dir)| {
+                                        .when(ws.max_depth.is_some(), |d| {
+                                            d.child(
+                                                action_btn("ws-depth-reset", s.ws_follow_global, c)
+                                                    .on_click(cx.listener(
+                                                        move |this, _, _, cx| {
+                                                            if let Some(w) =
+                                                                this.config.workspaces.get_mut(idx)
+                                                            {
+                                                                w.max_depth = None;
+                                                                this.emit_change(true, None, cx);
+                                                            }
+                                                        },
+                                                    )),
+                                            )
+                                        }),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .mt_2()
+                                .flex()
+                                .flex_col()
+                                .gap_1p5()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(rgb(c.muted_foreground))
+                                        .child(s.ws_extra_excludes_label),
+                                )
+                                .child(div().flex().flex_wrap().gap_1().children(
+                                    ws.exclude_dirs.iter().enumerate().map(|(ei, dir)| {
                                         chip_tag(("ws-excl-chip", ei), dir.clone(), c).on_click(
                                             cx.listener(move |this, _, _, cx| {
                                                 if let Some(w) = this.config.workspaces.get_mut(idx)
@@ -744,25 +768,25 @@ impl SettingsModal {
                                                 }
                                             }),
                                         )
-                                    })),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap_1p5()
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .child(Input::new(&self.ws_exclude_input).small()),
-                                    )
-                                    .child(action_btn("ws-excl-add", "+ 添加", c).on_click(
-                                        cx.listener(|this, _, window, cx| {
-                                            this.add_workspace_exclude_from_input(window, cx);
-                                        }),
-                                    )),
-                            ),
-                    ),
+                                    }),
+                                ))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .items_center()
+                                        .gap_1p5()
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .child(Input::new(&self.ws_exclude_input).small()),
+                                        )
+                                        .child(action_btn("ws-excl-add", s.add_btn, c).on_click(
+                                            cx.listener(|this, _, window, cx| {
+                                                this.add_workspace_exclude_from_input(window, cx);
+                                            }),
+                                        )),
+                                ),
+                        ),
                 )
             })
     }

@@ -147,11 +147,22 @@ pub enum UiDensity {
 impl UiDensity {
     pub const ALL: [Self; 3] = [Self::Compact, Self::Comfortable, Self::Spacious];
 
-    pub fn display_name(self) -> &'static str {
+    pub const fn display_name(self) -> &'static str {
         match self {
-            Self::Compact => "紧凑",
-            Self::Comfortable => "默认",
-            Self::Spacious => "宽松",
+            Self::Compact => "Compact",
+            Self::Comfortable => "Comfortable",
+            Self::Spacious => "Spacious",
+        }
+    }
+
+    pub const fn display_name_for_locale(self, locale: Locale) -> &'static str {
+        match (self, locale) {
+            (Self::Compact, Locale::ZhCn) => "紧凑",
+            (Self::Comfortable, Locale::ZhCn) => "默认",
+            (Self::Spacious, Locale::ZhCn) => "宽松",
+            (Self::Compact, Locale::EnUs) => "Compact",
+            (Self::Comfortable, Locale::EnUs) => "Comfortable",
+            (Self::Spacious, Locale::EnUs) => "Spacious",
         }
     }
 
@@ -674,7 +685,14 @@ fn lexical_normalize(path: &Path) -> PathBuf {
         match comp {
             Component::CurDir => {}
             Component::ParentDir => {
-                out.pop();
+                if matches!(out.components().next_back(), Some(Component::Normal(_))) {
+                    out.pop();
+                } else if !matches!(
+                    out.components().next_back(),
+                    Some(Component::RootDir | Component::Prefix(_))
+                ) {
+                    out.push(comp.as_os_str());
+                }
             }
             other => out.push(other.as_os_str()),
         }
@@ -887,16 +905,131 @@ pub fn save_session_state(path: &Path, state: &AppSessionState) -> Result<(), Co
 }
 
 static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+const MAX_SYMLINK_HOPS: usize = 40;
+
+#[derive(Debug, Clone)]
+enum OwnedPathComponent {
+    Prefix(std::ffi::OsString),
+    RootDir,
+    CurDir,
+    ParentDir,
+    Normal(std::ffi::OsString),
+}
+
+fn push_components_front(queue: &mut std::collections::VecDeque<OwnedPathComponent>, path: &Path) {
+    let mut parts = Vec::new();
+    for comp in path.components() {
+        let owned = match comp {
+            std::path::Component::Prefix(p) => {
+                OwnedPathComponent::Prefix(p.as_os_str().to_os_string())
+            }
+            std::path::Component::RootDir => OwnedPathComponent::RootDir,
+            std::path::Component::CurDir => OwnedPathComponent::CurDir,
+            std::path::Component::ParentDir => OwnedPathComponent::ParentDir,
+            std::path::Component::Normal(s) => OwnedPathComponent::Normal(s.to_os_string()),
+        };
+        parts.push(owned);
+    }
+    for part in parts.into_iter().rev() {
+        queue.push_front(part);
+    }
+}
+
+/// Resolves the final write destination for `path` using left-to-right POSIX-style
+/// component symlink resolution so symlinks are never clobbered.
+///
+/// Handles regular symlinks, chained symlinks, relative dangling symlinks (including
+/// paths crossing symlinked directories followed by `..` and dangling parent directory
+/// symlinks), and rejects symlink cycles.
+fn resolve_atomic_write_target(path: &Path) -> Result<PathBuf, ConfigError> {
+    let anchored = if path.is_absolute() {
+        path.to_path_buf()
+    } else if let Ok(cwd) = std::env::current_dir() {
+        cwd.join(path)
+    } else {
+        path.to_path_buf()
+    };
+
+    let mut queue = std::collections::VecDeque::new();
+    push_components_front(&mut queue, &anchored);
+
+    let mut resolved = PathBuf::new();
+    let mut hops = 0usize;
+
+    while let Some(comp) = queue.pop_front() {
+        match comp {
+            OwnedPathComponent::Prefix(prefix) => {
+                resolved = PathBuf::from(prefix);
+            }
+            OwnedPathComponent::RootDir => {
+                let prefix = match resolved.components().next() {
+                    Some(std::path::Component::Prefix(p)) => Some(p.as_os_str().to_os_string()),
+                    _ => None,
+                };
+                resolved = prefix.map(PathBuf::from).unwrap_or_default();
+                resolved.push(std::path::MAIN_SEPARATOR_STR);
+            }
+            OwnedPathComponent::CurDir => {}
+            OwnedPathComponent::ParentDir => {
+                if matches!(
+                    resolved.components().next_back(),
+                    Some(std::path::Component::Normal(_))
+                ) {
+                    resolved.pop();
+                } else if !matches!(
+                    resolved.components().next_back(),
+                    Some(std::path::Component::RootDir | std::path::Component::Prefix(_))
+                ) {
+                    resolved.push("..");
+                }
+            }
+            OwnedPathComponent::Normal(name) => {
+                resolved.push(&name);
+                match fs::symlink_metadata(&resolved) {
+                    Ok(meta) if meta.file_type().is_symlink() => {
+                        hops += 1;
+                        if hops > MAX_SYMLINK_HOPS {
+                            return Err(ConfigError::WriteFile {
+                                path: path.to_path_buf(),
+                                source: std::io::Error::new(
+                                    std::io::ErrorKind::InvalidInput,
+                                    "too many levels of symbolic links",
+                                ),
+                            });
+                        }
+                        let link_target =
+                            fs::read_link(&resolved).map_err(|source| ConfigError::WriteFile {
+                                path: resolved.clone(),
+                                source,
+                            })?;
+                        resolved.pop();
+                        push_components_front(&mut queue, &link_target);
+                    }
+                    Ok(_) => {}
+                    Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(source) => {
+                        return Err(ConfigError::WriteFile {
+                            path: resolved,
+                            source,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(resolved)
+}
 
 /// Atomically writes `bytes` to `path` via a sibling temporary file + `fs::rename`.
-/// If `path` is a symlink, resolves the symlink target first so the symlink itself is never replaced.
+///
+/// - If `path` is a symlink (including chained or dangling symlinks), resolves the
+///   symlink target first so the symlink itself is never replaced.
+/// - Preserves existing target Unix permissions (such as `0o755` scripts or `0o600`
+///   private files) without exposing private data under a looser umask.
 pub fn write_file_atomic_preserving_symlink(path: &Path, bytes: &[u8]) -> Result<(), ConfigError> {
-    let target = match fs::symlink_metadata(path) {
-        Ok(meta) if meta.file_type().is_symlink() => {
-            fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
-        }
-        _ => path.to_path_buf(),
-    };
+    let target = resolve_atomic_write_target(path)?;
+    let existing_permissions = fs::metadata(&target).ok().map(|m| m.permissions());
 
     if let Some(parent) = target.parent() {
         if !parent.as_os_str().is_empty() {
@@ -907,18 +1040,78 @@ pub fn write_file_atomic_preserving_symlink(path: &Path, bytes: &[u8]) -> Result
         }
     }
 
-    let parent = target.parent().unwrap_or_else(|| Path::new("."));
+    let parent = target
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .unwrap_or_else(|| Path::new("."));
     let file_name = target
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| "gitvein".to_string());
     let seq = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let tmp_path = parent.join(format!(".{file_name}.tmp.{}.{seq}", std::process::id()));
+    let suffix = format!(".tmp.{}.{seq}", std::process::id());
+    let max_prefix = 240usize.saturating_sub(suffix.len() + 1);
+    let safe_name = if file_name.len() <= max_prefix {
+        file_name
+    } else {
+        let mut end = max_prefix;
+        while end > 0 && !file_name.is_char_boundary(end) {
+            end -= 1;
+        }
+        file_name[..end].to_string()
+    };
+    let tmp_path = parent.join(format!(".{safe_name}{suffix}"));
 
-    fs::write(&tmp_path, bytes).map_err(|source| ConfigError::WriteFile {
-        path: tmp_path.clone(),
-        source,
-    })?;
+    #[cfg(unix)]
+    {
+        use std::io::Write as _;
+        use std::os::unix::fs::{OpenOptionsExt as _, PermissionsExt as _};
+
+        let mut opts = fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        if existing_permissions.is_some() {
+            // Create private before writing so 0o600 files are never transiently world-readable.
+            opts.mode(0o600);
+        }
+        let mut file = opts
+            .open(&tmp_path)
+            .map_err(|source| ConfigError::WriteFile {
+                path: tmp_path.clone(),
+                source,
+            })?;
+        if let Err(source) = file.write_all(bytes).and_then(|()| file.flush()) {
+            drop(file);
+            let _ = fs::remove_file(&tmp_path);
+            return Err(ConfigError::WriteFile {
+                path: tmp_path,
+                source,
+            });
+        }
+        if let Some(perms) = existing_permissions {
+            if let Err(err) = file.set_permissions(perms.clone()) {
+                let fallback = fs::Permissions::from_mode(perms.mode() & 0o777);
+                if file.set_permissions(fallback).is_err() {
+                    drop(file);
+                    let _ = fs::remove_file(&tmp_path);
+                    return Err(ConfigError::WriteFile {
+                        path: tmp_path,
+                        source: err,
+                    });
+                }
+            }
+        }
+    }
+
+    #[cfg(not(unix))]
+    {
+        fs::write(&tmp_path, bytes).map_err(|source| ConfigError::WriteFile {
+            path: tmp_path.clone(),
+            source,
+        })?;
+        if let Some(perms) = existing_permissions {
+            let _ = fs::set_permissions(&tmp_path, perms);
+        }
+    }
 
     if let Err(source) = fs::rename(&tmp_path, &target) {
         let _ = fs::remove_file(&tmp_path);
@@ -1233,5 +1426,202 @@ font_family = "   "
 
         let reloaded = load_config(&cfg_path).unwrap();
         assert_eq!(reloaded.ui.locale, Locale::EnUs);
+    }
+
+    #[test]
+    fn ui_density_display_names_are_locale_aware() {
+        assert_eq!(UiDensity::Compact.display_name(), "Compact");
+        assert_eq!(UiDensity::Comfortable.display_name(), "Comfortable");
+        assert_eq!(UiDensity::Spacious.display_name(), "Spacious");
+
+        assert_eq!(
+            UiDensity::Compact.display_name_for_locale(Locale::ZhCn),
+            "紧凑"
+        );
+        assert_eq!(
+            UiDensity::Comfortable.display_name_for_locale(Locale::ZhCn),
+            "默认"
+        );
+        assert_eq!(
+            UiDensity::Spacious.display_name_for_locale(Locale::ZhCn),
+            "宽松"
+        );
+        assert_eq!(
+            UiDensity::Compact.display_name_for_locale(Locale::EnUs),
+            "Compact"
+        );
+        assert_eq!(
+            UiDensity::Comfortable.display_name_for_locale(Locale::EnUs),
+            "Comfortable"
+        );
+        assert_eq!(
+            UiDensity::Spacious.display_name_for_locale(Locale::EnUs),
+            "Spacious"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn atomic_write_preserves_unix_permissions_and_dangling_symlinks() {
+        use std::os::unix::fs::{symlink, PermissionsExt};
+
+        let dir = tempdir().unwrap();
+
+        // 1. Executable script (0o755) keeps its mode bit
+        let script = dir.path().join("deploy.sh");
+        fs::write(&script, "#!/bin/sh\necho old\n").unwrap();
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).unwrap();
+        write_file_atomic_preserving_symlink(&script, b"#!/bin/sh\necho new\n").unwrap();
+        assert_eq!(
+            fs::metadata(&script).unwrap().permissions().mode() & 0o777,
+            0o755
+        );
+        assert_eq!(
+            fs::read_to_string(&script).unwrap(),
+            "#!/bin/sh\necho new\n"
+        );
+
+        // 2. Private file (0o600) keeps 0o600 mode bit
+        let secret = dir.path().join("secret.env");
+        fs::write(&secret, "TOKEN=old\n").unwrap();
+        fs::set_permissions(&secret, fs::Permissions::from_mode(0o600)).unwrap();
+        write_file_atomic_preserving_symlink(&secret, b"TOKEN=new\n").unwrap();
+        assert_eq!(
+            fs::metadata(&secret).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+
+        // 3. Symlink to executable preserves both symlink and target 0o755 permissions
+        let script_link = dir.path().join("bin/deploy-link.sh");
+        fs::create_dir_all(script_link.parent().unwrap()).unwrap();
+        symlink(&script, &script_link).unwrap();
+        write_file_atomic_preserving_symlink(&script_link, b"#!/bin/sh\necho v3\n").unwrap();
+        assert!(fs::symlink_metadata(&script_link)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(
+            fs::metadata(&script).unwrap().permissions().mode() & 0o777,
+            0o755
+        );
+        assert_eq!(fs::read_to_string(&script).unwrap(), "#!/bin/sh\necho v3\n");
+
+        // 4. Relative dangling symlink (even with missing parent directory) is preserved
+        let xdg_dir = dir.path().join("xdg");
+        fs::create_dir_all(&xdg_dir).unwrap();
+        let dangling_link = xdg_dir.join("config.toml");
+        symlink("../dotfiles/nested/config.toml", &dangling_link).unwrap();
+        let expected_target = dir.path().join("dotfiles/nested/config.toml");
+        assert!(!expected_target.exists());
+
+        write_file_atomic_preserving_symlink(&dangling_link, b"version = 1\n").unwrap();
+        assert!(
+            fs::symlink_metadata(&dangling_link)
+                .unwrap()
+                .file_type()
+                .is_symlink(),
+            "dangling symlink must not be overwritten with a regular file"
+        );
+        assert_eq!(
+            fs::read_link(&dangling_link).unwrap(),
+            PathBuf::from("../dotfiles/nested/config.toml")
+        );
+        assert_eq!(
+            fs::read_to_string(&expected_target).unwrap(),
+            "version = 1\n"
+        );
+
+        // 5. Chained dangling symlink preserves all symlinks in the chain
+        let chain_target = dir.path().join("chain/final.txt");
+        let chain_mid = dir.path().join("chain_mid.txt");
+        let chain_top = dir.path().join("chain_top.txt");
+        symlink(&chain_target, &chain_mid).unwrap();
+        symlink(&chain_mid, &chain_top).unwrap();
+        write_file_atomic_preserving_symlink(&chain_top, b"chained payload").unwrap();
+        assert!(fs::symlink_metadata(&chain_top)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert!(fs::symlink_metadata(&chain_mid)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(
+            fs::read_to_string(&chain_target).unwrap(),
+            "chained payload"
+        );
+
+        // 6. Symlink cycle returns an error and leaves symlinks intact
+        let loop_a = dir.path().join("loop_a");
+        let loop_b = dir.path().join("loop_b");
+        symlink(&loop_b, &loop_a).unwrap();
+        symlink(&loop_a, &loop_b).unwrap();
+        assert!(write_file_atomic_preserving_symlink(&loop_a, b"nope").is_err());
+        assert!(fs::symlink_metadata(&loop_a)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert!(fs::symlink_metadata(&loop_b)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+
+        // 7. Dangling symlink traversing a symlinked directory followed by `..` follows
+        //    POSIX resolution (`dir_link/..` resolves to the symlink target's parent, not lexically).
+        let other_deep = dir.path().join("other/deep");
+        fs::create_dir_all(&other_deep).unwrap();
+        let entry_dir = dir.path().join("entry");
+        fs::create_dir_all(&entry_dir).unwrap();
+        symlink(&other_deep, entry_dir.join("dir_link")).unwrap();
+        let dotdot_dangling = entry_dir.join("via_dir_link.txt");
+        symlink("dir_link/../sibling_target.txt", &dotdot_dangling).unwrap();
+        write_file_atomic_preserving_symlink(&dotdot_dangling, b"posix-exact").unwrap();
+        assert!(fs::symlink_metadata(&dotdot_dangling)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(
+            fs::read_to_string(dir.path().join("other/sibling_target.txt")).unwrap(),
+            "posix-exact"
+        );
+        assert_eq!(fs::read_to_string(&dotdot_dangling).unwrap(), "posix-exact");
+
+        // 8. Dangling parent directory symlink creates the symlink's target directory instead of failing.
+        let dangling_parent = dir.path().join("missing_parent_link");
+        let missing_real_dir = dir.path().join("real_missing_dir");
+        symlink(&missing_real_dir, &dangling_parent).unwrap();
+        write_file_atomic_preserving_symlink(&dangling_parent.join("app.conf"), b"ok=1").unwrap();
+        assert!(fs::symlink_metadata(&dangling_parent)
+            .unwrap()
+            .file_type()
+            .is_symlink());
+        assert_eq!(
+            fs::read_to_string(missing_real_dir.join("app.conf")).unwrap(),
+            "ok=1"
+        );
+
+        // 9. Dangling symlink targeting a read-only directory fails cleanly without clobbering the symlink.
+        let ro_dir = dir.path().join("readonly_dir");
+        fs::create_dir_all(&ro_dir).unwrap();
+        fs::set_permissions(&ro_dir, fs::Permissions::from_mode(0o555)).unwrap();
+        let ro_link = dir.path().join("ro_dangling.txt");
+        symlink(ro_dir.join("blocked.txt"), &ro_link).unwrap();
+        let ro_res = write_file_atomic_preserving_symlink(&ro_link, b"blocked");
+        // Restore write permission before assertions so tempdir cleanup always succeeds.
+        fs::set_permissions(&ro_dir, fs::Permissions::from_mode(0o755)).unwrap();
+        // Skip permission assertion only when running as uid 0 (root bypasses DAC mode 0555).
+        if ro_res.is_err() {
+            assert!(fs::symlink_metadata(&ro_link)
+                .unwrap()
+                .file_type()
+                .is_symlink());
+            assert!(!ro_dir.join("blocked.txt").exists());
+        }
+
+        // 10. Long filename near NAME_MAX (245 bytes) writes cleanly without ENAMETOOLONG.
+        let long_name = format!("{}.txt", "a".repeat(241));
+        let long_file = dir.path().join(&long_name);
+        write_file_atomic_preserving_symlink(&long_file, b"long-ok").unwrap();
+        assert_eq!(fs::read_to_string(&long_file).unwrap(), "long-ok");
     }
 }

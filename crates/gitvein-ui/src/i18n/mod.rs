@@ -195,6 +195,10 @@ mod tests {
             strings(UiLocale::ZhCn).settings.title,
             strings(UiLocale::EnUs).settings.title
         );
+        assert_eq!(strings(UiLocale::EnUs).settings.format_depth(1), "1 level");
+        assert_eq!(strings(UiLocale::EnUs).settings.format_depth(4), "4 levels");
+        assert_eq!(strings(UiLocale::ZhCn).settings.format_depth(1), "1 层");
+        assert_eq!(strings(UiLocale::ZhCn).settings.format_depth(4), "4 层");
         assert_eq!(UiLocale::from_code("en-US"), UiLocale::EnUs);
         assert_eq!(UiLocale::from_code("zh-CN"), UiLocale::ZhCn);
         assert_eq!(UiLocale::from_code("unknown"), UiLocale::ZhCn);

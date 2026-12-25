@@ -100,8 +100,8 @@ GitVein runs exclusively on GPUI's built-in executors plus dedicated OS threads 
 
 ## 3. Core Invariants
 
-1. **Zero Repository Pollution & Single-Instance Local IPC**: GitVein never writes config, cache, index, IPC, or metadata files into any user repository or workspace root. Static configuration lives in `~/.config/gitvein/config.toml` (override via `GITVEIN_CONFIG_PATH`; platform equivalents via `directories::ProjectDirs`), and volatile session state lives in `~/.local/state/gitvein/state.json`. Single-instance local IPC (`crates/gitvein-app/src/ipc.rs`) uses a per-user Unix domain socket (`$XDG_RUNTIME_DIR/gitvein/ipc.sock` with `0o700`/`0o600` permissions, or `<state_dir>/ipc.sock` fallback) with serialized stale-socket recovery and inode-verified RAII cleanup, or on Windows a loopback `127.0.0.1:0` `TcpListener` authenticated via a 128-bit hex token in `<state_dir>/ipc.lock`. Secondary CLI launches forward paths to the active window unless `--new-window` / `-n` is specified.
-2. **Symlink-Preserving Atomic Writes**: `gitvein_config::write_file_atomic_preserving_symlink` resolves symlink targets before writing to a unique sibling temporary file and atomically calling `fs::rename`. Config saves, session state saves, editor saves, diagnostics exports, and workspace search-replace all use this helper so dotfile symlinks are never broken.
+1. **Zero Repository Pollution & Single-Instance Local IPC**: GitVein never writes config, cache, index, IPC, or metadata files into any user repository or workspace root. Static configuration lives in `~/.config/gitvein/config.toml` (override via `GITVEIN_CONFIG_PATH`; platform equivalents via `directories::ProjectDirs`), and volatile session state lives in `~/.local/state/gitvein/state.json`. Single-instance local IPC (`crates/gitvein-app/src/ipc.rs`) uses a per-user Unix domain socket (`$XDG_RUNTIME_DIR/gitvein/ipc.sock` with `0o700`/`0o600` permissions, or `<state_dir>/ipc.sock` fallback) with serialized stale-socket recovery and inode-verified RAII cleanup, or on Windows a loopback `127.0.0.1:0` `TcpListener` authenticated via an OS-CSPRNG (`getrandom`) 128-bit hex token in `<state_dir>/ipc.lock`. Secondary CLI launches forward paths to the active window unless `--new-window` / `-n` is specified.
+2. **Symlink- & Permission-Preserving Atomic Writes**: `gitvein_config::write_file_atomic_preserving_symlink` resolves symlink chains (including chained and dangling relative symlinks while rejecting symlink cycles), creates temporary files privately (`0o600`) when overwriting existing targets, preserves original Unix file permissions (`fchmod`), and atomically commits via `fs::rename`. Config saves, session state saves, editor saves, diagnostics exports, and workspace search-replace all use this helper so dotfile symlinks and script/private permissions are never lost.
 3. **Ephemeral CLI Workspace Isolation**: Launching `gitvein <dir-or-.code-workspace>` for an unconfigured path injects a `WorkspaceConfig` marked `#[serde(skip)] ephemeral: true`. `save_config` strips ephemeral entries via `AppConfig::without_ephemeral_workspaces()`, ensuring ad-hoc CLI sessions never pollute `config.toml`.
 4. **Root-Confined, Symlink-Safe File Operations (`fs_ops`) & Replace**:
    - `gitvein_workspace::fs_ops` (`create_file_safe`, `create_dir_safe`, `rename_entry_safe`, `delete_entry_safe`) enforces cross-platform entry-name validation (rejecting `.`/`..`, separators, control characters, trailing dots/spaces, Windows reserved DOS device names, and `.git`), canonical workspace-root confinement (`ensure_within_roots`), protection of workspace roots and nested `.git` metadata, non-destructive creation, case-only-safe renaming, symlink-only deletion, and OS-trash default (`DeleteMode::Trash` via `trash`, with explicit `DeleteMode::Permanent` confirmation fallback).
@@ -110,8 +110,8 @@ GitVein runs exclusively on GPUI's built-in executors plus dedicated OS threads 
 6. **Unified `imara-diff`, Intraline Highlighting, Context Expansion & `encoding_rs` Pipeline**: Commit diffs, working-tree diffs, and commit-to-commit comparisons all flow through `diff_bytes_structured` / `diff_bytes_structured_with_context` and `compute_text_diff_with_context` (`imara-diff` `Algorithm::Histogram` + `postprocess_lines`, producing unified hunks, aligned `SplitDiffRow`s, and word-level intraline ranges via `compute_intraline_ranges` capped at `MAX_INTRALINE_DIFF_BYTES = 2,048`, under a hot-updatable `AtomicUsize` size guard defaulting to `2 MiB`). On-demand context expansion runs through `GitService::diff_context_lines` / `extract_context_lines`. Additional read-only Git queries (`file_at_revision`, `search_history`, `tag_details`, `repo_authors`, and ahead/behind counts in `repo_summary`) share the same LRU `Engine` pool. `decode_text_bytes` decodes text in a deterministic, binary-safe order shared by Diff, historical revision snapshots, and `DocumentView`:
    1. UTF-16LE (`FF FE`) / UTF-16BE (`FE FF`) BOM (checked *before* NUL-byte sniffing, verifying even byte length, error-free decoding, and no embedded NUL code points).
    2. Binary guard (`is_binary_bytes`: NUL byte within the first 8,000 bytes returns `None`).
-   3. UTF-8 fast path.
-   4. Legacy fallback: `GB18030` (strict superset of GBK/GB2312) if error-free, otherwise lossless `WINDOWS_1252`.
+   3. UTF-8 with BOM (`EF BB BF`, tracked as `TextEncoding::Utf8Bom` and restored on save) and plain UTF-8 fast path.
+   4. Legacy fallback: `GB18030` (strict superset of GBK/GB2312) if error-free, otherwise lossless `WINDOWS_1252` (all preserved on save via `encode_text_bytes`, with clean UTF-8 fallback if unmappable characters are inserted).
 7. **Deterministic FNV-1a `RepoId`**: `RepoId::from_canonical_path` hashes canonical UTF-8 path bytes using 64-bit FNV-1a (`repo-{hash:016x}`), producing stable IDs across Rust versions, operating systems, and sessions for `state.json` layout restoration and LRU indexing.
 8. **Discovery & Tree Safety**: Bounded BFS discovery (`max_depth`, `max_dirs`) detects root and nested repositories (normal, worktree, submodule), requires a valid `HEAD` file, always skips `.git`, and lets `exclude_dirs` govern other dot-prefixed directories. Lazy file-tree loading caps per-directory entries (`MAX_DIR_CHILDREN = 5,000`) and tracks canonical ancestor paths to prevent symlink cycles.
 9. **Dependency, License & Privacy Guardrails**: Root [`deny.toml`](../deny.toml) is enforced in CI via `cargo-deny` (`license-audit` job alongside `cargo fmt --all -- --check`): it explicitly bans `tokio` and `git2`, denies wildcard dependencies and unknown registries/git sources, and allows only Apache-2.0/MIT-compatible licenses (with audited `MPL-2.0` exceptions). Diagnostics exports (`DiagnosticsSnapshot` in **Settings → Advanced**) strictly exclude repository paths, workspace names, file contents, commit messages, author emails, and environment variables.
@@ -175,10 +175,13 @@ crates/gitvein-ui/src/
 │   ├── mod.rs                  # WorkbenchWindow coordinator, Render & window-close hook
 │   ├── actions.rs              # Global keyboard action handlers, appearance toggling & modal commands
 │   ├── context_menus.rs        # Dock tab / settings path context menus & Shift+F10 / Menu dispatch
+│   ├── dirty_guard.rs          # Dirty-save prompt coordination across tab/workspace/window/settings actions
 │   ├── dock_manager.rs         # DockArea + DockSkin lifecycle, panel registry, DockAreaState I/O
+│   ├── external_targets.rs     # CLI / IPC external target classification, workspace matching & ephemeral plans
 │   ├── fs_dialog.rs            # Themed modal dialogs for New File, New Folder, Rename & Delete
 │   ├── fs_ops.rs               # Background fs_ops orchestration, open-tab path migration & refresh
 │   ├── overlays.rs             # Toast notifications & empty-workbench center overlay helpers
+│   ├── panels.rs               # Panel entity builders, DockArea layout restore & split/document/graph openers
 │   ├── repo_overview.rs        # Multi-Repo Overview modal (Ctrl/Cmd+Shift+G) with ahead/behind & filters
 │   ├── save_prompt.rs          # Dirty-save confirmation state machine & modal dialog
 │   ├── session.rs              # Workspace loading, watcher dispatch, hot-reload & state persistence
@@ -189,7 +192,9 @@ crates/gitvein-ui/src/
 │       ├── mod.rs              # Virtualized file tree sidebar, repo pills & truncation row
 │       └── context_menus.rs    # File, directory & workspace-root context menus
 ├── git_graph/
-│   ├── mod.rs                  # GitGraphView Panel, filters, history search, keyboard nav & paging
+│   ├── mod.rs                  # GitGraphView Panel, filters, keyboard nav & hunk actions
+│   ├── helpers.rs              # Pure nav-index, hunk-step, author-dedup, revision & timestamp helpers
+│   ├── loaders.rs              # Async graph/paging/details/compare/diff/history-search/author/tag loaders
 │   ├── toolbar.rs              # Graph toolbar, repo/branch/author dropdowns & search controls
 │   ├── table.rs                # Virtualized commit graph & history-search table rows + ref badges
 │   ├── graph_canvas.rs         # Physical-pixel LaneStroke, BranchSpriteBudget, Bezier GPU painter
@@ -202,6 +207,8 @@ crates/gitvein-ui/src/
 │       └── context_menus.rs    # Diff row context menu (copy line/hunk/file diff, jump to editor)
 ├── editor/
 │   ├── mod.rs                  # Async DocumentView Panel, code editor, revision snapshot & image state
+│   ├── loader.rs               # Encoding-preserving load/save, language/image detection & pure helpers
+│   ├── toolbar.rs              # Editor toolbar (encoding/language/repo/zoom/mode pills) & conflict banner
 │   ├── preview.rs              # Read-only image preview, Markdown preview & large-file preview
 │   └── context_menus.rs        # Code editor & Markdown preview context menus
 ├── search/

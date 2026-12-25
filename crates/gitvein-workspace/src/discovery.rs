@@ -10,7 +10,7 @@ use std::collections::{BTreeSet, HashSet, VecDeque};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use gitvein_config::{DiscoveryConfig, ResolvedRoot, DEFAULT_EXCLUDE_DIRS};
+use gitvein_config::{DiscoveryConfig, ResolvedRoot};
 
 use crate::RepoId;
 
@@ -113,6 +113,10 @@ pub fn parse_git_pointer(dir: &Path) -> Option<(PathBuf, RepoKind)> {
 }
 
 /// Runs bounded BFS discovery across all resolved workspace roots.
+///
+/// Always skips `.git` directories to avoid discovering internal metadata trees;
+/// all other exclusions are governed strictly by `exclude_dirs` so users can
+/// remove default exclusion patterns in configuration.
 pub fn discover_workspace_repos(
     roots: &[ResolvedRoot],
     max_depth: usize,
@@ -120,10 +124,7 @@ pub fn discover_workspace_repos(
     follow_symlinks: bool,
     exclude_dirs: &[String],
 ) -> WorkspaceDiscovery {
-    let mut skip_set: HashSet<&str> = DEFAULT_EXCLUDE_DIRS.iter().copied().collect();
-    for d in exclude_dirs {
-        skip_set.insert(d.as_str());
-    }
+    let skip_set: HashSet<&str> = exclude_dirs.iter().map(String::as_str).collect();
 
     let mut seen_repo_roots: BTreeSet<PathBuf> = BTreeSet::new();
     let mut seen_visited_dirs: BTreeSet<PathBuf> = BTreeSet::new();
@@ -318,15 +319,21 @@ fn should_skip_dir(name: &str, skip_set: &HashSet<&str>) -> bool {
     name == ".git" || skip_set.contains(name)
 }
 
-/// Resolves the innermost Git repository enclosing `path` using longest path prefix matching.
-/// Returns `None` for non-Git shared workspace files.
-pub fn resolve_repo_for_path(repos: &[DiscoveredRepo], path: &Path) -> Option<RepoId> {
-    let canonical = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+/// Pure in-memory longest-prefix repository resolution assuming `path` is already canonical
+/// (or matched lexically without filesystem access). Safe to call on UI render hot paths.
+pub fn resolve_repo_for_canonical_path(repos: &[DiscoveredRepo], path: &Path) -> Option<RepoId> {
     repos
         .iter()
-        .filter(|repo| canonical == repo.root_path || canonical.starts_with(&repo.root_path))
+        .filter(|repo| path == repo.root_path || path.starts_with(&repo.root_path))
         .max_by_key(|repo| repo.root_path.components().count())
         .map(|repo| repo.id.clone())
+}
+
+/// Resolves the innermost Git repository enclosing `path` using longest path prefix matching.
+/// Canonicalizes `path` on disk before matching; returns `None` for non-Git shared workspace files.
+pub fn resolve_repo_for_path(repos: &[DiscoveredRepo], path: &Path) -> Option<RepoId> {
+    let canonical = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    resolve_repo_for_canonical_path(repos, &canonical)
 }
 
 #[cfg(test)]
@@ -373,13 +380,21 @@ mod tests {
         assert_eq!(proxy_repo.parent_repo.as_ref(), Some(&lib_repo.id));
         assert_eq!(proxy_repo.name, "lib/proxy");
 
-        // Longest prefix resolution
+        // Longest prefix resolution (both canonicalizing and zero-I/O pure in-memory)
         assert_eq!(
             resolve_repo_for_path(&disc_lib.repos, &proxy_dir.join("VPS.md")),
             Some(proxy_repo.id.clone())
         );
         assert_eq!(
+            resolve_repo_for_canonical_path(&disc_lib.repos, &proxy_dir.join("VPS.md")),
+            Some(proxy_repo.id.clone())
+        );
+        assert_eq!(
             resolve_repo_for_path(&disc_lib.repos, &lib_dir.join("DEBIAN.md")),
+            Some(lib_repo.id.clone())
+        );
+        assert_eq!(
+            resolve_repo_for_canonical_path(&disc_lib.repos, &lib_dir.join("DEBIAN.md")),
             Some(lib_repo.id.clone())
         );
 
@@ -395,12 +410,18 @@ mod tests {
             path: fusion.clone(),
             display_name: "fusion".into(),
         }];
-        let disc_fusion = discover_workspace_repos(&fusion_roots, 4, 4000, false, &[]);
+        let default_excludes = DiscoveryConfig::default().exclude_dirs;
+        let disc_fusion =
+            discover_workspace_repos(&fusion_roots, 4, 4000, false, &default_excludes);
         assert_eq!(disc_fusion.root_repo_id, None);
         let names: Vec<&str> = disc_fusion.repos.iter().map(|r| r.name.as_str()).collect();
         assert_eq!(names, vec!["a", "b"]);
         assert_eq!(
             resolve_repo_for_path(&disc_fusion.repos, &fusion.join("docs/arch.md")),
+            None
+        );
+        assert_eq!(
+            resolve_repo_for_canonical_path(&disc_fusion.repos, &fusion.join("docs/arch.md")),
             None
         );
     }
@@ -472,9 +493,10 @@ mod tests {
             display_name: "ws".into(),
         }];
 
-        // Without custom excludes: .dotfiles, .dotfiles/nvim, .custom-hidden, and app are found;
-        // .vscode (in DEFAULT_EXCLUDE_DIRS) and .git internals are skipped.
-        let disc = discover_workspace_repos(&roots, 4, 4000, false, &[]);
+        // With default DiscoveryConfig excludes: .dotfiles, .dotfiles/nvim, .custom-hidden,
+        // and app are found; .vscode (in default excludes) and .git internals are skipped.
+        let default_excludes = DiscoveryConfig::default().exclude_dirs;
+        let disc = discover_workspace_repos(&roots, 4, 4000, false, &default_excludes);
         let found_roots: HashSet<PathBuf> =
             disc.repos.iter().map(|r| r.root_path.clone()).collect();
         assert!(found_roots.contains(&dotfiles));
@@ -485,8 +507,9 @@ mod tests {
         assert!(!found_roots.contains(&fake_in_dot_git));
 
         // With explicit exclude for ".custom-hidden", it is skipped while ".dotfiles" remains discovered
-        let disc_excl =
-            discover_workspace_repos(&roots, 4, 4000, false, &[".custom-hidden".into()]);
+        let mut with_custom = default_excludes.clone();
+        with_custom.push(".custom-hidden".into());
+        let disc_excl = discover_workspace_repos(&roots, 4, 4000, false, &with_custom);
         let found_excl: HashSet<PathBuf> = disc_excl
             .repos
             .iter()
@@ -495,5 +518,44 @@ mod tests {
         assert!(found_excl.contains(&dotfiles));
         assert!(found_excl.contains(&dotfiles_nvim));
         assert!(!found_excl.contains(&custom_hidden));
+
+        // When user removes ".vscode" from excludes (or uses empty exclude_dirs),
+        // ".vscode/plugin" IS discovered while ".git/modules/fake" is STILL skipped.
+        let disc_no_excl = discover_workspace_repos(&roots, 4, 4000, false, &[]);
+        let found_no_excl: HashSet<PathBuf> = disc_no_excl
+            .repos
+            .iter()
+            .map(|r| r.root_path.clone())
+            .collect();
+        assert!(found_no_excl.contains(&vscode_nested));
+        assert!(!found_no_excl.contains(&fake_in_dot_git));
+    }
+
+    #[test]
+    fn removing_default_exclude_dirs_in_config_allows_repo_discovery() {
+        let dir = tempdir().unwrap();
+        let base = fs::canonicalize(dir.path()).unwrap();
+
+        let vendor_repo = base.join("vendor/my-pkg");
+        let build_repo = base.join("build/tool-repo");
+        make_git_dir(&vendor_repo);
+        make_git_dir(&build_repo);
+
+        let roots = vec![ResolvedRoot {
+            path: base.clone(),
+            display_name: "ws".into(),
+        }];
+
+        // Default config skips both "vendor" and "build"
+        let mut cfg = DiscoveryConfig::default();
+        let disc_default = discover_with_config(&roots, &cfg, None, &[]);
+        assert!(disc_default.repo_by_root(&vendor_repo).is_none());
+        assert!(disc_default.repo_by_root(&build_repo).is_none());
+
+        // Removing "vendor" from config lets "vendor/my-pkg" be discovered while "build" stays skipped
+        cfg.exclude_dirs.retain(|d| d != "vendor");
+        let disc_unexcluded = discover_with_config(&roots, &cfg, None, &[]);
+        assert!(disc_unexcluded.repo_by_root(&vendor_repo).is_some());
+        assert!(disc_unexcluded.repo_by_root(&build_repo).is_none());
     }
 }

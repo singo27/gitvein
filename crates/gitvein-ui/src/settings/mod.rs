@@ -124,25 +124,24 @@ impl SettingsModal {
         cx: &mut Context<Self>,
     ) -> Self {
         let selected_ws_idx = (!config.workspaces.is_empty()).then_some(0);
+        let s = i18n::strings(appearance.locale).settings;
 
         let ui_font_init = config.ui.ui_font_family.clone().unwrap_or_default();
         let ui_font_input = cx.new(|cx| {
-            let mut s = InputState::new(window, cx).placeholder("系统默认 UI 字体（留空使用默认）");
-            s.set_value(ui_font_init, window, cx);
-            s
+            let mut inp = InputState::new(window, cx).placeholder(s.ui_font_placeholder);
+            inp.set_value(ui_font_init, window, cx);
+            inp
         });
 
         let mono_font_init = config.ui.font_family.clone().unwrap_or_default();
         let mono_font_input = cx.new(|cx| {
-            let mut s =
-                InputState::new(window, cx).placeholder("等宽字体，如 Menlo / JetBrains Mono");
-            s.set_value(mono_font_init, window, cx);
-            s
+            let mut inp = InputState::new(window, cx).placeholder(s.mono_font_placeholder);
+            inp.set_value(mono_font_init, window, cx);
+            inp
         });
 
-        let global_exclude_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("输入目录名后回车追加（如 logs）...")
-        });
+        let global_exclude_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(s.global_exclude_placeholder));
 
         let (ws_name_init, ws_short_init) = config
             .workspaces
@@ -151,18 +150,17 @@ impl SettingsModal {
             .unwrap_or_default();
 
         let ws_name_input = cx.new(|cx| {
-            let mut s = InputState::new(window, cx).placeholder("工作区名称");
-            s.set_value(ws_name_init, window, cx);
-            s
+            let mut inp = InputState::new(window, cx).placeholder(s.ws_name_placeholder);
+            inp.set_value(ws_name_init, window, cx);
+            inp
         });
         let ws_short_input = cx.new(|cx| {
-            let mut s = InputState::new(window, cx).placeholder("2字符缩写（可选）");
-            s.set_value(ws_short_init, window, cx);
-            s
+            let mut inp = InputState::new(window, cx).placeholder(s.ws_short_placeholder);
+            inp.set_value(ws_short_init, window, cx);
+            inp
         });
-        let ws_exclude_input = cx.new(|cx| {
-            InputState::new(window, cx).placeholder("该工作区额外排除目录（回车添加）...")
-        });
+        let ws_exclude_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(s.ws_exclude_placeholder));
 
         let sub_ui_font = cx.subscribe_in(&ui_font_input, window, |this, _, ev, _, cx| {
             if matches!(ev, InputEvent::PressEnter { .. } | InputEvent::Blur) {
@@ -231,8 +229,17 @@ impl SettingsModal {
         modal
     }
 
-    pub fn set_appearance(&mut self, appearance: AppearanceSettings, cx: &mut Context<Self>) {
+    pub fn set_appearance(
+        &mut self,
+        appearance: AppearanceSettings,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let locale_changed = self.appearance.locale != appearance.locale;
         self.appearance = appearance;
+        if locale_changed {
+            self.sync_input_placeholders(window, cx);
+        }
         cx.notify();
     }
 
@@ -284,8 +291,31 @@ impl SettingsModal {
             self.selected_ws_idx = Some(0);
         }
         self.sync_inputs_from_config(window, cx);
+        self.sync_input_placeholders(window, cx);
         self.refresh_symlink_target(window, cx);
         cx.notify();
+    }
+
+    pub(super) fn sync_input_placeholders(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let s = i18n::strings(self.appearance.locale).settings;
+        self.ui_font_input.update(cx, |inp, cx| {
+            inp.set_placeholder(s.ui_font_placeholder, window, cx)
+        });
+        self.mono_font_input.update(cx, |inp, cx| {
+            inp.set_placeholder(s.mono_font_placeholder, window, cx)
+        });
+        self.global_exclude_input.update(cx, |inp, cx| {
+            inp.set_placeholder(s.global_exclude_placeholder, window, cx);
+        });
+        self.ws_name_input.update(cx, |inp, cx| {
+            inp.set_placeholder(s.ws_name_placeholder, window, cx)
+        });
+        self.ws_short_input.update(cx, |inp, cx| {
+            inp.set_placeholder(s.ws_short_placeholder, window, cx)
+        });
+        self.ws_exclude_input.update(cx, |inp, cx| {
+            inp.set_placeholder(s.ws_exclude_placeholder, window, cx)
+        });
     }
 
     fn refresh_symlink_target(&self, window: &mut Window, cx: &mut Context<Self>) {

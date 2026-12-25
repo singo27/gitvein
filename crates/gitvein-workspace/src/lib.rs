@@ -11,7 +11,8 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 
 pub use discovery::{
-    discover_workspace_repos, parse_git_pointer, resolve_repo_for_path, DiscoveredRepo, RepoKind,
+    discover_with_config, discover_workspace_repos, parse_git_pointer,
+    resolve_repo_for_canonical_path, resolve_repo_for_path, DiscoveredRepo, RepoKind,
     WorkspaceDiscovery,
 };
 pub use fs_ops::{

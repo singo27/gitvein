@@ -692,7 +692,7 @@ impl WorkbenchWindow {
     pub(super) fn sync_watcher_open_files(&self) {
         if let Some(watcher) = &self.watcher {
             let paths = self.dock.open_document_paths();
-            watcher.set_open_files(paths);
+            watcher.set_open_files_canonical(paths);
         }
     }
 

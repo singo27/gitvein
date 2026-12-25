@@ -63,7 +63,7 @@ Priority: optional
 Architecture: ${DEB_ARCH}
 Installed-Size: ${INSTALLED_KB}
 Maintainer: GitVein Contributors <singo27@126.com>
-Depends: libc6, libfontconfig1, libvulkan1, libxkbcommon0
+Depends: libc6, libfontconfig1, libvulkan1, libxkbcommon0, libxkbcommon-x11-0, libxcb1
 Description: Fast, lightweight, read-only Git graph viewer and multi-workspace workbench
  Built with Rust, GPUI, and gitoxide (gix) with zero repository pollution.
 EOF

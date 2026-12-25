@@ -10,7 +10,7 @@ use gitvein_workspace::{
         create_dir_safe, create_file_safe, delete_entry_safe, rename_entry_safe, DeleteMode,
         FsOpError,
     },
-    resolve_repo_for_path,
+    resolve_repo_for_canonical_path,
     tree::{load_children, refresh_dir_node},
     FileTreeNode, RepoId,
 };
@@ -380,7 +380,7 @@ impl WorkbenchWindow {
                     let rel = find_owning_root(&rt.roots, &new_doc_path)
                         .map(|r| relative_path_slash(&r, &new_doc_path))
                         .unwrap_or_else(|| new_doc_path.to_string_lossy().replace('\\', "/"));
-                    let rid = resolve_repo_for_path(&rt.discovery.repos, &new_doc_path);
+                    let rid = resolve_repo_for_canonical_path(&rt.discovery.repos, &new_doc_path);
                     let rname = rid
                         .as_ref()
                         .and_then(|id| rt.discovery.repo_by_id(id))
@@ -427,7 +427,7 @@ impl WorkbenchWindow {
     ) {
         let repo_id = self
             .active_runtime()
-            .and_then(|rt| resolve_repo_for_path(&rt.discovery.repos, path));
+            .and_then(|rt| resolve_repo_for_canonical_path(&rt.discovery.repos, path));
         if let Some(rid) = repo_id {
             self.refresh_repo_summaries(vec![rid], true, window, cx);
         }

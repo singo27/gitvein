@@ -19,15 +19,6 @@ use std::path::{Path, PathBuf};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
-#[cfg(any(windows, test))]
-use std::collections::hash_map::RandomState;
-#[cfg(any(windows, test))]
-use std::hash::{BuildHasher, Hasher};
-#[cfg(any(windows, test))]
-use std::sync::atomic::{AtomicU64, Ordering};
-#[cfg(any(windows, test))]
-use std::time::UNIX_EPOCH;
-
 use serde::{Deserialize, Serialize};
 
 /// Default timeout for forwarding an open request to an existing primary instance.
@@ -411,30 +402,22 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     diff == 0
 }
 
+/// Generates a cryptographically strong 128-bit random hex token directly from the OS CSPRNG
+/// (`ProcessPrng` on Windows, `getrandom(2)` on Linux, `getentropy` on macOS).
 #[cfg(any(windows, test))]
-fn generate_token_hex_128() -> String {
-    static COUNTER: AtomicU64 = AtomicU64::new(1);
-    let seq = COUNTER.fetch_add(1, Ordering::Relaxed);
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let pid = std::process::id();
-
-    // `RandomState::new()` seeds each SipHash instance from the OS CSPRNG.
-    let mut h1 = RandomState::new().build_hasher();
-    h1.write_u64(seq);
-    h1.write_u32(pid);
-    h1.write_u128(nanos);
-    let hi = h1.finish();
-
-    let mut h2 = RandomState::new().build_hasher();
-    h2.write_u64(hi ^ seq.rotate_left(17));
-    h2.write_u32(pid.rotate_right(5));
-    h2.write_u128(nanos.wrapping_add(1));
-    let lo = h2.finish();
-
-    format!("{hi:016x}{lo:016x}")
+fn generate_token_hex_128() -> io::Result<String> {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes).map_err(|err| {
+        io::Error::other(format!(
+            "OS CSPRNG failed while generating IPC auth token: {err}"
+        ))
+    })?;
+    let mut hex = String::with_capacity(32);
+    for byte in bytes {
+        use std::fmt::Write as _;
+        let _ = write!(&mut hex, "{byte:02x}");
+    }
+    Ok(hex)
 }
 
 #[cfg(unix)]
@@ -965,7 +948,7 @@ mod tcp_ipc {
     ) -> Result<(IpcServerGuard, async_channel::Receiver<OpenRequest>), IpcError> {
         let listener = TcpListener::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0))?;
         let port = listener.local_addr()?.port();
-        let token = generate_token_hex_128();
+        let token = generate_token_hex_128()?;
         let lock = LockFileData {
             port,
             token: token.clone(),
@@ -1169,6 +1152,7 @@ mod tests {
     use crate::{parse_cli_args, CliAction, CliParseError};
     use std::fs;
     use std::io::BufReader;
+    use std::sync::atomic::{AtomicU64, Ordering};
 
     struct TestTempDir {
         path: PathBuf,
@@ -1491,12 +1475,17 @@ mod tests {
 
     #[test]
     fn token_generator_produces_unique_128_bit_hex_tokens() {
-        let t1 = generate_token_hex_128();
-        let t2 = generate_token_hex_128();
+        let t1 = generate_token_hex_128().expect("OS CSPRNG token 1");
+        let t2 = generate_token_hex_128().expect("OS CSPRNG token 2");
         assert_eq!(t1.len(), 32);
         assert_eq!(t2.len(), 32);
-        assert!(t1.chars().all(|c| c.is_ascii_hexdigit()));
-        assert!(t2.chars().all(|c| c.is_ascii_hexdigit()));
+        assert!(t1
+            .chars()
+            .all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c)));
+        assert!(t2
+            .chars()
+            .all(|c| c.is_ascii_digit() || ('a'..='f').contains(&c)));
+        assert_ne!(t1, "0".repeat(32));
         assert_ne!(t1, t2);
     }
 
@@ -1745,5 +1734,87 @@ mod tests {
             Some(code_ws.to_string_lossy().as_ref())
         );
         assert!(cfg.workspaces[0].roots.is_empty());
+
+        // Case-insensitive `.CODE-WORKSPACE` extension is recognized consistently.
+        let upper_code_ws = dir.path().join("UPPER.CODE-WORKSPACE");
+        fs::write(&upper_code_ws, "{}\n").expect("create uppercase code-workspace");
+        crate::apply_cli_targets_to_startup(
+            std::slice::from_ref(&upper_code_ws),
+            &mut cfg,
+            &mut st,
+        );
+        assert_eq!(cfg.workspaces.len(), 3);
+        assert_eq!(
+            cfg.workspaces[0].code_workspace.as_deref(),
+            Some(upper_code_ws.to_string_lossy().as_ref())
+        );
+        assert!(cfg.workspaces[0].roots.is_empty());
+    }
+
+    #[test]
+    fn release_ipc_guard_on_drop_shuts_down_server_so_next_primary_can_bind() {
+        let dir = TestTempDir::new("release-on-drop");
+        let ep = IpcEndpoint::at(dir.path().join("ipc.sock"));
+        let init_req = OpenRequest {
+            paths: Vec::new(),
+            focus: true,
+        };
+
+        let (guard, rx) = match try_forward_or_start_server(&ep, &init_req, DEFAULT_IPC_TIMEOUT)
+            .expect("first bind")
+        {
+            SingleInstanceOutcome::Primary { guard, rx } => (guard, rx),
+            SingleInstanceOutcome::Forwarded => panic!("expected primary"),
+        };
+
+        let slot = std::sync::Arc::new(std::sync::Mutex::new(Some(guard)));
+        {
+            let _task_release = crate::ReleaseIpcGuardOnDrop(std::sync::Arc::clone(&slot));
+            drop(rx);
+            // Leaving scope simulates main window close / IPC receive task exit.
+        }
+
+        // Guard was released promptly: endpoint is gone and a new instance binds cleanly
+        // instead of hitting "primary instance is shutting down".
+        assert!(!ep.path.exists());
+        match try_forward_or_start_server(&ep, &init_req, DEFAULT_IPC_TIMEOUT)
+            .expect("second bind after window close")
+        {
+            SingleInstanceOutcome::Primary { guard: g2, .. } => drop(g2),
+            SingleInstanceOutcome::Forwarded => {
+                panic!("expected new primary after previous guard released")
+            }
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn release_ipc_guard_closes_rx_promptly_and_bounds_stalled_client_shutdown() {
+        let dir = TestTempDir::new("stalled-client-shutdown");
+        let ep = IpcEndpoint::at(dir.path().join("ipc.sock"));
+        let short_timeout = Duration::from_millis(80);
+        let (guard, rx) = start_server(&ep, short_timeout).expect("start server");
+
+        // Hold an open connection without writing a newline (simulates a stalled peer).
+        let _stalled_peer =
+            std::os::unix::net::UnixStream::connect(&ep.path).expect("connect stalled peer");
+        thread::sleep(Duration::from_millis(15));
+
+        let slot = std::sync::Arc::new(std::sync::Mutex::new(Some(guard)));
+        let t0 = Instant::now();
+        crate::release_ipc_guard(&slot);
+        let elapsed = t0.elapsed();
+
+        // Repeated calls are idempotent no-ops and never deadlock.
+        crate::release_ipc_guard(&slot);
+
+        // Shutdown completed within a tight multiple of `short_timeout` (not hanging),
+        // the socket was unlinked, and the receiver channel closed so any awaiting IPC task exits.
+        assert!(
+            elapsed < Duration::from_millis(800),
+            "IPC shutdown took too long under stalled client: {elapsed:?}"
+        );
+        assert!(!ep.path.exists());
+        assert!(rx.recv_blocking().is_err());
     }
 }

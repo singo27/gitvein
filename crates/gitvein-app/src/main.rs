@@ -12,8 +12,8 @@ use gitvein_config::{
 };
 use gitvein_ui::WorkbenchWindow;
 use gpui::{
-    actions, point, px, size, AppContext as _, Bounds, Entity, KeyBinding, Menu, MenuItem,
-    TitlebarOptions, WindowBounds, WindowDecorations, WindowOptions,
+    actions, point, px, size, AppContext as _, Bounds, KeyBinding, Menu, MenuItem, TitlebarOptions,
+    WeakEntity, WindowBounds, WindowDecorations, WindowOptions,
 };
 use gpui_component::Root;
 use tracing::{info, warn};
@@ -154,7 +154,7 @@ fn apply_cli_targets_to_startup(
     let is_code_ws = first
         .extension()
         .and_then(|e| e.to_str())
-        .is_some_and(|e| e == "code-workspace");
+        .is_some_and(|e| e.eq_ignore_ascii_case("code-workspace"));
 
     let is_regular_file = !is_code_ws && first.is_file();
 
@@ -224,6 +224,21 @@ fn apply_cli_targets_to_startup(
 
     // Ensure CLI argument takes precedence over the last saved active workspace in state.json.
     session_state.active_workspace_id = Some(target_ws_id);
+}
+
+pub(crate) fn release_ipc_guard(slot: &Arc<Mutex<Option<ipc::IpcServerGuard>>>) {
+    let guard = slot.lock().ok().and_then(|mut g| g.take());
+    drop(guard);
+}
+
+/// Drops the shared `IpcServerGuard` immediately when the window/IPC task exits,
+/// preventing the listener thread from lingering and replying `"primary instance is shutting down"`.
+pub(crate) struct ReleaseIpcGuardOnDrop(pub(crate) Arc<Mutex<Option<ipc::IpcServerGuard>>>);
+
+impl Drop for ReleaseIpcGuardOnDrop {
+    fn drop(&mut self) {
+        release_ipc_guard(&self.0);
+    }
 }
 
 fn main() {
@@ -323,6 +338,7 @@ fn main() {
 
     let ipc_guard_slot = Arc::new(Mutex::new(ipc_guard));
     let ipc_guard_for_quit = Arc::clone(&ipc_guard_slot);
+    let ipc_guard_for_window = Arc::clone(&ipc_guard_slot);
     let initial_targets = resolved_paths;
 
     let app = gpui_platform::application();
@@ -332,9 +348,7 @@ fn main() {
 
         // Ensure the RAII IPC guard removes its socket/lockfile cleanly on GPUI shutdown.
         cx.on_app_quit(move |_cx| {
-            if let Ok(mut guard) = ipc_guard_for_quit.lock() {
-                guard.take();
-            }
+            release_ipc_guard(&ipc_guard_for_quit);
             async {}
         })
         .detach();
@@ -398,20 +412,48 @@ fn main() {
         let cfg = config.clone();
         let st = session_state.clone();
 
+        let ipc_guard_for_task = Arc::clone(&ipc_guard_for_window);
+        let ipc_guard_for_close = Arc::clone(&ipc_guard_for_window);
+        let ipc_guard_for_closed = Arc::clone(&ipc_guard_for_window);
+        let ipc_guard_for_release = Arc::clone(&ipc_guard_for_window);
+
         cx.spawn(async move |cx| {
-            let workbench_slot: Arc<Mutex<Option<Entity<WorkbenchWindow>>>> =
+            let _ipc_release_guard = ReleaseIpcGuardOnDrop(ipc_guard_for_task);
+            // Store a weak handle so the IPC receive loop never prevents `WorkbenchWindow`
+            // from being released when the main window closes (including via `remove_window()`).
+            let workbench_slot: Arc<Mutex<Option<WeakEntity<WorkbenchWindow>>>> =
                 Arc::new(Mutex::new(None));
             let workbench_for_init = Arc::clone(&workbench_slot);
             let handle = cx
                 .open_window(options, move |window, cx| {
+                    let main_window_id = window.window_handle().window_id();
                     let workbench =
                         cx.new(|cx| WorkbenchWindow::new(cfg_path, st_path, cfg, st, window, cx));
                     if let Ok(mut slot) = workbench_for_init.lock() {
-                        *slot = Some(workbench.clone());
+                        *slot = Some(workbench.downgrade());
                     }
-                    let wb_for_close = workbench.clone();
+                    let ipc_guard_closed = Arc::clone(&ipc_guard_for_closed);
+                    cx.on_window_closed(move |_cx, closed_id| {
+                        if closed_id == main_window_id {
+                            release_ipc_guard(&ipc_guard_closed);
+                        }
+                    })
+                    .detach();
+                    let ipc_guard_rel = Arc::clone(&ipc_guard_for_release);
+                    cx.observe_release(&workbench, move |_, _| {
+                        release_ipc_guard(&ipc_guard_rel);
+                    })
+                    .detach();
+                    let wb_for_close = workbench.downgrade();
+                    let ipc_guard_close = Arc::clone(&ipc_guard_for_close);
                     window.on_window_should_close(cx, move |window, cx| {
-                        gitvein_ui::workbench::handle_window_should_close(&wb_for_close, window, cx)
+                        let should_close = wb_for_close.upgrade().is_none_or(|wb| {
+                            gitvein_ui::workbench::handle_window_should_close(&wb, window, cx)
+                        });
+                        if should_close {
+                            release_ipc_guard(&ipc_guard_close);
+                        }
+                        should_close
                     });
                     cx.new(|cx| Root::new(workbench, window, cx))
                 })
@@ -425,20 +467,25 @@ fn main() {
                 }
             };
 
-            let Some(workbench) = workbench_slot.lock().ok().and_then(|mut s| s.take()) else {
+            let Some(workbench_weak) = workbench_slot.lock().ok().and_then(|mut s| s.take()) else {
                 return;
             };
 
             if initial_targets.iter().any(|p| p.is_file()) || initial_targets.len() > 1 {
                 let _ = window_handle.update(cx, |_root, window, cx| {
-                    workbench.update(cx, |wb, cx| {
-                        wb.open_external_targets(initial_targets, window, cx);
-                    });
+                    if let Some(workbench) = workbench_weak.upgrade() {
+                        workbench.update(cx, |wb, cx| {
+                            wb.open_external_targets(initial_targets, window, cx);
+                        });
+                    }
                 });
             }
 
             if let Some(rx) = ipc_rx {
                 while let Ok(request) = rx.recv().await {
+                    let Some(workbench) = workbench_weak.upgrade() else {
+                        break;
+                    };
                     let update_res = window_handle.update(cx, |_root, window, cx| {
                         if request.focus {
                             cx.activate(true);
@@ -470,7 +517,5 @@ fn main() {
     });
 
     // Fallback drop if `app.run` returns normally on platforms without `on_app_quit`.
-    if let Ok(mut guard) = ipc_guard_slot.lock() {
-        guard.take();
-    };
+    release_ipc_guard(&ipc_guard_slot);
 }

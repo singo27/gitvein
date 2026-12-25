@@ -193,7 +193,7 @@ fn load_children_with_ancestors(
     if truncated {
         dirs.push(FileTreeNode {
             path: dir_path.join("__gitvein_truncated__"),
-            name: "目录包含过多文件，请使用快速打开搜索".to_string(),
+            name: "Directory contains too many files; use Quick Open to search".to_string(),
             is_dir: false,
             depth,
             repo_root: None,

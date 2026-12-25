@@ -179,7 +179,8 @@ fn perf_workspace_discovery_bounds_and_lazy_file_tree() {
         path: fixture.root.clone(),
         display_name: "perf-workspace".into(),
     }];
-    let custom_excludes = vec!["generated_cache".to_string()];
+    let mut custom_excludes = gitvein_config::DiscoveryConfig::default().exclude_dirs;
+    custom_excludes.push("generated_cache".to_string());
 
     // 1. Bounded BFS repo discovery at max_depth=4
     let disc4_start = Instant::now();

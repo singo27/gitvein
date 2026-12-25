@@ -462,7 +462,7 @@ impl WorkbenchWindow {
             }
         }
         if let Some(modal) = &self.settings_modal {
-            modal.update(cx, |m, cx| m.set_appearance(app.clone(), cx));
+            modal.update(cx, |m, cx| m.set_appearance(app.clone(), window, cx));
         }
         if let Some(dlg) = &self.fs_dialog {
             dlg.update(cx, |d, cx| d.set_appearance(app, cx));

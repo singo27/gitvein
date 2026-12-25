@@ -10,7 +10,7 @@ use std::sync::atomic::Ordering;
 
 use gitvein_config::ResolvedRoot;
 use gitvein_workspace::{
-    resolve_repo_for_path,
+    resolve_repo_for_canonical_path,
     tree::{flatten_visible_nodes, load_children},
     FileTreeNode, RepoId,
 };
@@ -861,8 +861,10 @@ impl WorkbenchWindow {
                                     } else {
                                         let is_open = wb.dock.is_doc_visible(&node.path, cx);
                                         let is_md = is_markdown_path(&node.path);
-                                        let file_repo =
-                                            resolve_repo_for_path(&rt.discovery.repos, &node.path);
+                                        let file_repo = resolve_repo_for_canonical_path(
+                                            &rt.discovery.repos,
+                                            &node.path,
+                                        );
                                         let ctx_target = ContextTarget::FileTreeFile {
                                             root: owning_root.clone(),
                                             path: node.path.clone(),

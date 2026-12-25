@@ -673,13 +673,15 @@ impl SettingsModal {
                                 .text_xs()
                                 .text_color(rgb(c.muted_foreground))
                                 .child(format!(
-                                    "版本：v{}  ·  平台：{}/{}",
+                                    "{}v{}  ·  {}{}/{}",
+                                    s.about_version_label,
                                     env!("CARGO_PKG_VERSION"),
+                                    s.about_platform_label,
                                     std::env::consts::OS,
                                     std::env::consts::ARCH
                                 ))
-                                .child("引擎：GPUI + gpui-component + git-graph-core (gix 只读)")
-                                .child("协议：Dual-licensed under Apache-2.0 OR MIT"),
+                                .child(s.about_engine_line)
+                                .child(s.about_license_line),
                         ),
                 ),
             )

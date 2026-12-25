@@ -106,7 +106,41 @@ pub fn is_binary_bytes(bytes: &[u8]) -> bool {
     bytes[..check_len].contains(&0)
 }
 
-/// Decodes raw file bytes into a UTF-8 `String` and returns the detected encoding name,
+/// Text encoding detected when decoding file bytes and preserved when saving back to disk.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum TextEncoding {
+    #[default]
+    Utf8,
+    Utf8Bom,
+    Utf16Le,
+    Utf16Be,
+    Gb18030,
+    Windows1252,
+}
+
+impl TextEncoding {
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Utf8 => "UTF-8",
+            Self::Utf8Bom => "UTF-8 BOM",
+            Self::Utf16Le => "UTF-16LE",
+            Self::Utf16Be => "UTF-16BE",
+            Self::Gb18030 => "GB18030",
+            Self::Windows1252 => "WINDOWS-1252",
+        }
+    }
+}
+
+/// Output of [`encode_text_bytes`], indicating the actual encoding written and whether a
+/// fallback to UTF-8 occurred because the text contained unmappable characters.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EncodedTextBytes {
+    pub bytes: Vec<u8>,
+    pub encoding: TextEncoding,
+    pub fell_back_to_utf8: bool,
+}
+
+/// Decodes raw file bytes into a UTF-8 `String` and returns the detected [`TextEncoding`],
 /// returning `None` if the bytes appear to be binary.
 ///
 /// Decoding order:
@@ -120,16 +154,16 @@ pub fn is_binary_bytes(bytes: &[u8]) -> bool {
 /// 4. **Legacy text fallback** — when invalid UTF-8 with no NUL bytes:
 ///    - Tries `GB18030` (strict superset of GBK/GB2312) and uses it if error-free.
 ///    - Otherwise decodes losslessly via `WINDOWS_1252` (Latin-1 / Western European).
-pub fn decode_text_bytes_with_encoding(bytes: &[u8]) -> Option<(String, &'static str)> {
+pub fn decode_text_bytes_typed(bytes: &[u8]) -> Option<(String, TextEncoding)> {
     if bytes.starts_with(&[0xFF, 0xFE]) && bytes.len().is_multiple_of(2) {
         let (decoded, had_errors) = encoding_rs::UTF_16LE.decode_without_bom_handling(&bytes[2..]);
         if !had_errors && !decoded.contains('\0') {
-            return Some((decoded.into_owned(), "UTF-16LE"));
+            return Some((decoded.into_owned(), TextEncoding::Utf16Le));
         }
     } else if bytes.starts_with(&[0xFE, 0xFF]) && bytes.len().is_multiple_of(2) {
         let (decoded, had_errors) = encoding_rs::UTF_16BE.decode_without_bom_handling(&bytes[2..]);
         if !had_errors && !decoded.contains('\0') {
-            return Some((decoded.into_owned(), "UTF-16BE"));
+            return Some((decoded.into_owned(), TextEncoding::Utf16Be));
         }
     }
 
@@ -137,17 +171,94 @@ pub fn decode_text_bytes_with_encoding(bytes: &[u8]) -> Option<(String, &'static
         return None;
     }
 
+    if let Some(rest) = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]) {
+        if let Ok(utf8) = std::str::from_utf8(rest) {
+            return Some((utf8.to_string(), TextEncoding::Utf8Bom));
+        }
+    }
+
     if let Ok(utf8) = std::str::from_utf8(bytes) {
-        return Some((utf8.to_string(), "UTF-8"));
+        return Some((utf8.to_string(), TextEncoding::Utf8));
     }
 
     let (gb_decoded, gb_errors) = encoding_rs::GB18030.decode_without_bom_handling(bytes);
     if !gb_errors {
-        return Some((gb_decoded.into_owned(), "GB18030"));
+        return Some((gb_decoded.into_owned(), TextEncoding::Gb18030));
     }
 
     let (win_decoded, _) = encoding_rs::WINDOWS_1252.decode_without_bom_handling(bytes);
-    Some((win_decoded.into_owned(), "WINDOWS-1252"))
+    Some((win_decoded.into_owned(), TextEncoding::Windows1252))
+}
+
+/// Decodes raw file bytes into a UTF-8 `String` and returns the detected encoding name,
+/// returning `None` if the bytes appear to be binary. See [`decode_text_bytes_typed`].
+pub fn decode_text_bytes_with_encoding(bytes: &[u8]) -> Option<(String, &'static str)> {
+    decode_text_bytes_typed(bytes).map(|(text, enc)| (text, enc.name()))
+}
+
+/// Losslessly encodes `text` into raw bytes using `encoding`, preserving BOM for UTF-8 BOM
+/// and UTF-16LE/BE. Returns `None` if `text` contains characters that cannot be represented in
+/// `encoding` (e.g., CJK or emoji characters when targeting `TextEncoding::Windows1252`).
+pub fn try_encode_text_bytes(text: &str, encoding: TextEncoding) -> Option<Vec<u8>> {
+    match encoding {
+        TextEncoding::Utf8 => Some(text.as_bytes().to_vec()),
+        TextEncoding::Utf8Bom => {
+            let body = text.strip_prefix('\u{FEFF}').unwrap_or(text);
+            let mut out = Vec::with_capacity(3 + body.len());
+            out.extend_from_slice(&[0xEF, 0xBB, 0xBF]);
+            out.extend_from_slice(body.as_bytes());
+            Some(out)
+        }
+        TextEncoding::Utf16Le => {
+            let mut out = Vec::with_capacity(2 + text.len() * 2);
+            out.extend_from_slice(&[0xFF, 0xFE]);
+            for unit in text.encode_utf16() {
+                out.extend_from_slice(&unit.to_le_bytes());
+            }
+            Some(out)
+        }
+        TextEncoding::Utf16Be => {
+            let mut out = Vec::with_capacity(2 + text.len() * 2);
+            out.extend_from_slice(&[0xFE, 0xFF]);
+            for unit in text.encode_utf16() {
+                out.extend_from_slice(&unit.to_be_bytes());
+            }
+            Some(out)
+        }
+        TextEncoding::Gb18030 => {
+            let (encoded, _, had_unmappable) = encoding_rs::GB18030.encode(text);
+            if had_unmappable {
+                None
+            } else {
+                Some(encoded.into_owned())
+            }
+        }
+        TextEncoding::Windows1252 => {
+            let (encoded, _, had_unmappable) = encoding_rs::WINDOWS_1252.encode(text);
+            if had_unmappable {
+                None
+            } else {
+                Some(encoded.into_owned())
+            }
+        }
+    }
+}
+
+/// Encodes `text` using `encoding`, falling back cleanly to UTF-8 (without emitting HTML
+/// replacement entities) if `text` contains characters unrepresentable in `encoding`.
+pub fn encode_text_bytes(text: &str, encoding: TextEncoding) -> EncodedTextBytes {
+    match try_encode_text_bytes(text, encoding) {
+        Some(bytes) => EncodedTextBytes {
+            bytes,
+            encoding,
+            fell_back_to_utf8: false,
+        },
+        None => EncodedTextBytes {
+            bytes: text.as_bytes().to_vec(),
+            encoding: TextEncoding::Utf8,
+            fell_back_to_utf8: true,
+        },
+    }
 }
 
 /// Decodes raw file bytes into a UTF-8 `String`, returning `None` if the bytes appear
@@ -1198,5 +1309,77 @@ mod tests {
             }
             other => panic!("expected text diff, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn encode_and_decode_roundtrip_preserves_non_utf8_encodings() {
+        // 1. UTF-8
+        let utf8 = encode_text_bytes("hello 世界 🚀\n", TextEncoding::Utf8);
+        assert_eq!(utf8.encoding, TextEncoding::Utf8);
+        assert!(!utf8.fell_back_to_utf8);
+        assert_eq!(
+            decode_text_bytes_typed(&utf8.bytes),
+            Some(("hello 世界 🚀\n".to_string(), TextEncoding::Utf8))
+        );
+
+        // 1b. UTF-8 with BOM (strips U+FEFF for clean editing, restores EF BB BF on save)
+        let utf8_bom = encode_text_bytes("hello 世界\n", TextEncoding::Utf8Bom);
+        assert_eq!(utf8_bom.encoding, TextEncoding::Utf8Bom);
+        assert!(!utf8_bom.fell_back_to_utf8);
+        assert!(utf8_bom.bytes.starts_with(&[0xEF, 0xBB, 0xBF]));
+        assert_eq!(
+            decode_text_bytes_typed(&utf8_bom.bytes),
+            Some(("hello 世界\n".to_string(), TextEncoding::Utf8Bom))
+        );
+        // Does not double-emit BOM if caller text already starts with U+FEFF
+        let utf8_bom_dedup = encode_text_bytes("\u{FEFF}hello\n", TextEncoding::Utf8Bom);
+        assert_eq!(utf8_bom_dedup.bytes, b"\xEF\xBB\xBFhello\n");
+
+        // 2. UTF-16LE with BOM (including CJK + supplementary emoji)
+        let utf16le = encode_text_bytes("UTF-16LE 你好 🚀\n", TextEncoding::Utf16Le);
+        assert_eq!(utf16le.encoding, TextEncoding::Utf16Le);
+        assert!(!utf16le.fell_back_to_utf8);
+        assert!(utf16le.bytes.starts_with(&[0xFF, 0xFE]));
+        assert_eq!(
+            decode_text_bytes_typed(&utf16le.bytes),
+            Some(("UTF-16LE 你好 🚀\n".to_string(), TextEncoding::Utf16Le))
+        );
+
+        // 3. UTF-16BE with BOM
+        let utf16be = encode_text_bytes("UTF-16BE 你好 🎉\n", TextEncoding::Utf16Be);
+        assert_eq!(utf16be.encoding, TextEncoding::Utf16Be);
+        assert!(!utf16be.fell_back_to_utf8);
+        assert!(utf16be.bytes.starts_with(&[0xFE, 0xFF]));
+        assert_eq!(
+            decode_text_bytes_typed(&utf16be.bytes),
+            Some(("UTF-16BE 你好 🎉\n".to_string(), TextEncoding::Utf16Be))
+        );
+
+        // 4. GB18030 (including CJK + supplementary emoji)
+        let gb = encode_text_bytes("中文内容 🚀\n", TextEncoding::Gb18030);
+        assert_eq!(gb.encoding, TextEncoding::Gb18030);
+        assert!(!gb.fell_back_to_utf8);
+        assert!(std::str::from_utf8(&gb.bytes).is_err());
+        assert_eq!(
+            decode_text_bytes_typed(&gb.bytes),
+            Some(("中文内容 🚀\n".to_string(), TextEncoding::Gb18030))
+        );
+
+        // 5. WINDOWS-1252 representable characters round-trip losslessly
+        let win_ok = encode_text_bytes("café résumé\n", TextEncoding::Windows1252);
+        assert_eq!(win_ok.encoding, TextEncoding::Windows1252);
+        assert!(!win_ok.fell_back_to_utf8);
+        assert_eq!(win_ok.bytes, b"caf\xe9 r\xe9sum\xe9\n".to_vec());
+        assert_eq!(
+            decode_text_bytes_typed(&win_ok.bytes),
+            Some(("café résumé\n".to_string(), TextEncoding::Windows1252))
+        );
+
+        // 6. WINDOWS-1252 with unmappable CJK falls back cleanly to UTF-8 (no HTML entities!)
+        assert!(try_encode_text_bytes("café 你好\n", TextEncoding::Windows1252).is_none());
+        let win_fb = encode_text_bytes("café 你好\n", TextEncoding::Windows1252);
+        assert_eq!(win_fb.encoding, TextEncoding::Utf8);
+        assert!(win_fb.fell_back_to_utf8);
+        assert_eq!(win_fb.bytes, "café 你好\n".as_bytes());
     }
 }
