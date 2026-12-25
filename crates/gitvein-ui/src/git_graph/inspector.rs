@@ -1,16 +1,24 @@
 //! Commit Inspector pane: commit metadata header, parent jump pills, and virtualized changed
 //! files list (`uniform_list`) paired with the Diff pane.
 
+use std::path::Path;
+use std::rc::Rc;
+
 use gitvein_config::{DiffMode, InspectorPos, Locale};
 use gitvein_git::FileChangeKind;
 use gpui::{
-    Context, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, SharedString,
-    StatefulInteractiveElement as _, Styled, div, prelude::FluentBuilder as _, px, rgb,
-    uniform_list,
+    Context, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent,
+    ParentElement as _, Pixels, Point, SharedString, StatefulInteractiveElement as _, Styled,
+    Window, div, prelude::FluentBuilder as _, px, rgb, uniform_list,
 };
+use gpui_component::menu::PopupMenuItem;
 
 use super::diff_view::render_diff_pane;
-use super::{GitGraphEvent, GitGraphView, format_timestamp, short_label};
+use super::{
+    GitGraphContextMenuBuilder, GitGraphContextMenuRequest, GitGraphEvent,
+    GitGraphOpenInOtherSplitRequest, GitGraphView, format_timestamp, short_label,
+};
+use crate::context_menu::ContextTarget;
 use crate::i18n::strings;
 use crate::theme::GitVeinColors;
 
@@ -62,6 +70,9 @@ pub(super) fn render_inspector(
 
     let side_by_side_label = if is_en { "Side-by-Side" } else { "并排" };
 
+    let has_commit_meta = view.compare_hash.is_none()
+        && view.details.as_ref().is_some_and(|d| !d.is_uncommitted);
+
     container
         .child(
             // Inspector top bar
@@ -79,11 +90,21 @@ pub(super) fn render_inspector(
                 .text_xs()
                 .child(
                     div()
+                        .id("inspector-header-title")
                         .flex_1()
                         .min_w_0()
                         .truncate()
                         .font_weight(gpui::FontWeight::MEDIUM)
                         .text_color(rgb(c.foreground))
+                        .when(has_commit_meta, |d| {
+                            d.on_mouse_down(
+                                MouseButton::Right,
+                                cx.listener(|this, ev: &MouseDownEvent, window, cx| {
+                                    cx.stop_propagation();
+                                    open_commit_meta_context_menu(this, ev.position, window, cx);
+                                }),
+                            )
+                        })
                         .child(header_title),
                 )
                 .child(
@@ -185,6 +206,7 @@ fn render_inspector_left(
 
     pane.when(view.compare_hash.is_none(), |this| {
         this.when_some(view.details.as_ref(), |this, details| {
+            let is_commit = !details.is_uncommitted;
             let parents = details.parents.clone();
             let author_line = if details.author_email.is_empty() {
                 details.author.clone()
@@ -198,6 +220,7 @@ fn render_inspector_left(
             };
             this.child(
                 div()
+                    .id("inspector-commit-meta")
                     .p_2()
                     .border_b_1()
                     .border_color(rgb(c.border))
@@ -205,6 +228,15 @@ fn render_inspector_left(
                     .flex_col()
                     .gap_1()
                     .text_xs()
+                    .when(is_commit, |d| {
+                        d.on_mouse_down(
+                            MouseButton::Right,
+                            cx.listener(|this, ev: &MouseDownEvent, window, cx| {
+                                cx.stop_propagation();
+                                open_commit_meta_context_menu(this, ev.position, window, cx);
+                            }),
+                        )
+                    })
                     .child(
                         div()
                             .flex()
@@ -310,7 +342,16 @@ fn render_inspector_left(
                             let path_for_history = file.path.clone();
                             let full_disk_path = view.repo.root_path.join(&file.path);
                             let disk_exists = view.existing_disk_files.contains(&file.path);
+                            let is_deleted = file.kind == FileChangeKind::Deleted || !disk_exists;
+                            let ctx_target = ContextTarget::GitInspectorFile {
+                                repo_id: view.repo.id.clone(),
+                                repo_root: view.repo.root_path.clone(),
+                                rel_path: file.path.clone(),
+                                is_deleted,
+                            };
+                            let is_ctx = view.is_context_highlighted(&ctx_target);
                             let ent_row = entity.clone();
+                            let ent_ctx = entity.clone();
                             let ent_hist = entity.clone();
                             let ent_edit = entity.clone();
 
@@ -326,17 +367,35 @@ fn render_inspector_left(
                                 .text_xs()
                                 .bg(if is_sel {
                                     GitVeinColors::with_alpha(c.primary, 0.16)
+                                } else if is_ctx {
+                                    GitVeinColors::with_alpha(c.primary, 0.08)
                                 } else {
                                     gpui::transparent_black()
                                 })
+                                .when(is_ctx, |d| {
+                                    d.border_1()
+                                        .border_color(GitVeinColors::with_alpha(c.primary, 0.55))
+                                })
                                 .hover(move |st| {
-                                    if !is_sel {
+                                    if !is_sel && !is_ctx {
                                         st.bg(GitVeinColors::with_alpha(c.foreground, 0.06))
                                     } else {
                                         st
                                     }
                                 })
                                 .cursor_pointer()
+                                .on_mouse_down(
+                                    MouseButton::Right,
+                                    move |ev: &MouseDownEvent, window, cx| {
+                                        cx.stop_propagation();
+                                        let pos = ev.position;
+                                        ent_ctx.update(cx, |this, cx| {
+                                            open_inspector_file_context_menu(
+                                                this, idx, pos, window, cx,
+                                            );
+                                        });
+                                    },
+                                )
                                 .on_click(move |_, window, cx| {
                                     let p = path_for_select.clone();
                                     let op = old_path_for_select.clone();
@@ -442,4 +501,227 @@ fn render_inspector_left(
                 .min_h_0(),
             ),
     )
+}
+
+fn open_inspector_file_context_menu(
+    view: &mut GitGraphView,
+    file_idx: usize,
+    position: Point<Pixels>,
+    _window: &mut Window,
+    cx: &mut Context<GitGraphView>,
+) {
+    view.dismiss_popups(cx);
+    let Some(file) = view.active_files().get(file_idx).cloned() else {
+        return;
+    };
+
+    let rel_path = file.path.clone();
+    let full_path = view.repo.root_path.join(&rel_path);
+    let full_path_str = full_path.to_string_lossy().into_owned();
+    let file_name = Path::new(&rel_path)
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| rel_path.clone());
+    let disk_exists = view.existing_disk_files.contains(&rel_path);
+    let is_deleted = file.kind == FileChangeKind::Deleted || !disk_exists;
+
+    let target = ContextTarget::GitInspectorFile {
+        repo_id: view.repo.id.clone(),
+        repo_root: view.repo.root_path.clone(),
+        rel_path: rel_path.clone(),
+        is_deleted,
+    };
+
+    let cm = strings(view.appearance.locale).context_menu;
+    let weak = cx.entity().downgrade();
+
+    let builder: GitGraphContextMenuBuilder = Rc::new(move |menu, _window, _cx| {
+        let open_path = full_path.clone();
+        let w_open = weak.clone();
+        let split_path = full_path.clone();
+        let w_split = weak.clone();
+        let hist_rel = rel_path.clone();
+        let w_hist = weak.clone();
+        let rel_copy = rel_path.clone();
+        let w_rel = weak.clone();
+        let abs_copy = full_path_str.clone();
+        let w_abs = weak.clone();
+        let name_copy = file_name.clone();
+        let w_name = weak.clone();
+        let reveal_path = full_path.clone();
+
+        menu.item(
+            PopupMenuItem::new(cm.open_workspace_file)
+                .disabled(is_deleted)
+                .on_click(move |_, _, cx| {
+                    let _ = w_open.update(cx, |_, cx| {
+                        cx.emit(GitGraphEvent::OpenFileForEdit {
+                            path: open_path.clone(),
+                        });
+                    });
+                }),
+        )
+        .item(
+            PopupMenuItem::new(cm.open_in_split)
+                .disabled(is_deleted)
+                .on_click(move |_, _, cx| {
+                    let _ = w_split.update(cx, |_, cx| {
+                        cx.emit(GitGraphOpenInOtherSplitRequest {
+                            path: split_path.clone(),
+                            line: None,
+                        });
+                    });
+                }),
+        )
+        .item(
+            PopupMenuItem::new(cm.filter_file_history).on_click(move |_, window, cx| {
+                let _ = w_hist.update(cx, |this, cx| {
+                    this.filter_file_history(hist_rel.clone(), window, cx);
+                });
+            }),
+        )
+        .separator()
+        .item(
+            PopupMenuItem::new(cm.copy_repo_relative_path).on_click(move |_, _, cx| {
+                let _ = w_rel.update(cx, |this, cx| {
+                    this.copy_text_with_toast(
+                        rel_copy.clone(),
+                        cm.toast_copied_path.to_string(),
+                        cx,
+                    );
+                });
+            }),
+        )
+        .item(
+            PopupMenuItem::new(cm.copy_absolute_path).on_click(move |_, _, cx| {
+                let _ = w_abs.update(cx, |this, cx| {
+                    this.copy_text_with_toast(
+                        abs_copy.clone(),
+                        cm.toast_copied_path.to_string(),
+                        cx,
+                    );
+                });
+            }),
+        )
+        .item(
+            PopupMenuItem::new(cm.copy_file_name).on_click(move |_, _, cx| {
+                let _ = w_name.update(cx, |this, cx| {
+                    this.copy_text_with_toast(name_copy.clone(), cm.toast_copied.to_string(), cx);
+                });
+            }),
+        )
+        .item(
+            PopupMenuItem::new(cm.reveal_in_file_manager)
+                .disabled(is_deleted)
+                .on_click(move |_, _, cx| {
+                    cx.reveal_path(&reveal_path);
+                }),
+        )
+    });
+
+    cx.emit(GitGraphContextMenuRequest {
+        position,
+        target,
+        builder,
+    });
+}
+
+fn open_commit_meta_context_menu(
+    view: &mut GitGraphView,
+    position: Point<Pixels>,
+    _window: &mut Window,
+    cx: &mut Context<GitGraphView>,
+) {
+    view.dismiss_popups(cx);
+    if view.compare_hash.is_some() {
+        return;
+    }
+    let Some(details) = view.details.as_ref().filter(|d| !d.is_uncommitted) else {
+        return;
+    };
+
+    let hash = details.hash.clone();
+    let author_and_email = if details.author_email.is_empty() {
+        details.author.clone()
+    } else {
+        format!("{} <{}>", details.author, details.author_email)
+    };
+    let parent_items = view.format_parent_menu_items(&details.parents);
+
+    let target = ContextTarget::GitGraphCommit {
+        repo_id: view.repo.id.clone(),
+        commit_hash: hash.clone(),
+    };
+
+    let cm = strings(view.appearance.locale).context_menu;
+    let weak = cx.entity().downgrade();
+
+    let builder: GitGraphContextMenuBuilder = Rc::new(move |mut menu, window, cx| {
+        let h_copy = hash.clone();
+        let w_hash = weak.clone();
+        let ae_copy = author_and_email.clone();
+        let w_author = weak.clone();
+
+        menu = menu
+            .item(PopupMenuItem::new(cm.copy_full_hash).on_click(move |_, _, cx| {
+                let _ = w_hash.update(cx, |this, cx| {
+                    this.copy_text_with_toast(
+                        h_copy.clone(),
+                        cm.toast_copied_full_hash.to_string(),
+                        cx,
+                    );
+                });
+            }))
+            .item(
+                PopupMenuItem::new(cm.copy_author_and_email).on_click(move |_, _, cx| {
+                    let _ = w_author.update(cx, |this, cx| {
+                        this.copy_text_with_toast(
+                            ae_copy.clone(),
+                            cm.toast_copied.to_string(),
+                            cx,
+                        );
+                    });
+                }),
+            );
+
+        if parent_items.len() == 1 {
+            let (parent_hash, _) = parent_items[0].clone();
+            let parent_short = short_label(&parent_hash);
+            let w_parent = weak.clone();
+            menu = menu.item(
+                PopupMenuItem::new(format!("{} ({parent_short})", cm.jump_to_parent)).on_click(
+                    move |_, window, cx| {
+                        let _ = w_parent.update(cx, |this, cx| {
+                            this.jump_to_commit(parent_hash.clone(), window, cx);
+                        });
+                    },
+                ),
+            );
+        } else if parent_items.len() > 1 {
+            let parents_sub = parent_items.clone();
+            let w_parents = weak.clone();
+            menu = menu.submenu(cm.jump_to_parent, window, cx, move |mut sub, _, _| {
+                for (parent_hash, label) in &parents_sub {
+                    let p = parent_hash.clone();
+                    let w_p = w_parents.clone();
+                    sub = sub.item(PopupMenuItem::new(label.clone()).on_click(
+                        move |_, window, cx| {
+                            let _ = w_p.update(cx, |this, cx| {
+                                this.jump_to_commit(p.clone(), window, cx);
+                            });
+                        },
+                    ));
+                }
+                sub
+            });
+        }
+
+        menu
+    });
+
+    cx.emit(GitGraphContextMenuRequest {
+        position,
+        target,
+        builder,
+    });
 }
