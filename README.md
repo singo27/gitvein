@@ -10,21 +10,26 @@ GitVein is designed for daily multi-repo inspection and lightweight document edi
 
 ## Features
 
-- **Multi-Workspace Switching**: Dedicated Workspace Rail (`Ctrl+1`–`9` / `Cmd+1`–`9`) supporting multi-root folders and VS Code `.code-workspace` (JSON5/JSONC) files.
-- **Nested Git Repository Discovery**: Bounded BFS discovery detects both root and nested Git repositories (including worktrees and submodules), showing live branch & dirty-count pills right in the file tree.
-- **Read-Only Git Graph Engine**: Powered by pure-Rust `git-graph-core` (`gix` + `imara-diff`) with GPU-rendered anti-aliased Bezier commit graphs, uncommitted working-tree row, incremental history pagination, branch/remote filtering, auto compact-list mode during commit text filtering, file history, commit-to-commit comparison, and virtualized `syntect`-highlighted Inline & Side-by-Side Diff with multi-encoding support (UTF-8, UTF-16 BOM, GB18030, Windows-1252).
-- **Draggable Dock Workbench & Lightweight Editor**: Arbitrary horizontal/vertical split-pane docking (`gpui-component` `DockArea`) with persisted dock layout, unsaved-changes confirmation when switching workspaces or closing tabs/windows, async syntax-highlighted code editing (`syntect`), Markdown preview/edit toggle, and external file-change conflict protection.
+- **Multi-Workspace Switching & Single-Instance CLI**: Dedicated Workspace Rail (`Ctrl+1`–`9` / `Cmd+1`–`9`) supporting multi-root folders and VS Code `.code-workspace` (JSON5/JSONC) files, plus cross-platform single-instance CLI reuse (pass `--new-window` / `-n` to force a fresh window).
+- **Nested Git Repository Discovery & Multi-Repo Overview**: Bounded BFS discovery detects both root and nested Git repositories (including worktrees and submodules), showing live branch, ahead/behind (`↑`/`↓`), and dirty-count pills in the file tree and a workspace-wide Multi-Repo Overview modal (`Ctrl+Shift+G` / `Cmd+Shift+G`).
+- **Read-Only Git Graph Engine**: Powered by pure-Rust `git-graph-core` (`gix` + `imara-diff`) with GPU-rendered anti-aliased Bezier commit graphs, uncommitted working-tree row, incremental history pagination, branch/remote/author filtering, full repository history search (`search_history`), auto compact-list mode during commit filtering, keyboard navigation (`Up`/`Down`, `j`/`k`, `Home`/`End`, `PageUp`/`PageDown`), Tag Details popover, file history, and commit-to-commit comparison.
+- **Rich Syntax-Highlighted Diff & Historical Snapshots**: Virtualized `syntect`-highlighted Inline & Side-by-Side Diff with intraline word-level highlighting, Hunk navigation (`Alt+Up`/`Alt+Down` or `F7`/`Shift+F7`), dynamic context expansion, Open File at Revision (read-only historical snapshots), and multi-encoding support (UTF-8, UTF-16 BOM, GB18030, Windows-1252).
+- **Cross-Platform Context Menu System & Safe File Operations**: Unified window-level context menus (SDD-08) across all 9 interactive workbench surfaces (including `Shift+F10` / `Menu` keyboard dispatch) and root-confined, symlink-safe file tree operations (New File, New Folder, Rename, Move to Trash with permanent-delete confirmation fallback).
+- **Draggable Dock Workbench, Command Palette & Lightweight Editor**: Arbitrary horizontal/vertical split-pane docking (`gpui-component` `DockArea`) with persisted dock layout, fuzzy Command Palette (`Ctrl+Shift+P` / `Cmd+Shift+P`), unsaved-changes confirmation when switching workspaces or closing tabs/windows, async syntax-highlighted code editing (`syntect`), Markdown preview/edit toggle, read-only image preview (PNG, JPEG, WebP, GIF, BMP, SVG), and external file-change conflict protection.
 - **Fast Search & Replace**: Async fuzzy Quick Open (`nucleo-matcher` + `ignore`) and virtualized workspace-wide ripgrep content search (`grep-searcher` + `grep-regex`) with root-confined, symlink-safe atomic replacement.
-- **Visual Settings Center, Themes & Bilingual UI (`Cmd+,` / `Ctrl+,`)**: Modal settings center with built-in Chinese / English localization (`zh_cn` / `en_us`), 8 built-in dark/light theme presets (`GitVein`, `Tokyo Night`, `Catppuccin`, `Nord`, `One Dark`, `Gruvbox`, `GitHub`, `Rosé Pine`), live OS appearance sync (`Dark` / `Light` / `System`), UI scale (`80%–150%`), font & density controls, and native folder / `.code-workspace` pickers backed directly by symlink-safe `config.toml`.
+- **Visual Settings Center, Themes, Bilingual UI & Diagnostics (`Cmd+,` / `Ctrl+,`)**: Modal settings center with built-in Chinese / English localization (`zh_cn` / `en_us`), 8 built-in dark/light theme presets (`GitVein`, `Tokyo Night`, `Catppuccin`, `Nord`, `One Dark`, `Gruvbox`, `GitHub`, `Rosé Pine`), live OS appearance sync (`Dark` / `Light` / `System`), UI scale (`80%–150%`), font & density controls, native folder / `.code-workspace` pickers, and privacy-safe Diagnostics summary copy/JSON export in **Settings → Advanced**.
 - **Symlink-Safe External Config**: Static config lives in `~/.config/gitvein/config.toml` (override via `GITVEIN_CONFIG_PATH`) and volatile session state in `~/.local/state/gitvein/state.json`. Atomic writes preserve symlinks for dotfiles management.
+- **CI Guardrails & Distribution Packaging**: Automated `cargo fmt` formatting check and `cargo-deny` license/advisory/ban audit (`deny.toml`), plus release-generated Homebrew Cask (`gitvein.rb`), Scoop (`gitvein.json`), AUR (`PKGBUILD`) manifests and optional Linux AppImage packaging (`scripts/package-appimage.sh`).
 
 ## Keyboard Shortcuts
 
 | Action | Linux / Windows | macOS |
 | --- | --- | --- |
 | Quick Open file | `Ctrl+P` | `Cmd+P` |
+| Command Palette | `Ctrl+Shift+P` | `Cmd+Shift+P` |
 | Workspace content search | `Ctrl+Shift+F` | `Cmd+Shift+F` |
 | Toggle Git Graph | `Ctrl+G` | `Cmd+G` |
+| Multi-Repo Overview | `Ctrl+Shift+G` | `Cmd+Shift+G` |
 | Toggle split pane | `Ctrl+\` | `Cmd+\` |
 | Toggle file-tree sidebar | `Ctrl+B` | `Cmd+B` |
 | Close active tab | `Ctrl+W` | `Cmd+W` |
@@ -32,6 +37,8 @@ GitVein is designed for daily multi-repo inspection and lightweight document edi
 | Save active document | `Ctrl+S` | `Cmd+S` |
 | Find in document / filter Git Graph | `Ctrl+F` | `Cmd+F` |
 | Replace in document | `Ctrl+H` | `Cmd+Opt+F` |
+| Prev / Next Diff Hunk | `Alt+Up` / `Alt+Down` or `Shift+F7` / `F7` | `Opt+Up` / `Opt+Down` or `Shift+F7` / `F7` |
+| Commit Graph row navigation *(when table focused)* | `Up`/`Down`, `j`/`k`, `Home`/`End`, `PageUp`/`PageDown` | `Up`/`Down`, `j`/`k`, `Home`/`End`, `PageUp`/`PageDown` |
 | Toggle Markdown preview/edit | `Ctrl+Shift+V` | `Cmd+Shift+V` |
 | Open Settings Center | `Ctrl+,` | `Cmd+,` |
 | Zoom In / Out / Reset UI | `Ctrl+=` / `Ctrl+-` / `Ctrl+0` | `Cmd+=` / `Cmd+-` / `Cmd+0` |
@@ -45,12 +52,17 @@ Requires Rust `1.96+` (stable toolchain).
 # Build release binary
 cargo build --release -p gitvein-app
 
-# Run with configured workspaces
+# Run with configured workspaces (reuses an existing running instance via local IPC)
 ./target/release/gitvein
 
-# Open a directory or .code-workspace directly
+# Open a directory, .code-workspace, or file(s) directly in the active instance
 ./target/release/gitvein /path/to/workspace-or-repo
 ./target/release/gitvein /path/to/project.code-workspace
+./target/release/gitvein /path/to/file.rs
+
+# Launch a separate fresh window instead of reusing an existing instance
+./target/release/gitvein --new-window /path/to/workspace-or-repo
+./target/release/gitvein -n /path/to/workspace-or-repo
 ```
 
 ### Packaging & Releases
@@ -62,17 +74,25 @@ cargo build --release -p gitvein-app
 # Linux (.tar.gz + .deb)
 ./scripts/package-linux.sh
 
+# Linux optional AppImage (requires appimagetool, or pass --stage-only to assemble AppDir)
+./scripts/package-appimage.sh
+
 # Windows (portable .zip)
 pwsh -File scripts/package-windows.ps1
+
+# Generate Homebrew Cask (gitvein.rb), Scoop (gitvein.json), and AUR (PKGBUILD) manifests from SHA256SUMS.txt
+./scripts/generate-manifests.sh --checksums release-artifacts/SHA256SUMS.txt --out-dir release-artifacts
 ```
 
-Pushing a `v*` tag triggers [`.github/workflows/release.yml`](.github/workflows/release.yml) to build and publish macOS (ARM64 + x86_64, ad-hoc signed `.dmg`), Linux (`.tar.gz` + `.deb`), and Windows (`.zip`) release artifacts with `SHA256SUMS.txt`.
+Pushing a `v*` tag triggers [`.github/workflows/release.yml`](.github/workflows/release.yml) to build and publish macOS (ARM64 + x86_64, ad-hoc signed `.dmg`), Linux (`.tar.gz` + `.deb`), and Windows (`.zip`) release artifacts alongside `SHA256SUMS.txt` and generated Homebrew (`gitvein.rb`), Scoop (`gitvein.json`), and AUR (`PKGBUILD`) package manifests.
 
 ### Run Tests & Lints
 
 ```bash
+cargo fmt --all -- --check
 cargo test --workspace
 cargo clippy --workspace --all-targets -- -D warnings
+cargo deny check
 ```
 
 ## Configuration
@@ -119,12 +139,12 @@ See [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) for the full architecture gui
 | --- | --- |
 | `vendor/git-graph-core` | Pure-Rust read-only Git engine (vendored from `vscode-git-graph-rs`) |
 | `crates/gitvein-config` | `config.toml`, `state.json`, `.code-workspace` parsing, symlink-safe atomic writes |
-| `crates/gitvein-workspace` | Bounded BFS repo discovery, lazy cycle-safe file tree, overflow-resilient watcher |
-| `crates/gitvein-git` | Read-only Git service, LRU engine pool, commit paging, unified `imara-diff` & multi-encoding decode |
+| `crates/gitvein-workspace` | Bounded BFS repo discovery, lazy cycle-safe file tree, overflow-resilient watcher, root-confined `fs_ops` |
+| `crates/gitvein-git` | Read-only Git service, LRU engine pool, commit paging, intraline `imara-diff` & context expansion, history search, revision snapshots & multi-encoding decode |
 | `crates/gitvein-graph` | Pure commit graph lane layout, incremental pagination, and compact list mode |
 | `crates/gitvein-search` | Fuzzy file index (`nucleo-matcher`) and ripgrep content search/replace |
-| `crates/gitvein-ui` | GPUI `DockArea` workbench, GPU commit graph canvas, `syntect` Diff, async editor, virtualized search, i18n |
-| `crates/gitvein-app` | Desktop application entrypoint (`gitvein` binary) |
+| `crates/gitvein-ui` | GPUI `DockArea` workbench, SDD-08 context menus, GPU commit graph canvas, `syntect` Diff, async editor/image/snapshot viewer, Command Palette, Multi-Repo Overview, virtualized search, diagnostics & `i18n/` |
+| `crates/gitvein-app` | Desktop application entrypoint (`gitvein` binary), CLI flags & single-instance local IPC |
 
 ## License & Third-Party Notices
 
