@@ -21,14 +21,14 @@ use crate::workbench::save_prompt::DirtyDocSummary;
 
 /// Canonical identity of a registered dock panel (enforces single-instance per repo / file / revision).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub(super) struct RevisionSnapshotKey {
+pub struct RevisionSnapshotKey {
     pub repo_id: RepoId,
     pub revision: String,
     pub rel_path: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub(super) enum PanelKey {
+pub enum PanelKey {
     GitGraph(RepoId),
     Document(PathBuf),
     RevisionSnapshot(RevisionSnapshotKey),
@@ -36,7 +36,7 @@ pub(super) enum PanelKey {
 
 /// Pure, GPUI-free panel registry index for lookup, deduplication, and unit testing.
 #[derive(Debug, Default)]
-pub(super) struct PanelRegistryIndex {
+pub struct PanelRegistryIndex {
     by_id: HashMap<PanelId, PanelKey>,
     by_repo: HashMap<RepoId, PanelId>,
     by_path: HashMap<PathBuf, PanelId>,
@@ -46,7 +46,7 @@ pub(super) struct PanelRegistryIndex {
 }
 
 impl PanelRegistryIndex {
-    pub(super) fn register(&mut self, id: PanelId, key: PanelKey) {
+    pub fn register(&mut self, id: PanelId, key: PanelKey) {
         if let Some(old_key) = self.by_id.remove(&id) {
             self.remove_key_mapping(&old_key, id);
         }
@@ -82,7 +82,7 @@ impl PanelRegistryIndex {
         }
     }
 
-    pub(super) fn update_graph_repo(&mut self, id: PanelId, new_repo_id: RepoId) -> bool {
+    pub fn update_graph_repo(&mut self, id: PanelId, new_repo_id: RepoId) -> bool {
         let Some(PanelKey::GitGraph(old_repo)) = self.by_id.get(&id).cloned() else {
             return false;
         };
@@ -97,7 +97,7 @@ impl PanelRegistryIndex {
         true
     }
 
-    pub(super) fn remove(&mut self, id: PanelId) -> Option<PanelKey> {
+    pub fn remove(&mut self, id: PanelId) -> Option<PanelKey> {
         let key = self.by_id.remove(&id)?;
         self.remove_key_mapping(&key, id);
         self.order.retain(|p| *p != id);
@@ -107,7 +107,7 @@ impl PanelRegistryIndex {
         Some(key)
     }
 
-    pub(super) fn clear(&mut self) {
+    pub fn clear(&mut self) {
         self.by_id.clear();
         self.by_repo.clear();
         self.by_path.clear();
@@ -116,27 +116,27 @@ impl PanelRegistryIndex {
         self.order.clear();
     }
 
-    pub(super) fn id_for_repo(&self, repo_id: &RepoId) -> Option<PanelId> {
+    pub fn id_for_repo(&self, repo_id: &RepoId) -> Option<PanelId> {
         self.by_repo.get(repo_id).copied()
     }
 
-    pub(super) fn id_for_path(&self, canonical_path: &Path) -> Option<PanelId> {
+    pub fn id_for_path(&self, canonical_path: &Path) -> Option<PanelId> {
         self.by_path.get(canonical_path).copied()
     }
 
-    pub(super) fn id_for_revision(&self, key: &RevisionSnapshotKey) -> Option<PanelId> {
+    pub fn id_for_revision(&self, key: &RevisionSnapshotKey) -> Option<PanelId> {
         self.by_revision.get(key).copied()
     }
 
-    pub(super) fn active_panel(&self) -> Option<PanelId> {
+    pub fn active_panel(&self) -> Option<PanelId> {
         self.active_panel
     }
 
-    pub(super) fn set_active_panel(&mut self, id: Option<PanelId>) {
+    pub fn set_active_panel(&mut self, id: Option<PanelId>) {
         self.active_panel = id.filter(|pid| self.by_id.contains_key(pid));
     }
 
-    pub(super) fn retain_live(&mut self, live: &HashSet<PanelId>) -> Vec<PanelId> {
+    pub fn retain_live(&mut self, live: &HashSet<PanelId>) -> Vec<PanelId> {
         let dead: Vec<PanelId> = self
             .by_id
             .keys()
@@ -151,7 +151,7 @@ impl PanelRegistryIndex {
 
     /// Migrates all registered document paths matching `old_path` (exact file or directory prefix)
     /// to their relocated paths under `new_path`, returning `(panel_id, old_doc_path, new_doc_path)`.
-    pub(super) fn migrate_document_paths(
+    pub fn migrate_document_paths(
         &mut self,
         old_path: &Path,
         new_path: &Path,
@@ -188,9 +188,12 @@ impl PanelRegistryIndex {
         affected
     }
 
-    #[cfg(test)]
-    pub(super) fn len(&self) -> usize {
+    pub fn len(&self) -> usize {
         self.by_id.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.by_id.is_empty()
     }
 
     fn remove_key_mapping(&mut self, key: &PanelKey, id: PanelId) {
@@ -271,14 +274,14 @@ impl PanelEntry {
 
 /// Pure, GPUI-free specification of a restored dock panel leaf.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum RestoredPanelSpec {
+pub enum RestoredPanelSpec {
     GitGraph { repo_id: RepoId },
     Document { path: PathBuf },
 }
 
 /// Pure, GPUI-free tree parsed from a persisted `DockAreaState.center` or legacy tabs.
 #[derive(Debug, Clone, PartialEq)]
-pub(super) enum RestoredLayoutNode {
+pub enum RestoredLayoutNode {
     Split {
         axis: Axis,
         children: Vec<(RestoredLayoutNode, Option<f32>)>,
@@ -291,7 +294,7 @@ pub(super) enum RestoredLayoutNode {
 
 /// Parses a serialized `DockAreaState` JSON value into a validated, deduplicated
 /// `RestoredLayoutNode` tree using caller-supplied validity predicates for repos and files.
-pub(super) fn parse_dock_area_state<FR, FD>(
+pub fn parse_dock_area_state<FR, FD>(
     value: &serde_json::Value,
     is_valid_repo: FR,
     is_valid_doc: FD,
@@ -420,7 +423,7 @@ where
 
 /// Converts legacy `left_tabs` / `right_tabs` session fields into a `RestoredLayoutNode`
 /// when `dock_layout` is absent or empty.
-pub(super) fn legacy_tabs_to_layout<FR, FD>(
+pub fn legacy_tabs_to_layout<FR, FD>(
     ws_state: &WorkspaceSessionState,
     is_valid_repo: FR,
     is_valid_doc: FD,
@@ -508,7 +511,7 @@ where
 
 /// Collects all document paths mentioned anywhere in a `WorkspaceSessionState` so they can
 /// be validated/canonicalized on a background thread prior to restoration.
-pub(super) fn collect_persisted_doc_paths(ws_state: &WorkspaceSessionState) -> Vec<PathBuf> {
+pub fn collect_persisted_doc_paths(ws_state: &WorkspaceSessionState) -> Vec<PathBuf> {
     let mut out = Vec::new();
     let mut seen = HashSet::new();
 
@@ -1178,7 +1181,7 @@ impl DockManager {
 
 /// Recursively strips ephemeral `"RevisionSnapshot"` leaves from a serialized `PanelState` tree
 /// so read-only historical revision tabs are never persisted to `state.json`.
-pub(super) fn strip_non_persisted_panel_states(node: &mut PanelState) -> bool {
+pub fn strip_non_persisted_panel_states(node: &mut PanelState) -> bool {
     match &mut node.info {
         PanelInfo::Panel(_) => node.panel_name != "RevisionSnapshot",
         PanelInfo::Tabs { active_index } => {
