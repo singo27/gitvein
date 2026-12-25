@@ -14,6 +14,7 @@ use gpui_component::dock::{
     PaneRef, PanelId, PanelInfo, PanelState, PanelStyle, panel_handle,
 };
 
+use crate::context_menu::TabCloseItem;
 use crate::editor::DocumentView;
 use crate::git_graph::GitGraphView;
 use crate::workbench::save_prompt::DirtyDocSummary;
@@ -124,6 +125,45 @@ impl PanelRegistryIndex {
             self.remove(*id);
         }
         dead
+    }
+
+    /// Migrates all registered document paths matching `old_path` (exact file or directory prefix)
+    /// to their relocated paths under `new_path`, returning `(panel_id, old_doc_path, new_doc_path)`.
+    pub(super) fn migrate_document_paths(
+        &mut self,
+        old_path: &Path,
+        new_path: &Path,
+    ) -> Vec<(PanelId, PathBuf, PathBuf)> {
+        let affected: Vec<(PanelId, PathBuf, PathBuf)> = self
+            .by_id
+            .iter()
+            .filter_map(|(pid, key)| match key {
+                PanelKey::Document(doc_path) => {
+                    let relocated = if doc_path == old_path {
+                        new_path.to_path_buf()
+                    } else if let Ok(suffix) = doc_path.strip_prefix(old_path) {
+                        new_path.join(suffix)
+                    } else {
+                        return None;
+                    };
+                    Some((*pid, doc_path.clone(), relocated))
+                }
+                PanelKey::GitGraph(_) => None,
+            })
+            .collect();
+
+        for (pid, old_doc_path, _) in &affected {
+            if self.by_path.get(old_doc_path) == Some(pid) {
+                self.by_path.remove(old_doc_path);
+            }
+        }
+        for (pid, _, new_doc_path) in &affected {
+            self.by_path.insert(new_doc_path.clone(), *pid);
+            self.by_id
+                .insert(*pid, PanelKey::Document(new_doc_path.clone()));
+        }
+
+        affected
     }
 
     #[cfg(test)]
@@ -707,6 +747,133 @@ impl DockManager {
         self.index.set_active_panel(Some(panel_id));
     }
 
+    /// Returns `(group_node_id, tabs_in_group, total_groups)` for the tab group containing `panel_id`.
+    pub(super) fn panel_group_info(
+        &self,
+        panel_id: PanelId,
+        cx: &App,
+    ) -> Option<(NodeId, usize, usize)> {
+        let groups = self.all_tabs_groups(cx);
+        let total_groups = groups.len();
+        groups.into_iter().find_map(|(node_id, panels, _)| {
+            panels
+                .contains(&panel_id)
+                .then_some((node_id, panels.len(), total_groups))
+        })
+    }
+
+    /// Moves `panel_id` to another split group if one exists, or splits it right when its
+    /// current group contains at least 2 tabs. Returns `true` if the panel was moved/split.
+    pub(super) fn move_panel_to_other_split(
+        &mut self,
+        panel_id: PanelId,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> bool {
+        let groups = self.all_tabs_groups(cx);
+        let Some((my_node, my_panels, _)) = groups
+            .iter()
+            .find(|(_, panels, _)| panels.contains(&panel_id))
+        else {
+            return false;
+        };
+
+        if let Some((other_node, _, _)) = groups.iter().find(|(nid, _, _)| nid != my_node) {
+            let target_node = *other_node;
+            self.dock_area.update(cx, |area, cx| {
+                area.move_panel(
+                    panel_id,
+                    InsertTarget::Tabs {
+                        node: target_node,
+                        ix: None,
+                        activate: true,
+                    },
+                    window,
+                    cx,
+                );
+            });
+            self.index.set_active_panel(Some(panel_id));
+            return true;
+        }
+
+        if my_panels.len() >= 2 {
+            self.split_existing_panel_right(*my_node, panel_id, window, cx);
+            return true;
+        }
+
+        false
+    }
+
+    /// Returns ordered [`TabCloseItem`] descriptors for every tab in the Dock tab group
+    /// containing `anchor`, ready to feed into [`crate::context_menu::plan_tab_batch_close`].
+    pub(super) fn tab_items_in_group_containing(
+        &self,
+        anchor: PanelId,
+        cx: &App,
+    ) -> Vec<TabCloseItem<PanelId>> {
+        let groups = self.all_tabs_groups(cx);
+        let Some((_, panels, _)) = groups
+            .into_iter()
+            .find(|(_, panels, _)| panels.contains(&anchor))
+        else {
+            return Vec::new();
+        };
+
+        panels
+            .into_iter()
+            .map(|pid| {
+                let is_dirty = match self.entries.get(&pid) {
+                    Some(PanelEntry::Document { view, .. }) => view.read(cx).is_dirty(),
+                    _ => false,
+                };
+                TabCloseItem { id: pid, is_dirty }
+            })
+            .collect()
+    }
+
+    /// Migrates open document entries matching `old_path` (either the exact file or any
+    /// descendant of a renamed directory) to their new paths under `new_path`.
+    pub(super) fn migrate_renamed_paths(
+        &mut self,
+        old_path: &Path,
+        new_path: &Path,
+    ) -> Vec<(PanelId, PathBuf, PathBuf, Entity<DocumentView>)> {
+        let relocated = self.index.migrate_document_paths(old_path, new_path);
+        let mut out = Vec::with_capacity(relocated.len());
+        for (pid, old_doc_path, new_doc_path) in relocated {
+            if let Some(PanelEntry::Document {
+                canonical_path,
+                title,
+                view,
+                ..
+            }) = self.entries.get_mut(&pid)
+            {
+                *canonical_path = new_doc_path.clone();
+                if let Some(name) = new_doc_path.file_name() {
+                    *title = name.to_string_lossy().into_owned();
+                }
+                out.push((pid, old_doc_path, new_doc_path, view.clone()));
+            }
+        }
+        out
+    }
+
+    /// Returns all open document `PanelId`s whose canonical path equals `target` or lies
+    /// inside `target` (for closing tabs after file/directory deletion).
+    pub(super) fn panel_ids_under_path(&self, target: &Path) -> Vec<PanelId> {
+        self.entries
+            .iter()
+            .filter_map(|(pid, entry)| match entry {
+                PanelEntry::Document { canonical_path, .. }
+                    if canonical_path == target || canonical_path.starts_with(target) =>
+                {
+                    Some(*pid)
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
     /// Merges all split groups back into the first tab group without closing any tabs.
     pub(super) fn collapse_splits_into_single_group(&mut self, window: &mut Window, cx: &mut App) {
         let groups = self.all_tabs_groups(cx);
@@ -978,6 +1145,50 @@ mod tests {
         idx.remove(p3);
         assert_eq!(idx.id_for_path(&doc_path), None);
         assert_eq!(idx.active_panel(), Some(p1));
+    }
+
+    #[test]
+    fn panel_registry_index_migrates_renamed_file_and_directory_children() {
+        let mut idx = PanelRegistryIndex::default();
+        let p_file = PanelId::from_u64(10);
+        let p_child_a = PanelId::from_u64(11);
+        let p_child_b = PanelId::from_u64(12);
+        let p_sibling = PanelId::from_u64(13);
+
+        idx.register(p_file, PanelKey::Document(PathBuf::from("/ws/old.md")));
+        idx.register(
+            p_child_a,
+            PanelKey::Document(PathBuf::from("/ws/src/a.rs")),
+        );
+        idx.register(
+            p_child_b,
+            PanelKey::Document(PathBuf::from("/ws/src/nested/b.rs")),
+        );
+        // Path prefix trap: `/ws/src2/c.rs` must NOT match `/ws/src`
+        idx.register(
+            p_sibling,
+            PanelKey::Document(PathBuf::from("/ws/src2/c.rs")),
+        );
+
+        let moved_file =
+            idx.migrate_document_paths(Path::new("/ws/old.md"), Path::new("/ws/new.md"));
+        assert_eq!(moved_file.len(), 1);
+        assert_eq!(idx.id_for_path(Path::new("/ws/old.md")), None);
+        assert_eq!(idx.id_for_path(Path::new("/ws/new.md")), Some(p_file));
+
+        let moved_dir = idx.migrate_document_paths(Path::new("/ws/src"), Path::new("/ws/lib"));
+        assert_eq!(moved_dir.len(), 2);
+        assert_eq!(idx.id_for_path(Path::new("/ws/src/a.rs")), None);
+        assert_eq!(idx.id_for_path(Path::new("/ws/lib/a.rs")), Some(p_child_a));
+        assert_eq!(
+            idx.id_for_path(Path::new("/ws/lib/nested/b.rs")),
+            Some(p_child_b)
+        );
+        // Sibling with shared string prefix must remain untouched
+        assert_eq!(
+            idx.id_for_path(Path::new("/ws/src2/c.rs")),
+            Some(p_sibling)
+        );
     }
 
     #[test]

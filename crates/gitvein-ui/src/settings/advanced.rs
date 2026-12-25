@@ -3,9 +3,11 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use gpui::{Context, IntoElement, div, img, prelude::*, px, rgb};
+use gpui::{Context, IntoElement, MouseButton, MouseDownEvent, div, img, prelude::*, px, rgb};
 
-use super::{SettingsEvent, SettingsModal, action_btn, section_block};
+use crate::theme::GitVeinColors;
+
+use super::{SettingsEvent, SettingsModal, SettingsPathContextMenuRequest, action_btn, section_block};
 
 /// Reads the symlink target for `path` off the UI thread.
 pub(super) fn read_symlink_target(path: &Path) -> Option<PathBuf> {
@@ -18,12 +20,14 @@ pub(super) fn read_symlink_target(path: &Path) -> Option<PathBuf> {
 impl SettingsModal {
     pub(super) fn render_advanced_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let c = self.appearance.colors;
-        let cfg_display = self.config_path.display().to_string();
-        let state_display = self.state_path.display().to_string();
-        let symlink_target = self
-            .cached_symlink_target
+        let cfg_path = self.config_path.clone();
+        let state_path = self.state_path.clone();
+        let cfg_display = cfg_path.display().to_string();
+        let state_display = state_path.display().to_string();
+        let symlink_target_path = self.cached_symlink_target.clone();
+        let symlink_target = symlink_target_path
             .as_ref()
-            .map(|p| p.display().to_string());
+            .map(|p| (p.clone(), p.display().to_string()));
 
         div()
             .flex()
@@ -48,6 +52,25 @@ impl SettingsModal {
                         .text_xs()
                         .child(
                             div()
+                                .id("adv-path-config-toml")
+                                .px_1p5()
+                                .py_1()
+                                .rounded(px(4.0))
+                                .hover(move |st| {
+                                    st.bg(GitVeinColors::with_alpha(c.foreground, 0.06))
+                                })
+                                .cursor_pointer()
+                                .on_mouse_down(
+                                    MouseButton::Right,
+                                    cx.listener(move |_, ev: &MouseDownEvent, _, cx| {
+                                        cx.stop_propagation();
+                                        cx.emit(SettingsPathContextMenuRequest {
+                                            path: cfg_path.clone(),
+                                            position: ev.position,
+                                            is_symlink_target: false,
+                                        });
+                                    }),
+                                )
                                 .flex()
                                 .items_center()
                                 .gap_2()
@@ -66,9 +89,28 @@ impl SettingsModal {
                                         .child(cfg_display),
                                 ),
                         )
-                        .when_some(symlink_target, |d, target| {
+                        .when_some(symlink_target, |d, (target_path, target)| {
                             d.child(
                                 div()
+                                    .id("adv-path-symlink-target")
+                                    .px_1p5()
+                                    .py_1()
+                                    .rounded(px(4.0))
+                                    .hover(move |st| {
+                                        st.bg(GitVeinColors::with_alpha(c.foreground, 0.06))
+                                    })
+                                    .cursor_pointer()
+                                    .on_mouse_down(
+                                        MouseButton::Right,
+                                        cx.listener(move |_, ev: &MouseDownEvent, _, cx| {
+                                            cx.stop_propagation();
+                                            cx.emit(SettingsPathContextMenuRequest {
+                                                path: target_path.clone(),
+                                                position: ev.position,
+                                                is_symlink_target: true,
+                                            });
+                                        }),
+                                    )
                                     .flex()
                                     .items_center()
                                     .gap_2()
@@ -90,6 +132,25 @@ impl SettingsModal {
                         })
                         .child(
                             div()
+                                .id("adv-path-state-json")
+                                .px_1p5()
+                                .py_1()
+                                .rounded(px(4.0))
+                                .hover(move |st| {
+                                    st.bg(GitVeinColors::with_alpha(c.foreground, 0.06))
+                                })
+                                .cursor_pointer()
+                                .on_mouse_down(
+                                    MouseButton::Right,
+                                    cx.listener(move |_, ev: &MouseDownEvent, _, cx| {
+                                        cx.stop_propagation();
+                                        cx.emit(SettingsPathContextMenuRequest {
+                                            path: state_path.clone(),
+                                            position: ev.position,
+                                            is_symlink_target: false,
+                                        });
+                                    }),
+                                )
                                 .flex()
                                 .items_center()
                                 .gap_2()
