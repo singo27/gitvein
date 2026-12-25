@@ -42,6 +42,10 @@ impl WorkbenchWindow {
             .active_entry(window, cx)
             .is_some_and(PanelEntry::is_graph);
         let is_split = self.dock.group_count(cx) > 1;
+        let has_repos = self
+            .active_runtime()
+            .is_some_and(|rt| !rt.discovery.repos.is_empty());
+        let repo_overview_open = self.repo_overview.is_some();
 
         let brand_icon_sz = px(self.appearance.scale(16.0).max(14.0));
         let drag_middle = self.window_frame.drag_region(
@@ -141,6 +145,40 @@ impl WorkbenchWindow {
                     .items_center()
                     .gap_1()
                     .flex_shrink_0()
+                    .when(has_repos, |this| {
+                        this.child(
+                            div()
+                                .id("titlebar-repo-overview")
+                                .size(tb_btn)
+                                .rounded(px(4.0))
+                                .border_1()
+                                .border_color(if repo_overview_open {
+                                    rgb(c.primary)
+                                } else {
+                                    gpui::transparent_black().into()
+                                })
+                                .bg(if repo_overview_open {
+                                    GitVeinColors::with_alpha(c.primary, 0.2)
+                                } else {
+                                    gpui::transparent_black()
+                                })
+                                .text_color(if repo_overview_open {
+                                    rgb(c.foreground)
+                                } else {
+                                    rgb(c.muted_foreground)
+                                })
+                                .hover(move |st| st.bg(rgb(c.card)).text_color(rgb(c.foreground)))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.toggle_repo_overview(window, cx);
+                                }))
+                                .child("⊞"),
+                        )
+                    })
                     .child(
                         div()
                             .id("titlebar-toggle-graph")

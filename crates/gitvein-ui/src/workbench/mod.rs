@@ -9,6 +9,7 @@ mod file_tree;
 pub mod fs_dialog;
 mod fs_ops;
 mod overlays;
+mod repo_overview;
 mod save_prompt;
 mod session;
 mod statusbar;
@@ -38,26 +39,30 @@ use tracing::info;
 use crate::context_menu::{plan_tab_batch_close, ContextMenuHost, ContextMenuOwner, TabCloseScope};
 use crate::editor::{
     DocumentCloseRequest, DocumentContextMenuRequest, DocumentEvent,
-    DocumentOpenFileHistoryRequest, DocumentSaveResult, DocumentTabContextMenuRequest,
-    DocumentToastRequest, DocumentView,
+    DocumentOpenFileHistoryRequest, DocumentOpenWorkspaceFileRequest, DocumentSaveResult,
+    DocumentTabContextMenuRequest, DocumentToastRequest, DocumentView,
 };
 use crate::git_graph::{
     GitGraphCloseRequest, GitGraphContextMenuRequest, GitGraphEvent, GitGraphOpenFileAtLineRequest,
-    GitGraphOpenInOtherSplitRequest, GitGraphTabContextMenuRequest, GitGraphToastRequest,
-    GitGraphView, RepoOption,
+    GitGraphOpenInOtherSplitRequest, GitGraphOpenRevisionFileRequest,
+    GitGraphTabContextMenuRequest, GitGraphToastRequest, GitGraphView, RepoOption,
 };
-use crate::i18n::UiLocale;
+use crate::i18n::{strings, UiLocale};
 use crate::linux_window::WindowFrame;
 use crate::search::{
-    ContentSearchEvent, ContentSearchView, QuickOpenModal, SearchContextMenuRequest,
-    SearchOpenFileHistoryRequest, SearchOpenInOtherSplitRequest, SearchToastRequest,
+    CommandPaletteModal, ContentSearchEvent, ContentSearchView, QuickOpenModal,
+    SearchContextMenuRequest, SearchOpenFileHistoryRequest, SearchOpenInOtherSplitRequest,
+    SearchToastRequest,
 };
 use crate::settings::SettingsModal;
 use crate::theme::{apply_appearance, AppearanceSettings, GitVeinColors};
 
-use dock_manager::{DockManager, PanelEntry, RestoredLayoutNode, RestoredPanelSpec};
+use dock_manager::{
+    DockManager, PanelEntry, RestoredLayoutNode, RestoredPanelSpec, RevisionSnapshotKey,
+};
 use file_tree::{flatten_tree_rows, relative_path_slash, FlatTreeRow};
 use fs_dialog::FsDialogView;
+use repo_overview::RepoOverviewModal;
 use save_prompt::{DirtyDocSummary, PendingDirtyAction, SaveProgressOutcome, SavePromptState};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -87,6 +92,7 @@ impl WorkspaceRuntime {
 pub struct WorkbenchWindow {
     config_path: PathBuf,
     canonical_config_path: PathBuf,
+    config_is_symlink: bool,
     state_path: PathBuf,
     config: AppConfig,
     session_state: AppSessionState,
@@ -104,6 +110,10 @@ pub struct WorkbenchWindow {
     search_view: Entity<ContentSearchView>,
     quick_open: Option<Entity<QuickOpenModal>>,
     _quick_open_sub: Option<Subscription>,
+    command_palette: Option<Entity<CommandPaletteModal>>,
+    _command_palette_sub: Option<Subscription>,
+    repo_overview: Option<Entity<RepoOverviewModal>>,
+    _repo_overview_sub: Option<Subscription>,
     settings_modal: Option<Entity<SettingsModal>>,
     _settings_subs: Vec<Subscription>,
     fs_dialog: Option<Entity<FsDialogView>>,
@@ -113,6 +123,7 @@ pub struct WorkbenchWindow {
     save_prompt: Option<SavePromptState>,
     pending_batch_close: Option<Vec<PanelId>>,
     pending_config_change: Option<(AppConfig, bool, Option<String>)>,
+    pending_post_switch_files: Vec<PathBuf>,
     force_close_window: bool,
 
     pending_config_save: Option<AppConfig>,
@@ -278,9 +289,11 @@ impl WorkbenchWindow {
         });
 
         let sidebar_open = session_state.sidebar_open;
+        let config_path_for_symlink = config_path.clone();
         let mut wb = Self {
             config_path,
             canonical_config_path,
+            config_is_symlink: false,
             state_path,
             config,
             session_state,
@@ -295,6 +308,10 @@ impl WorkbenchWindow {
             search_view,
             quick_open: None,
             _quick_open_sub: None,
+            command_palette: None,
+            _command_palette_sub: None,
+            repo_overview: None,
+            _repo_overview_sub: None,
             settings_modal: None,
             _settings_subs: Vec::new(),
             fs_dialog: None,
@@ -303,6 +320,7 @@ impl WorkbenchWindow {
             save_prompt: None,
             pending_batch_close: None,
             pending_config_change: None,
+            pending_post_switch_files: Vec::new(),
             force_close_window: false,
             pending_config_save: None,
             config_save_in_flight: false,
@@ -327,6 +345,23 @@ impl WorkbenchWindow {
                 appearance_sub,
             ],
         };
+
+        // Detect config.toml symlink status off the UI thread for live diagnostics telemetry.
+        cx.spawn_in(window, async move |this, cx| {
+            let is_symlink = cx
+                .background_executor()
+                .spawn(async move {
+                    std::fs::symlink_metadata(&config_path_for_symlink)
+                        .ok()
+                        .is_some_and(|m| m.file_type().is_symlink())
+                })
+                .await;
+            let _ = this.update(cx, |wb, cx| {
+                wb.config_is_symlink = is_symlink;
+                wb.sync_settings_diagnostics(cx);
+            });
+        })
+        .detach();
 
         // Ensure global shortcuts work immediately on startup.
         window.focus(&wb.focus_handle, cx);
@@ -356,6 +391,8 @@ impl WorkbenchWindow {
     fn on_dock_layout_changed(&mut self, window: &Window, cx: &mut Context<Self>) {
         self.dock.sync_after_layout_change(window, cx);
         self.sync_watcher_open_files();
+        self.sync_command_palette_flags(window, cx);
+        self.sync_repo_overview_items(cx);
         cx.notify();
     }
 
@@ -392,7 +429,7 @@ impl WorkbenchWindow {
         if let Some(entry) = self.dock.active_entry(window, cx) {
             match entry {
                 PanelEntry::GitGraph { repo_id, .. } => return Some(repo_id.clone()),
-                PanelEntry::Document { view, .. } => {
+                PanelEntry::Document { view, .. } | PanelEntry::RevisionSnapshot { view, .. } => {
                     if let Some(rid) = view.read(cx).repo_id() {
                         if self
                             .active_runtime()
@@ -506,6 +543,21 @@ impl WorkbenchWindow {
             },
         );
 
+        let open_revision_sub = cx.subscribe_in(
+            &view,
+            window,
+            |wb, _, req: &GitGraphOpenRevisionFileRequest, window, cx| {
+                wb.open_revision_snapshot(
+                    req.repo_id.clone(),
+                    req.revision.clone(),
+                    req.rel_path.clone(),
+                    false,
+                    window,
+                    cx,
+                );
+            },
+        );
+
         let toast_sub = cx.subscribe_in(
             &view,
             window,
@@ -524,6 +576,7 @@ impl WorkbenchWindow {
                 tab_menu_sub,
                 split_sub,
                 open_at_line_sub,
+                open_revision_sub,
                 toast_sub,
             ],
         ))
@@ -589,11 +642,20 @@ impl WorkbenchWindow {
             DocumentEvent::Toast(msg) => wb.show_toast(msg.clone(), window, cx),
         });
 
+        let open_live_sub = cx.subscribe_in(
+            &view,
+            window,
+            |wb, _, req: &DocumentOpenWorkspaceFileRequest, window, cx| {
+                wb.open_live_workspace_file(req.0.clone(), window, cx);
+            },
+        );
+
         let close_sub = cx.subscribe_in(
             &view,
             window,
-            |wb, _, req: &DocumentCloseRequest, window, cx| {
-                wb.request_close_document_by_path(req.0.clone(), window, cx);
+            |wb, dv, _req: &DocumentCloseRequest, window, cx| {
+                let pid = PanelId::from(dv.entity_id());
+                wb.request_close_panel_by_id(pid, window, cx);
             },
         );
 
@@ -623,8 +685,9 @@ impl WorkbenchWindow {
         let tab_menu_sub = cx.subscribe_in(
             &view,
             window,
-            |wb, _, req: &DocumentTabContextMenuRequest, window, cx| {
-                wb.open_doc_tab_context_menu(req.path.clone(), req.position, window, cx);
+            |wb, dv, req: &DocumentTabContextMenuRequest, window, cx| {
+                let pid = PanelId::from(dv.entity_id());
+                wb.open_doc_tab_context_menu(pid, req.position, window, cx);
             },
         );
 
@@ -656,6 +719,7 @@ impl WorkbenchWindow {
             title,
             vec![
                 ev_sub,
+                open_live_sub,
                 close_sub,
                 save_res_sub,
                 ctx_menu_sub,
@@ -664,6 +728,196 @@ impl WorkbenchWindow {
                 toast_sub,
             ],
         )
+    }
+
+    fn build_revision_snapshot_entity(
+        &mut self,
+        repo: gitvein_workspace::DiscoveredRepo,
+        revision: String,
+        rel_path: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> (PathBuf, String, Entity<DocumentView>, Vec<Subscription>) {
+        let git_service = Arc::clone(&self.git_service);
+        let appearance = self.appearance.clone();
+        let live_path = repo.root_path.join(&rel_path);
+        let view = cx.new(|cx| {
+            DocumentView::new_revision_snapshot(
+                repo,
+                git_service,
+                revision,
+                rel_path,
+                appearance,
+                window,
+                cx,
+            )
+        });
+        let title = view.read(cx).title().to_string();
+
+        let ev_sub = cx.subscribe_in(&view, window, |wb, _, ev, window, cx| match ev {
+            DocumentEvent::Saved { .. } => {}
+            DocumentEvent::OpenRepoGraph(rid) => {
+                wb.open_repo_graph(rid.clone(), true, window, cx);
+            }
+            DocumentEvent::Toast(msg) => wb.show_toast(msg.clone(), window, cx),
+        });
+
+        let open_live_sub = cx.subscribe_in(
+            &view,
+            window,
+            |wb, _, req: &DocumentOpenWorkspaceFileRequest, window, cx| {
+                wb.open_live_workspace_file(req.0.clone(), window, cx);
+            },
+        );
+
+        let close_sub = cx.subscribe_in(
+            &view,
+            window,
+            |wb, dv, _req: &DocumentCloseRequest, window, cx| {
+                let pid = PanelId::from(dv.entity_id());
+                wb.request_close_panel_by_id(pid, window, cx);
+            },
+        );
+
+        let ctx_menu_sub = cx.subscribe_in(
+            &view,
+            window,
+            |wb, _, req: &DocumentContextMenuRequest, window, cx| {
+                let builder = req.builder.clone();
+                wb.open_context_menu(
+                    req.position,
+                    req.target.clone(),
+                    move |menu, window, cx| builder(menu, window, cx),
+                    window,
+                    cx,
+                );
+            },
+        );
+
+        let tab_menu_sub = cx.subscribe_in(
+            &view,
+            window,
+            |wb, dv, req: &DocumentTabContextMenuRequest, window, cx| {
+                let pid = PanelId::from(dv.entity_id());
+                wb.open_doc_tab_context_menu(pid, req.position, window, cx);
+            },
+        );
+
+        let file_history_sub = cx.subscribe_in(
+            &view,
+            window,
+            |wb, _, req: &DocumentOpenFileHistoryRequest, window, cx| {
+                wb.open_file_git_history(req.repo_id.clone(), req.rel_path.clone(), window, cx);
+            },
+        );
+
+        let toast_sub = cx.subscribe_in(
+            &view,
+            window,
+            |wb, _, req: &DocumentToastRequest, window, cx| {
+                wb.show_toast(req.0.clone(), window, cx);
+            },
+        );
+
+        (
+            live_path,
+            title,
+            view,
+            vec![
+                ev_sub,
+                open_live_sub,
+                close_sub,
+                ctx_menu_sub,
+                tab_menu_sub,
+                file_history_sub,
+                toast_sub,
+            ],
+        )
+    }
+
+    pub(super) fn open_revision_snapshot(
+        &mut self,
+        repo_id: RepoId,
+        revision: String,
+        rel_path: String,
+        split_right: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let key = RevisionSnapshotKey {
+            repo_id: repo_id.clone(),
+            revision: revision.clone(),
+            rel_path: rel_path.clone(),
+        };
+        if let Some(existing_id) = self.dock.panel_id_for_revision(&key) {
+            self.dock.select_panel(existing_id, window, cx);
+            cx.notify();
+            return;
+        }
+        let Some(repo) = self
+            .active_runtime()
+            .and_then(|rt| rt.discovery.repo_by_id(&repo_id))
+            .cloned()
+        else {
+            return;
+        };
+        let (live_path, title, view, subs) =
+            self.build_revision_snapshot_entity(repo, revision, rel_path, window, cx);
+        self.dock.open_revision_snapshot(
+            key,
+            live_path,
+            title,
+            view,
+            subs,
+            split_right,
+            window,
+            cx,
+        );
+        cx.notify();
+    }
+
+    pub(super) fn open_live_workspace_file(
+        &mut self,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Fast path: already open in DockManager
+        if let Some(existing_id) = self.dock.panel_id_for_path(&path) {
+            self.dock.select_panel(existing_id, window, cx);
+            cx.notify();
+            return;
+        }
+        // Validate existence and canonicalize off the UI thread (zero main-thread I/O)
+        let target = path.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let resolved = cx
+                .background_executor()
+                .spawn(async move {
+                    if target.is_file() {
+                        Some(std::fs::canonicalize(&target).unwrap_or(target))
+                    } else {
+                        None
+                    }
+                })
+                .await;
+            let _ = this.update_in(cx, |wb, window, cx| match resolved {
+                Some(canonical) => {
+                    wb.open_document_canonical(canonical, false, false, None, window, cx);
+                }
+                None => {
+                    let display = path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| path.display().to_string());
+                    let prefix = strings(wb.appearance.locale)
+                        .statusbar
+                        .live_file_missing_prefix;
+                    wb.show_toast(format!("{prefix}{display}"), window, cx);
+                }
+            });
+        })
+        .detach();
     }
 
     fn install_restored_dock_layout(
@@ -911,16 +1165,40 @@ impl WorkbenchWindow {
         cx: &mut Context<Self>,
     ) {
         // Fast path: check already-registered canonical path in-memory first
-        let existing = self.dock.panel_id_for_path(&path);
-        let (canonical, existing_id) = if let Some(pid) = existing {
-            (path, Some(pid))
-        } else {
-            let canon = std::fs::canonicalize(&path).unwrap_or(path);
-            let pid = self.dock.panel_id_for_path(&canon);
-            (canon, pid)
-        };
+        if self.dock.panel_id_for_path(&path).is_some() {
+            self.open_document_canonical(path, split_right, force_edit, jump_line, window, cx);
+            return;
+        }
+        // Canonicalize off the UI thread so callers never stall on disk I/O
+        cx.spawn_in(window, async move |this, cx| {
+            let canonical = cx
+                .background_executor()
+                .spawn(async move { std::fs::canonicalize(&path).unwrap_or(path) })
+                .await;
+            let _ = this.update_in(cx, |wb, window, cx| {
+                wb.open_document_canonical(
+                    canonical,
+                    split_right,
+                    force_edit,
+                    jump_line,
+                    window,
+                    cx,
+                );
+            });
+        })
+        .detach();
+    }
 
-        if let Some(pid) = existing_id {
+    pub(super) fn open_document_canonical(
+        &mut self,
+        canonical: PathBuf,
+        split_right: bool,
+        force_edit: bool,
+        jump_line: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(pid) = self.dock.panel_id_for_path(&canonical) {
             if split_right {
                 let active_group = self
                     .dock
@@ -958,6 +1236,97 @@ impl WorkbenchWindow {
         );
         self.sync_watcher_open_files();
         cx.notify();
+    }
+
+    /// Resolves incoming CLI / single-instance IPC target paths (directories, `.code-workspace`,
+    /// or individual files) off the UI thread, switches to a matching or ephemeral workspace
+    /// (respecting dirty-save prompts), and opens any requested file(s) in `DockManager`.
+    pub fn open_external_targets(
+        &mut self,
+        paths: Vec<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if paths.is_empty() {
+            return;
+        }
+        let workspaces_snapshot = self.config.workspaces.clone();
+        let active_ws_id = self.active_workspace_id.clone();
+
+        cx.spawn_in(window, async move |this, cx| {
+            let plan = cx
+                .background_executor()
+                .spawn(async move {
+                    let targets = resolve_and_classify_external_targets(&paths);
+                    let candidates = resolve_workspace_match_candidates(&workspaces_snapshot);
+                    plan_external_targets(&targets, &candidates, &active_ws_id)
+                })
+                .await;
+
+            let Some(plan) = plan else {
+                return;
+            };
+
+            let _ = this.update_in(cx, |wb, window, cx| {
+                wb.apply_external_target_plan(plan, window, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn apply_external_target_plan(
+        &mut self,
+        plan: ExternalTargetPlan,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let target_ws_id =
+            match plan.workspace {
+                ExternalWorkspaceResolution::KeepActive => self.active_workspace_id.clone(),
+                ExternalWorkspaceResolution::SwitchExisting(id) => id,
+                ExternalWorkspaceResolution::AddEphemeral(ws_cfg) => {
+                    // Re-check deduplication against live workspaces in case two IPC requests raced.
+                    if let Some(existing) = self.config.workspaces.iter().find(|w| {
+                        w.roots == ws_cfg.roots && w.code_workspace == ws_cfg.code_workspace
+                    }) {
+                        existing.id.clone()
+                    } else {
+                        let existing_ids: HashSet<String> = self
+                            .config
+                            .workspaces
+                            .iter()
+                            .map(|w| w.id.clone())
+                            .collect();
+                        let mut cfg = ws_cfg;
+                        if existing_ids.contains(&cfg.id) {
+                            cfg.id = format!(
+                                "cli-{}",
+                                WorkspaceConfig::unique_id(&cfg.name, &existing_ids)
+                            );
+                        }
+                        let id = cfg.id.clone();
+                        // Ephemeral only — never written to config.toml
+                        self.config.workspaces.insert(0, cfg);
+                        id
+                    }
+                }
+            };
+
+        if target_ws_id == self.active_workspace_id {
+            if self.active_runtime().is_some() {
+                for file in plan.files_to_open {
+                    self.open_document_canonical(file, false, false, None, window, cx);
+                }
+            } else {
+                // Workspace is still loading asynchronously (e.g. cold start); queue files.
+                self.pending_post_switch_files.extend(plan.files_to_open);
+            }
+            cx.notify();
+            return;
+        }
+
+        self.pending_post_switch_files = plan.files_to_open;
+        self.request_switch_workspace(target_ws_id, window, cx);
     }
 
     fn close_graph_by_repo(
@@ -1134,16 +1503,18 @@ impl WorkbenchWindow {
         }
     }
 
-    fn request_close_active_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(active_id) = self.dock.resolve_active_panel(window, cx) else {
-            return;
-        };
-        let Some(entry) = self.dock.entry(active_id) else {
+    pub(super) fn request_close_panel_by_id(
+        &mut self,
+        pid: PanelId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(entry) = self.dock.entry(pid) else {
             return;
         };
         match entry {
-            PanelEntry::GitGraph { .. } => {
-                self.dock.remove_panel(active_id, window, cx);
+            PanelEntry::GitGraph { .. } | PanelEntry::RevisionSnapshot { .. } => {
+                self.dock.remove_panel(pid, window, cx);
                 cx.notify();
             }
             PanelEntry::Document { canonical_path, .. } => {
@@ -1151,6 +1522,13 @@ impl WorkbenchWindow {
                 self.request_close_document_by_path(path, window, cx);
             }
         }
+    }
+
+    fn request_close_active_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(active_id) = self.dock.resolve_active_panel(window, cx) else {
+            return;
+        };
+        self.request_close_panel_by_id(active_id, window, cx);
     }
 
     pub(super) fn request_switch_workspace(
@@ -1197,6 +1575,10 @@ impl WorkbenchWindow {
             self._settings_subs.clear();
             self.quick_open = None;
             self._quick_open_sub = None;
+            self.command_palette = None;
+            self._command_palette_sub = None;
+            self.repo_overview = None;
+            self._repo_overview_sub = None;
             self.fs_dialog = None;
             self._fs_dialog_sub = None;
             self.pending_batch_close = None;
@@ -1257,6 +1639,7 @@ impl WorkbenchWindow {
         self.save_prompt = None;
         self.pending_batch_close = None;
         self.pending_config_change = None;
+        self.pending_post_switch_files.clear();
         cx.notify();
     }
 
@@ -1478,10 +1861,14 @@ impl Render for WorkbenchWindow {
                     ),
             )
             .child(self.render_statusbar(window, cx))
-            .when_some(self.quick_open.clone(), |this, modal| this.child(modal))
             .when_some(self.settings_modal.clone(), |this, modal| this.child(modal))
-            .when_some(self.fs_dialog.clone(), |this, modal| this.child(modal))
+            .when_some(self.quick_open.clone(), |this, modal| this.child(modal))
+            .when_some(self.repo_overview.clone(), |this, modal| this.child(modal))
+            .when_some(self.command_palette.clone(), |this, modal| {
+                this.child(modal)
+            })
             .when_some(self.render_save_prompt(cx), |this, modal| this.child(modal))
+            .when_some(self.fs_dialog.clone(), |this, modal| this.child(modal))
             .when_some(self.render_toast_overlay(), |this, toast| this.child(toast))
             .when_some(self.context_menu.render_overlay(cx), |this, overlay| {
                 this.child(overlay)
@@ -1489,6 +1876,241 @@ impl Render for WorkbenchWindow {
 
         self.window_frame.with_resize_handles(root)
     }
+}
+
+/* ---------- External CLI / IPC Target Resolution Helpers (Pure & Background-Safe) ---------- */
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ExternalTargetKind {
+    CodeWorkspace(PathBuf),
+    Directory(PathBuf),
+    File(PathBuf),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct WorkspaceMatchCandidate {
+    id: String,
+    roots: Vec<PathBuf>,
+    code_workspace: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ExternalWorkspaceResolution {
+    KeepActive,
+    SwitchExisting(String),
+    AddEphemeral(WorkspaceConfig),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ExternalTargetPlan {
+    workspace: ExternalWorkspaceResolution,
+    files_to_open: Vec<PathBuf>,
+}
+
+fn is_code_workspace_path(path: &Path) -> bool {
+    path.extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("code-workspace"))
+}
+
+fn resolve_and_classify_external_targets(raw_paths: &[PathBuf]) -> Vec<ExternalTargetKind> {
+    let mut out = Vec::with_capacity(raw_paths.len());
+    for raw in raw_paths {
+        let expanded = gitvein_config::expand_tilde(&raw.to_string_lossy());
+        let canonical = std::fs::canonicalize(&expanded).unwrap_or(expanded);
+        if is_code_workspace_path(&canonical) {
+            out.push(ExternalTargetKind::CodeWorkspace(canonical));
+        } else if canonical.is_dir() {
+            out.push(ExternalTargetKind::Directory(canonical));
+        } else if canonical.is_file() {
+            out.push(ExternalTargetKind::File(canonical));
+        }
+    }
+    out
+}
+
+fn resolve_workspace_match_candidates(
+    workspaces: &[WorkspaceConfig],
+) -> Vec<WorkspaceMatchCandidate> {
+    workspaces
+        .iter()
+        .map(|ws| {
+            let roots = ws
+                .roots
+                .iter()
+                .map(|r| {
+                    let p = gitvein_config::expand_tilde(r);
+                    std::fs::canonicalize(&p).unwrap_or(p)
+                })
+                .collect();
+            let code_workspace = ws.code_workspace.as_deref().map(|cw| {
+                let p = gitvein_config::expand_tilde(cw);
+                std::fs::canonicalize(&p).unwrap_or(p)
+            });
+            WorkspaceMatchCandidate {
+                id: ws.id.clone(),
+                roots,
+                code_workspace,
+            }
+        })
+        .collect()
+}
+
+fn find_matching_workspace_for_path(
+    target: &Path,
+    is_code_ws: bool,
+    candidates: &[WorkspaceMatchCandidate],
+    active_ws_id: &str,
+) -> Option<String> {
+    if is_code_ws {
+        return candidates
+            .iter()
+            .find(|c| c.code_workspace.as_deref() == Some(target))
+            .map(|c| c.id.clone());
+    }
+
+    // Score by (exact_match, deepest root component count, is_active_workspace)
+    let mut best: Option<(bool, usize, bool, String)> = None;
+    for cand in candidates {
+        for root in &cand.roots {
+            if target == root || target.starts_with(root) {
+                let exact = target == root;
+                let depth = root.components().count();
+                let is_active = cand.id == active_ws_id;
+                let key = (exact, depth, is_active);
+                let replace = match &best {
+                    None => true,
+                    Some((b_exact, b_depth, b_active, _)) => key > (*b_exact, *b_depth, *b_active),
+                };
+                if replace {
+                    best = Some((exact, depth, is_active, cand.id.clone()));
+                }
+            }
+        }
+    }
+    best.map(|(_, _, _, id)| id)
+}
+
+fn build_ephemeral_workspace_config(
+    target: &Path,
+    is_code_ws: bool,
+    existing_ids: &HashSet<String>,
+) -> WorkspaceConfig {
+    let name = if is_code_ws {
+        target
+            .file_stem()
+            .map(|n| n.to_string_lossy().into_owned())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "Workspace".to_string())
+    } else {
+        target
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "Workspace".to_string())
+    };
+    let mut id = format!("cli-{}", name.to_lowercase().replace(' ', "-"));
+    if existing_ids.contains(&id) {
+        let path_hash = RepoId::from_canonical_path(target);
+        id = format!("{id}-{}", &path_hash.0[..path_hash.0.len().min(12)]);
+    }
+    if existing_ids.contains(&id) {
+        id = format!("cli-{}", WorkspaceConfig::unique_id(&name, existing_ids));
+    }
+
+    WorkspaceConfig {
+        id,
+        name,
+        short_label: None,
+        roots: if is_code_ws {
+            Vec::new()
+        } else {
+            vec![target.to_string_lossy().into_owned()]
+        },
+        code_workspace: if is_code_ws {
+            Some(target.to_string_lossy().into_owned())
+        } else {
+            None
+        },
+        max_depth: None,
+        exclude_dirs: Vec::new(),
+        ephemeral: true,
+    }
+}
+
+fn plan_external_targets(
+    targets: &[ExternalTargetKind],
+    candidates: &[WorkspaceMatchCandidate],
+    active_ws_id: &str,
+) -> Option<ExternalTargetPlan> {
+    if targets.is_empty() {
+        return None;
+    }
+
+    let mut files_to_open: Vec<PathBuf> = Vec::new();
+    let mut seen_files: HashSet<PathBuf> = HashSet::new();
+    let mut primary_code_ws: Option<&Path> = None;
+    let mut primary_dir: Option<&Path> = None;
+
+    for t in targets {
+        match t {
+            ExternalTargetKind::CodeWorkspace(p) => {
+                if primary_code_ws.is_none() {
+                    primary_code_ws = Some(p.as_path());
+                }
+            }
+            ExternalTargetKind::Directory(p) => {
+                if primary_dir.is_none() {
+                    primary_dir = Some(p.as_path());
+                }
+            }
+            ExternalTargetKind::File(p) => {
+                if seen_files.insert(p.clone()) {
+                    files_to_open.push(p.clone());
+                }
+            }
+        }
+    }
+
+    let existing_ids: HashSet<String> = candidates.iter().map(|c| c.id.clone()).collect();
+
+    let workspace =
+        if let Some(cw_path) = primary_code_ws {
+            match find_matching_workspace_for_path(cw_path, true, candidates, active_ws_id) {
+                Some(id) if id == active_ws_id => ExternalWorkspaceResolution::KeepActive,
+                Some(id) => ExternalWorkspaceResolution::SwitchExisting(id),
+                None => ExternalWorkspaceResolution::AddEphemeral(
+                    build_ephemeral_workspace_config(cw_path, true, &existing_ids),
+                ),
+            }
+        } else if let Some(dir_path) = primary_dir {
+            match find_matching_workspace_for_path(dir_path, false, candidates, active_ws_id) {
+                Some(id) if id == active_ws_id => ExternalWorkspaceResolution::KeepActive,
+                Some(id) => ExternalWorkspaceResolution::SwitchExisting(id),
+                None => ExternalWorkspaceResolution::AddEphemeral(
+                    build_ephemeral_workspace_config(dir_path, false, &existing_ids),
+                ),
+            }
+        } else {
+            let first_file = files_to_open.first()?;
+            match find_matching_workspace_for_path(first_file, false, candidates, active_ws_id) {
+                Some(id) if id == active_ws_id => ExternalWorkspaceResolution::KeepActive,
+                Some(id) => ExternalWorkspaceResolution::SwitchExisting(id),
+                None => {
+                    let parent = first_file.parent().unwrap_or(first_file.as_path());
+                    ExternalWorkspaceResolution::AddEphemeral(build_ephemeral_workspace_config(
+                        parent,
+                        false,
+                        &existing_ids,
+                    ))
+                }
+            }
+        };
+
+    Some(ExternalTargetPlan {
+        workspace,
+        files_to_open,
+    })
 }
 
 /// Persists session state before window close (compatibility helper).
@@ -1512,4 +2134,146 @@ pub fn handle_window_should_close(
         info!("persisted gitvein session state; allowing window close");
     }
     should_close
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ws_cand(id: &str, roots: &[&str], cw: Option<&str>) -> WorkspaceMatchCandidate {
+        WorkspaceMatchCandidate {
+            id: id.to_string(),
+            roots: roots.iter().map(PathBuf::from).collect(),
+            code_workspace: cw.map(PathBuf::from),
+        }
+    }
+
+    #[test]
+    fn external_targets_match_existing_workspace_and_prefer_deepest_root() {
+        let candidates = vec![
+            ws_cand("parent-ws", &["/work"], None),
+            ws_cand("sub-ws", &["/work/project-a"], None),
+            ws_cand("code-ws", &[], Some("/work/multi.code-workspace")),
+        ];
+
+        // File inside nested workspace switches to deepest matching root
+        let plan = plan_external_targets(
+            &[ExternalTargetKind::File(PathBuf::from(
+                "/work/project-a/src/lib.rs",
+            ))],
+            &candidates,
+            "parent-ws",
+        )
+        .expect("plan");
+        assert_eq!(
+            plan.workspace,
+            ExternalWorkspaceResolution::SwitchExisting("sub-ws".into())
+        );
+        assert_eq!(
+            plan.files_to_open,
+            vec![PathBuf::from("/work/project-a/src/lib.rs")]
+        );
+
+        // File inside already-active workspace keeps active without switching
+        let keep_plan = plan_external_targets(
+            &[
+                ExternalTargetKind::File(PathBuf::from("/work/project-a/a.rs")),
+                ExternalTargetKind::File(PathBuf::from("/work/project-a/a.rs")),
+                ExternalTargetKind::File(PathBuf::from("/work/project-a/b.rs")),
+            ],
+            &candidates,
+            "sub-ws",
+        )
+        .expect("plan");
+        assert_eq!(keep_plan.workspace, ExternalWorkspaceResolution::KeepActive);
+        assert_eq!(
+            keep_plan.files_to_open,
+            vec![
+                PathBuf::from("/work/project-a/a.rs"),
+                PathBuf::from("/work/project-a/b.rs"),
+            ]
+        );
+
+        // .code-workspace exact match
+        let cw_plan = plan_external_targets(
+            &[ExternalTargetKind::CodeWorkspace(PathBuf::from(
+                "/work/multi.code-workspace",
+            ))],
+            &candidates,
+            "parent-ws",
+        )
+        .expect("plan");
+        assert_eq!(
+            cw_plan.workspace,
+            ExternalWorkspaceResolution::SwitchExisting("code-ws".into())
+        );
+        assert!(cw_plan.files_to_open.is_empty());
+    }
+
+    #[test]
+    fn external_targets_create_ephemeral_workspace_for_unmatched_dir_or_file() {
+        let candidates = vec![ws_cand("cli-other", &["/existing/other"], None)];
+
+        // Unmatched file -> ephemeral workspace rooted at parent dir
+        let file_plan = plan_external_targets(
+            &[ExternalTargetKind::File(PathBuf::from(
+                "/tmp/scratch/notes.md",
+            ))],
+            &candidates,
+            "cli-other",
+        )
+        .expect("plan");
+        match file_plan.workspace {
+            ExternalWorkspaceResolution::AddEphemeral(ws) => {
+                assert!(ws.ephemeral);
+                assert_eq!(ws.name, "scratch");
+                assert_eq!(ws.roots, vec!["/tmp/scratch".to_string()]);
+                assert!(ws.code_workspace.is_none());
+            }
+            other => panic!("expected ephemeral workspace, got {other:?}"),
+        }
+        assert_eq!(
+            file_plan.files_to_open,
+            vec![PathBuf::from("/tmp/scratch/notes.md")]
+        );
+
+        // Unmatched directory with colliding base id gets disambiguated ephemeral id
+        let dir_plan = plan_external_targets(
+            &[ExternalTargetKind::Directory(PathBuf::from("/tmp/other"))],
+            &candidates,
+            "cli-other",
+        )
+        .expect("plan");
+        match dir_plan.workspace {
+            ExternalWorkspaceResolution::AddEphemeral(ws) => {
+                assert!(ws.ephemeral);
+                assert_ne!(ws.id, "cli-other");
+                assert!(ws.id.starts_with("cli-other-"));
+                assert_eq!(ws.roots, vec!["/tmp/other".to_string()]);
+            }
+            other => panic!("expected ephemeral workspace, got {other:?}"),
+        }
+
+        // Unmatched .code-workspace -> ephemeral workspace with code_workspace field
+        let cw_plan = plan_external_targets(
+            &[ExternalTargetKind::CodeWorkspace(PathBuf::from(
+                "/tmp/demo.code-workspace",
+            ))],
+            &candidates,
+            "cli-other",
+        )
+        .expect("plan");
+        match cw_plan.workspace {
+            ExternalWorkspaceResolution::AddEphemeral(ws) => {
+                assert!(ws.ephemeral);
+                assert_eq!(ws.name, "demo");
+                assert!(ws.roots.is_empty());
+                assert_eq!(
+                    ws.code_workspace.as_deref(),
+                    Some("/tmp/demo.code-workspace")
+                );
+            }
+            other => panic!("expected ephemeral workspace, got {other:?}"),
+        }
+    }
 }

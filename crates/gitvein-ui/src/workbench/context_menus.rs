@@ -1,11 +1,10 @@
 //! Unified context menu host helpers, dock tab context menus, settings path menu,
 //! and keyboard `Shift+F10` / `Menu` context menu dispatch.
 
-use std::path::PathBuf;
-
 use gitvein_config::InspectorPos;
 use gitvein_workspace::RepoId;
 use gpui::{point, px, ClipboardItem, Context, Entity, Pixels, Point, Window};
+use gpui_component::dock::PanelId;
 use gpui_component::menu::{PopupMenu, PopupMenuItem};
 
 use super::dock_manager::PanelEntry;
@@ -80,30 +79,41 @@ impl WorkbenchWindow {
 
     pub(super) fn open_doc_tab_context_menu(
         &mut self,
-        path: PathBuf,
+        pid: PanelId,
         position: Point<Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(pid) = self.dock.panel_id_for_path(&path) else {
-            return;
-        };
-        let (canonical_path, is_dirty, is_markdown, doc_repo_id) = match self.dock.entry(pid) {
-            Some(PanelEntry::Document {
-                canonical_path,
-                view,
-                ..
-            }) => {
-                let doc = view.read(cx);
-                (
-                    canonical_path.clone(),
-                    doc.is_dirty(),
-                    doc.is_markdown() || is_markdown_path(canonical_path),
-                    doc.repo_id().cloned(),
-                )
-            }
-            _ => return,
-        };
+        let (canonical_path, is_dirty, is_markdown, doc_repo_id, is_snapshot) =
+            match self.dock.entry(pid) {
+                Some(PanelEntry::Document {
+                    canonical_path,
+                    view,
+                    ..
+                }) => {
+                    let doc = view.read(cx);
+                    (
+                        canonical_path.clone(),
+                        doc.is_dirty(),
+                        doc.is_markdown() || is_markdown_path(canonical_path),
+                        doc.repo_id().cloned(),
+                        false,
+                    )
+                }
+                Some(PanelEntry::RevisionSnapshot {
+                    live_path, view, ..
+                }) => {
+                    let doc = view.read(cx);
+                    (
+                        live_path.clone(),
+                        false,
+                        doc.is_markdown() || is_markdown_path(live_path),
+                        doc.repo_id().cloned(),
+                        true,
+                    )
+                }
+                _ => return,
+            };
 
         let items = self.dock.tab_items_in_group_containing(pid, cx);
         let has_others = !plan_tab_batch_close(&items, &pid, TabCloseScope::Others).is_empty();
@@ -129,6 +139,7 @@ impl WorkbenchWindow {
         });
 
         let s = strings(self.appearance.locale).context_menu;
+        let open_live_label = strings(self.appearance.locale).editor.open_live_file;
         let wb = cx.entity().clone();
         let target = ContextTarget::DockDocTab {
             path: canonical_path.clone(),
@@ -139,13 +150,11 @@ impl WorkbenchWindow {
             target,
             move |mut menu, _, _| {
                 // 1. Close / Close Others / Close to Right / Close All
-                let p_close = canonical_path.clone();
                 let wb_close = wb.clone();
                 menu = menu.item(
                     PopupMenuItem::new(s.close_tab).on_click(move |_, window, cx| {
-                        let p = p_close.clone();
                         wb_close.update(cx, |this, cx| {
-                            this.request_close_document_by_path(p, window, cx);
+                            this.request_close_panel_by_id(pid, window, cx);
                         });
                     }),
                 );
@@ -209,6 +218,19 @@ impl WorkbenchWindow {
                         }),
                 );
 
+                if is_snapshot {
+                    let wb_live = wb.clone();
+                    let live_target = canonical_path.clone();
+                    menu = menu.item(PopupMenuItem::new(open_live_label).on_click(
+                        move |_, window, cx| {
+                            let p = live_target.clone();
+                            wb_live.update(cx, |this, cx| {
+                                this.open_live_workspace_file(p, window, cx);
+                            });
+                        },
+                    ));
+                }
+
                 if is_dirty {
                     let wb_save = wb.clone();
                     menu = menu.item(PopupMenuItem::new(s.save).on_click(move |_, _, cx| {
@@ -226,8 +248,10 @@ impl WorkbenchWindow {
                     menu = menu.item(PopupMenuItem::new(s.toggle_markdown_preview).on_click(
                         move |_, _, cx| {
                             wb_md.update(cx, |this, cx| {
-                                if let Some(PanelEntry::Document { view, .. }) =
-                                    this.dock.entry(pid)
+                                if let Some(
+                                    PanelEntry::Document { view, .. }
+                                    | PanelEntry::RevisionSnapshot { view, .. },
+                                ) = this.dock.entry(pid)
                                 {
                                     let v = view.clone();
                                     v.update(cx, |doc, cx| doc.toggle_markdown_mode(cx));
@@ -504,6 +528,8 @@ impl WorkbenchWindow {
     ) {
         if self.fs_dialog.is_some()
             || self.save_prompt.is_some()
+            || self.command_palette.is_some()
+            || self.repo_overview.is_some()
             || self.settings_modal.is_some()
             || self.quick_open.is_some()
         {
@@ -516,28 +542,26 @@ impl WorkbenchWindow {
             (vp.height * 0.25).max(px(80.0)),
         );
 
-        if let Some(entry) = self.dock.active_entry(window, cx) {
-            match entry {
-                PanelEntry::Document {
-                    canonical_path,
-                    view,
-                    ..
-                } => {
-                    let path = canonical_path.clone();
-                    let doc_view = view.clone();
-                    if doc_view.read(cx).is_loaded() {
-                        doc_view.update(cx, |doc, cx| {
-                            doc.open_context_menu(center_pos, window, cx);
-                        });
-                    } else {
-                        self.open_doc_tab_context_menu(path, center_pos, window, cx);
+        if let Some(active_id) = self.dock.resolve_active_panel(window, cx) {
+            if let Some(entry) = self.dock.entry(active_id) {
+                match entry {
+                    PanelEntry::Document { view, .. }
+                    | PanelEntry::RevisionSnapshot { view, .. } => {
+                        let doc_view = view.clone();
+                        if doc_view.read(cx).is_loaded() {
+                            doc_view.update(cx, |doc, cx| {
+                                doc.open_context_menu(center_pos, window, cx);
+                            });
+                        } else {
+                            self.open_doc_tab_context_menu(active_id, center_pos, window, cx);
+                        }
+                        return;
                     }
-                    return;
-                }
-                PanelEntry::GitGraph { repo_id, .. } => {
-                    let rid = repo_id.clone();
-                    self.open_graph_tab_context_menu(rid, center_pos, window, cx);
-                    return;
+                    PanelEntry::GitGraph { repo_id, .. } => {
+                        let rid = repo_id.clone();
+                        self.open_graph_tab_context_menu(rid, center_pos, window, cx);
+                        return;
+                    }
                 }
             }
         }

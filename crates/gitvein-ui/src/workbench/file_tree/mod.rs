@@ -325,6 +325,8 @@ impl WorkbenchWindow {
         let branch = summary
             .map(|s| s.head_label.clone())
             .unwrap_or_else(|| "git".to_string());
+        let ahead = summary.map_or(0, |s| s.ahead);
+        let behind = summary.map_or(0, |s| s.behind);
         let dirty = summary.map_or(0, |s| s.dirty_count);
         let active = self.dock.is_repo_graph_visible(repo_id, cx);
         let rid_toggle = repo_id.clone();
@@ -376,6 +378,22 @@ impl WorkbenchWindow {
                     })
                     .child("⎇")
                     .child(div().max_w(branch_max_w).truncate().child(branch))
+                    .when(ahead > 0, |d| {
+                        d.child(
+                            div()
+                                .text_color(rgb(c.success))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .child(format!("↑{ahead}")),
+                        )
+                    })
+                    .when(behind > 0, |d| {
+                        d.child(
+                            div()
+                                .text_color(rgb(c.link))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .child(format!("↓{behind}")),
+                        )
+                    })
                     .when(dirty > 0, |d| {
                         d.child(
                             div()
@@ -984,7 +1002,22 @@ impl WorkbenchWindow {
                     .justify_between()
                     .text_color(rgb(c.muted_foreground))
                     .child(footer_excluded)
-                    .child(footer_repos),
+                    .child(
+                        div()
+                            .id("file-tree-footer-repos")
+                            .px_1()
+                            .rounded(px(3.0))
+                            .when(repo_count > 0, |d| {
+                                d.cursor_pointer()
+                                    .hover(move |st| {
+                                        st.bg(rgb(c.card)).text_color(rgb(c.foreground))
+                                    })
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.toggle_repo_overview(window, cx);
+                                    }))
+                            })
+                            .child(footer_repos),
+                    ),
             )
     }
 }

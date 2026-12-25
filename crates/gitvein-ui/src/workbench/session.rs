@@ -281,7 +281,14 @@ impl WorkbenchWindow {
                 } else {
                     wb.sync_graph_tabs_repo_options(cx);
                 }
+                let queued_files = std::mem::take(&mut wb.pending_post_switch_files);
+                for file_path in queued_files {
+                    wb.open_document_canonical(file_path, false, false, None, window, cx);
+                }
                 wb.sync_watcher_open_files();
+                wb.sync_command_palette_flags(window, cx);
+                wb.sync_repo_overview_items(cx);
+                wb.sync_settings_diagnostics(cx);
                 cx.notify();
             });
         })
@@ -362,6 +369,7 @@ impl WorkbenchWindow {
         self.watcher_mode = watcher.as_ref().map(|w| w.mode);
         let receiver = watcher.as_ref().map(|w| w.receiver.clone());
         self.watcher = watcher;
+        self.sync_settings_diagnostics(cx);
 
         let Some(rx) = receiver else {
             return;
@@ -612,6 +620,8 @@ impl WorkbenchWindow {
                         gv.update(cx, |v, cx| v.reload_graph(window, cx));
                     }
                 }
+                wb.sync_repo_overview_items(cx);
+                wb.sync_settings_diagnostics(cx);
                 cx.notify();
             });
         })

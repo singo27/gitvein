@@ -8,6 +8,8 @@ pub struct TitlebarStrings {
     pub toggle_graph: &'static str,
     pub toggle_split: &'static str,
     pub quick_open: &'static str,
+    pub command_palette: &'static str,
+    pub repo_overview: &'static str,
     pub content_search: &'static str,
     pub settings: &'static str,
     pub switch_theme: &'static str,
@@ -26,6 +28,18 @@ pub struct SidebarStrings {
     pub empty_workbench_hint: &'static str,
     pub open_git_graph: &'static str,
     pub open_in_split: &'static str,
+    pub repo_overview_title: &'static str,
+    pub repo_overview_search_placeholder: &'static str,
+    pub repo_overview_filter_all: &'static str,
+    pub repo_overview_filter_dirty: &'static str,
+    pub repo_overview_filter_ahead_behind: &'static str,
+    pub repo_overview_refresh: &'static str,
+    pub repo_overview_root_badge: &'static str,
+    pub repo_overview_open_badge: &'static str,
+    pub repo_overview_clean_badge: &'static str,
+    pub repo_overview_empty: &'static str,
+    pub repo_overview_no_match: &'static str,
+    pub repo_overview_footer_hint: &'static str,
 }
 
 /// Status bar UI strings.
@@ -35,7 +49,9 @@ pub struct StatusbarStrings {
     pub watcher_degraded: &'static str,
     pub git_graph_readonly: &'static str,
     pub document_utf8: &'static str,
+    pub revision_snapshot_readonly: &'static str,
     pub ready: &'static str,
+    pub live_file_missing_prefix: &'static str,
 }
 
 /// Save-prompt and confirmation dialog UI strings.
@@ -93,6 +109,8 @@ pub(super) const TITLEBAR_ZH_CN: TitlebarStrings = TitlebarStrings {
     toggle_graph: "切换 Git Graph",
     toggle_split: "切换分屏",
     quick_open: "快速打开文件",
+    command_palette: "命令面板",
+    repo_overview: "多仓总览",
     content_search: "全局内容搜索",
     settings: "设置中心",
     switch_theme: "切换明暗主题",
@@ -105,6 +123,8 @@ pub(super) const TITLEBAR_EN_US: TitlebarStrings = TitlebarStrings {
     toggle_graph: "Toggle Git Graph",
     toggle_split: "Toggle Split Pane",
     quick_open: "Quick Open File",
+    command_palette: "Command Palette",
+    repo_overview: "Repository Overview",
     content_search: "Search in Workspace",
     settings: "Settings",
     switch_theme: "Toggle Light/Dark Theme",
@@ -121,6 +141,18 @@ pub(super) const SIDEBAR_ZH_CN: SidebarStrings = SidebarStrings {
     empty_workbench_hint: "点击左侧文件打开查看/编辑，或打开 Git Graph 查看提交图谱",
     open_git_graph: "打开 Git Graph",
     open_in_split: "右侧分屏打开",
+    repo_overview_title: "多仓状态总览",
+    repo_overview_search_placeholder: "筛选仓库名、路径或分支...",
+    repo_overview_filter_all: "全部",
+    repo_overview_filter_dirty: "有未提交更改",
+    repo_overview_filter_ahead_behind: "领先 / 落后",
+    repo_overview_refresh: "刷新",
+    repo_overview_root_badge: "根仓",
+    repo_overview_open_badge: "已打开",
+    repo_overview_clean_badge: "干净",
+    repo_overview_empty: "当前工作区未发现 Git 仓库",
+    repo_overview_no_match: "没有符合当前筛选条件的仓库",
+    repo_overview_footer_hint: "↑↓ 导航 · Enter 打开 Graph · Esc 关闭",
 };
 
 pub(super) const SIDEBAR_EN_US: SidebarStrings = SidebarStrings {
@@ -133,6 +165,18 @@ pub(super) const SIDEBAR_EN_US: SidebarStrings = SidebarStrings {
     empty_workbench_hint: "Select a file from the sidebar to view or edit, or open Git Graph to inspect commit history.",
     open_git_graph: "Open Git Graph",
     open_in_split: "Open in Split Pane",
+    repo_overview_title: "Multi-Repository Overview",
+    repo_overview_search_placeholder: "Filter by repo name, path, or branch...",
+    repo_overview_filter_all: "All",
+    repo_overview_filter_dirty: "Dirty",
+    repo_overview_filter_ahead_behind: "Ahead / Behind",
+    repo_overview_refresh: "Refresh",
+    repo_overview_root_badge: "Root",
+    repo_overview_open_badge: "Open",
+    repo_overview_clean_badge: "Clean",
+    repo_overview_empty: "No Git repositories discovered in the active workspace",
+    repo_overview_no_match: "No repositories match the current filter",
+    repo_overview_footer_hint: "↑↓ Navigate · Enter Open Graph · Esc Close",
 };
 
 pub(super) const STATUSBAR_ZH_CN: StatusbarStrings = StatusbarStrings {
@@ -140,7 +184,9 @@ pub(super) const STATUSBAR_ZH_CN: StatusbarStrings = StatusbarStrings {
     watcher_degraded: "监听已降级为 .git 元数据模式",
     git_graph_readonly: "Git Graph (只读)",
     document_utf8: "文档 · UTF-8",
+    revision_snapshot_readonly: "历史快照 · 只读",
     ready: "就绪",
+    live_file_missing_prefix: "工作区中不存在该文件：",
 };
 
 pub(super) const STATUSBAR_EN_US: StatusbarStrings = StatusbarStrings {
@@ -148,7 +194,9 @@ pub(super) const STATUSBAR_EN_US: StatusbarStrings = StatusbarStrings {
     watcher_degraded: "Watcher degraded to .git metadata mode",
     git_graph_readonly: "Git Graph (read-only)",
     document_utf8: "Document · UTF-8",
+    revision_snapshot_readonly: "Revision Snapshot · Read-only",
     ready: "Ready",
+    live_file_missing_prefix: "Workspace file no longer exists: ",
 };
 
 pub(super) const DIALOG_ZH_CN: DialogStrings = DialogStrings {
@@ -254,6 +302,8 @@ pub(super) fn assert_titlebar_non_empty(s: &TitlebarStrings, label: &str) {
             ("titlebar.toggle_graph", s.toggle_graph),
             ("titlebar.toggle_split", s.toggle_split),
             ("titlebar.quick_open", s.quick_open),
+            ("titlebar.command_palette", s.command_palette),
+            ("titlebar.repo_overview", s.repo_overview),
             ("titlebar.content_search", s.content_search),
             ("titlebar.settings", s.settings),
             ("titlebar.switch_theme", s.switch_theme),
@@ -276,6 +326,42 @@ pub(super) fn assert_sidebar_non_empty(s: &SidebarStrings, label: &str) {
             ("sidebar.empty_workbench_hint", s.empty_workbench_hint),
             ("sidebar.open_git_graph", s.open_git_graph),
             ("sidebar.open_in_split", s.open_in_split),
+            ("sidebar.repo_overview_title", s.repo_overview_title),
+            (
+                "sidebar.repo_overview_search_placeholder",
+                s.repo_overview_search_placeholder,
+            ),
+            (
+                "sidebar.repo_overview_filter_all",
+                s.repo_overview_filter_all,
+            ),
+            (
+                "sidebar.repo_overview_filter_dirty",
+                s.repo_overview_filter_dirty,
+            ),
+            (
+                "sidebar.repo_overview_filter_ahead_behind",
+                s.repo_overview_filter_ahead_behind,
+            ),
+            ("sidebar.repo_overview_refresh", s.repo_overview_refresh),
+            (
+                "sidebar.repo_overview_root_badge",
+                s.repo_overview_root_badge,
+            ),
+            (
+                "sidebar.repo_overview_open_badge",
+                s.repo_overview_open_badge,
+            ),
+            (
+                "sidebar.repo_overview_clean_badge",
+                s.repo_overview_clean_badge,
+            ),
+            ("sidebar.repo_overview_empty", s.repo_overview_empty),
+            ("sidebar.repo_overview_no_match", s.repo_overview_no_match),
+            (
+                "sidebar.repo_overview_footer_hint",
+                s.repo_overview_footer_hint,
+            ),
         ],
         label,
     );
@@ -289,7 +375,15 @@ pub(super) fn assert_statusbar_non_empty(s: &StatusbarStrings, label: &str) {
             ("statusbar.watcher_degraded", s.watcher_degraded),
             ("statusbar.git_graph_readonly", s.git_graph_readonly),
             ("statusbar.document_utf8", s.document_utf8),
+            (
+                "statusbar.revision_snapshot_readonly",
+                s.revision_snapshot_readonly,
+            ),
             ("statusbar.ready", s.ready),
+            (
+                "statusbar.live_file_missing_prefix",
+                s.live_file_missing_prefix,
+            ),
         ],
         label,
     );

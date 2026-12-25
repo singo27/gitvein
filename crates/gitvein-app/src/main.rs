@@ -386,8 +386,7 @@ fn main() {
             titlebar: Some(TitlebarOptions {
                 title: Some("GitVein".into()),
                 appears_transparent: true,
-                traffic_light_position: cfg!(target_os = "macos")
-                    .then(|| point(px(12.0), px(9.0))),
+                traffic_light_position: cfg!(target_os = "macos").then(|| point(px(12.0), px(9.0))),
             }),
             window_decorations: Some(WindowDecorations::Client),
             app_id: Some("gitvein".to_string()),
@@ -412,11 +411,7 @@ fn main() {
                     }
                     let wb_for_close = workbench.clone();
                     window.on_window_should_close(cx, move |window, cx| {
-                        gitvein_ui::workbench::handle_window_should_close(
-                            &wb_for_close,
-                            window,
-                            cx,
-                        )
+                        gitvein_ui::workbench::handle_window_should_close(&wb_for_close, window, cx)
                     });
                     cx.new(|cx| Root::new(workbench, window, cx))
                 })
@@ -435,16 +430,10 @@ fn main() {
             };
 
             if initial_targets.iter().any(|p| p.is_file()) || initial_targets.len() > 1 {
-                let _ = window_handle.update(cx, |_root, _window, _cx| {
-                    // Wave 2 hook: once `ui-refactor` merges and
-                    // `WorkbenchWindow::open_external_targets(paths, window, cx)` exists,
-                    // forward cold-start file/multi-target CLI paths here:
-                    // `workbench.update(cx, |wb, cx| wb.open_external_targets(initial_targets, window, cx));`
-                    let _ = &workbench;
-                    info!(
-                        paths = ?initial_targets,
-                        "cold-start CLI targets ready (Wave 2 hook pending WorkbenchWindow::open_external_targets)"
-                    );
+                let _ = window_handle.update(cx, |_root, window, cx| {
+                    workbench.update(cx, |wb, cx| {
+                        wb.open_external_targets(initial_targets, window, cx);
+                    });
                 });
             }
 
@@ -456,16 +445,12 @@ fn main() {
                             window.activate_window();
                         }
 
-                        // Wave 2 hook: once `ui-refactor` merges and
-                        // `WorkbenchWindow::open_external_targets(paths, window, cx)` exists,
-                        // invoke:
-                        // `workbench.update(cx, |wb, cx| wb.open_external_targets(request.paths.clone(), window, cx));`
-                        let _ = &workbench;
-                        info!(
-                            paths = ?request.paths,
-                            focus = request.focus,
-                            "received IPC open request (window activated; Wave 2 hook pending WorkbenchWindow::open_external_targets)"
-                        );
+                        if !request.paths.is_empty() {
+                            let paths = request.paths.clone();
+                            workbench.update(cx, |wb, cx| {
+                                wb.open_external_targets(paths, window, cx);
+                            });
+                        }
                     });
 
                     if let Err(err) = update_res {

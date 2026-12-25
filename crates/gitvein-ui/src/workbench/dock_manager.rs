@@ -19,11 +19,19 @@ use crate::editor::DocumentView;
 use crate::git_graph::GitGraphView;
 use crate::workbench::save_prompt::DirtyDocSummary;
 
-/// Canonical identity of a registered dock panel (enforces single-instance per repo / file).
+/// Canonical identity of a registered dock panel (enforces single-instance per repo / file / revision).
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(super) struct RevisionSnapshotKey {
+    pub repo_id: RepoId,
+    pub revision: String,
+    pub rel_path: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(super) enum PanelKey {
     GitGraph(RepoId),
     Document(PathBuf),
+    RevisionSnapshot(RevisionSnapshotKey),
 }
 
 /// Pure, GPUI-free panel registry index for lookup, deduplication, and unit testing.
@@ -32,6 +40,7 @@ pub(super) struct PanelRegistryIndex {
     by_id: HashMap<PanelId, PanelKey>,
     by_repo: HashMap<RepoId, PanelId>,
     by_path: HashMap<PathBuf, PanelId>,
+    by_revision: HashMap<RevisionSnapshotKey, PanelId>,
     active_panel: Option<PanelId>,
     order: Vec<PanelId>,
 }
@@ -52,6 +61,14 @@ impl PanelRegistryIndex {
             }
             PanelKey::Document(path) => {
                 if let Some(prev_id) = self.by_path.insert(path.clone(), id) {
+                    if prev_id != id {
+                        self.by_id.remove(&prev_id);
+                        self.order.retain(|p| *p != prev_id);
+                    }
+                }
+            }
+            PanelKey::RevisionSnapshot(rev_key) => {
+                if let Some(prev_id) = self.by_revision.insert(rev_key.clone(), id) {
                     if prev_id != id {
                         self.by_id.remove(&prev_id);
                         self.order.retain(|p| *p != prev_id);
@@ -94,6 +111,7 @@ impl PanelRegistryIndex {
         self.by_id.clear();
         self.by_repo.clear();
         self.by_path.clear();
+        self.by_revision.clear();
         self.active_panel = None;
         self.order.clear();
     }
@@ -104,6 +122,10 @@ impl PanelRegistryIndex {
 
     pub(super) fn id_for_path(&self, canonical_path: &Path) -> Option<PanelId> {
         self.by_path.get(canonical_path).copied()
+    }
+
+    pub(super) fn id_for_revision(&self, key: &RevisionSnapshotKey) -> Option<PanelId> {
+        self.by_revision.get(key).copied()
     }
 
     pub(super) fn active_panel(&self) -> Option<PanelId> {
@@ -148,7 +170,7 @@ impl PanelRegistryIndex {
                     };
                     Some((*pid, doc_path.clone(), relocated))
                 }
-                PanelKey::GitGraph(_) => None,
+                PanelKey::GitGraph(_) | PanelKey::RevisionSnapshot(_) => None,
             })
             .collect();
 
@@ -183,6 +205,11 @@ impl PanelRegistryIndex {
                     self.by_path.remove(path);
                 }
             }
+            PanelKey::RevisionSnapshot(rev_key) => {
+                if self.by_revision.get(rev_key) == Some(&id) {
+                    self.by_revision.remove(rev_key);
+                }
+            }
         }
     }
 }
@@ -201,6 +228,13 @@ pub(super) enum PanelEntry {
         view: Entity<DocumentView>,
         _subs: Vec<Subscription>,
     },
+    RevisionSnapshot {
+        key: RevisionSnapshotKey,
+        live_path: PathBuf,
+        title: String,
+        view: Entity<DocumentView>,
+        _subs: Vec<Subscription>,
+    },
 }
 
 impl PanelEntry {
@@ -211,25 +245,26 @@ impl PanelEntry {
     pub(super) fn graph_repo_id(&self) -> Option<&RepoId> {
         match self {
             Self::GitGraph { repo_id, .. } => Some(repo_id),
-            Self::Document { .. } => None,
+            Self::Document { .. } | Self::RevisionSnapshot { .. } => None,
         }
     }
 
     pub(super) fn doc_path(&self) -> Option<&Path> {
         match self {
             Self::Document { canonical_path, .. } => Some(canonical_path.as_path()),
-            Self::GitGraph { .. } => None,
+            Self::GitGraph { .. } | Self::RevisionSnapshot { .. } => None,
         }
     }
 
-    pub(super) fn to_persisted(&self) -> PersistedTab {
+    pub(super) fn to_persisted(&self) -> Option<PersistedTab> {
         match self {
-            Self::GitGraph { repo_id, .. } => PersistedTab::GitGraph {
+            Self::GitGraph { repo_id, .. } => Some(PersistedTab::GitGraph {
                 repo_id: repo_id.0.clone(),
-            },
-            Self::Document { canonical_path, .. } => PersistedTab::Document {
+            }),
+            Self::Document { canonical_path, .. } => Some(PersistedTab::Document {
                 path: canonical_path.clone(),
-            },
+            }),
+            Self::RevisionSnapshot { .. } => None,
         }
     }
 }
@@ -603,6 +638,41 @@ impl DockManager {
         self.index.id_for_path(canonical_path)
     }
 
+    pub(super) fn panel_id_for_revision(&self, key: &RevisionSnapshotKey) -> Option<PanelId> {
+        self.index.id_for_revision(key)
+    }
+
+    /// Opens or focuses a deduplicated read-only revision snapshot tab (excluded from `state.json`).
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn open_revision_snapshot(
+        &mut self,
+        key: RevisionSnapshotKey,
+        live_path: PathBuf,
+        title: String,
+        view: Entity<DocumentView>,
+        subs: Vec<Subscription>,
+        split_right: bool,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> PanelId {
+        if let Some(existing) = self.index.id_for_revision(&key) {
+            self.select_panel(existing, window, cx);
+            return existing;
+        }
+        self.insert_panel(
+            PanelEntry::RevisionSnapshot {
+                key,
+                live_path,
+                title,
+                view,
+                _subs: subs,
+            },
+            split_right,
+            window,
+            cx,
+        )
+    }
+
     pub(super) fn entry(&self, id: PanelId) -> Option<&PanelEntry> {
         self.entries.get(&id)
     }
@@ -617,6 +687,7 @@ impl DockManager {
             PanelEntry::Document { canonical_path, .. } => {
                 PanelKey::Document(canonical_path.clone())
             }
+            PanelEntry::RevisionSnapshot { key, .. } => PanelKey::RevisionSnapshot(key.clone()),
         };
         self.index.register(id, key);
         self.entries.insert(id, entry);
@@ -647,7 +718,7 @@ impl DockManager {
                     let handle = view.read(cx).focus_handle(cx);
                     window.focus(&handle, cx);
                 }
-                PanelEntry::Document { view, .. } => {
+                PanelEntry::Document { view, .. } | PanelEntry::RevisionSnapshot { view, .. } => {
                     let handle = view.read(cx).focus_handle(cx);
                     window.focus(&handle, cx);
                 }
@@ -668,7 +739,7 @@ impl DockManager {
             PanelEntry::GitGraph { view, .. } => {
                 (PanelId::from(view.entity_id()), panel_handle(view.clone()))
             }
-            PanelEntry::Document { view, .. } => {
+            PanelEntry::Document { view, .. } | PanelEntry::RevisionSnapshot { view, .. } => {
                 (PanelId::from(view.entity_id()), panel_handle(view.clone()))
             }
         };
@@ -916,7 +987,7 @@ impl DockManager {
                     area.remove_panel(view, window, cx);
                 });
             }
-            PanelEntry::Document { view, .. } => {
+            PanelEntry::Document { view, .. } | PanelEntry::RevisionSnapshot { view, .. } => {
                 self.dock_area.update(cx, |area, cx| {
                     area.remove_panel(view, window, cx);
                 });
@@ -1037,7 +1108,8 @@ impl DockManager {
                     PanelEntry::GitGraph { view, .. } => {
                         view.read(cx).focus_handle(cx).contains_focused(window, cx)
                     }
-                    PanelEntry::Document { view, .. } => {
+                    PanelEntry::Document { view, .. }
+                    | PanelEntry::RevisionSnapshot { view, .. } => {
                         view.read(cx).focus_handle(cx).contains_focused(window, cx)
                     }
                 };
@@ -1082,9 +1154,12 @@ impl DockManager {
             .collect()
     }
 
-    /// Dumps the live `DockAreaState` for JSON persistence in `state.json`.
+    /// Dumps the live `DockAreaState` for JSON persistence in `state.json`,
+    /// excluding ephemeral read-only revision snapshot tabs.
     pub(super) fn dump_state(&self, cx: &App) -> DockAreaState {
-        self.dock_area.read(cx).dump(cx)
+        let mut state = self.dock_area.read(cx).dump(cx);
+        strip_non_persisted_panel_states(&mut state.center);
+        state
     }
 
     /// Collects flat `PersistedTab`s in layout order for backward-compatible `left_tabs` persistence.
@@ -1092,12 +1167,54 @@ impl DockManager {
         let mut out = Vec::new();
         for (_, panels, _) in self.all_tabs_groups(cx) {
             for pid in panels {
-                if let Some(entry) = self.entries.get(&pid) {
-                    out.push(entry.to_persisted());
+                if let Some(tab) = self.entries.get(&pid).and_then(PanelEntry::to_persisted) {
+                    out.push(tab);
                 }
             }
         }
         out
+    }
+}
+
+/// Recursively strips ephemeral `"RevisionSnapshot"` leaves from a serialized `PanelState` tree
+/// so read-only historical revision tabs are never persisted to `state.json`.
+pub(super) fn strip_non_persisted_panel_states(node: &mut PanelState) -> bool {
+    match &mut node.info {
+        PanelInfo::Panel(_) => node.panel_name != "RevisionSnapshot",
+        PanelInfo::Tabs { active_index } => {
+            let mut kept = Vec::with_capacity(node.children.len());
+            let mut adjusted_active = *active_index;
+            for (ix, mut child) in node.children.drain(..).enumerate() {
+                if strip_non_persisted_panel_states(&mut child) {
+                    kept.push(child);
+                } else if ix < *active_index {
+                    adjusted_active = adjusted_active.saturating_sub(1);
+                }
+            }
+            node.children = kept;
+            if node.children.is_empty() {
+                *active_index = 0;
+                false
+            } else {
+                *active_index = adjusted_active.min(node.children.len() - 1);
+                true
+            }
+        }
+        PanelInfo::Stack { sizes, .. } => {
+            let mut kept_children = Vec::with_capacity(node.children.len());
+            let mut kept_sizes = Vec::with_capacity(sizes.len());
+            for (ix, mut child) in node.children.drain(..).enumerate() {
+                if strip_non_persisted_panel_states(&mut child) {
+                    kept_children.push(child);
+                    if let Some(sz) = sizes.get(ix).copied() {
+                        kept_sizes.push(sz);
+                    }
+                }
+            }
+            node.children = kept_children;
+            *sizes = kept_sizes;
+            !node.children.is_empty()
+        }
     }
 }
 
@@ -1358,5 +1475,85 @@ mod tests {
                 ],
             }
         );
+    }
+
+    #[test]
+    fn panel_registry_index_deduplicates_revision_snapshots_independently_of_live_docs() {
+        let mut idx = PanelRegistryIndex::default();
+        let live_id = PanelId::from_u64(100);
+        let rev_a_id = PanelId::from_u64(101);
+        let rev_a_dup = PanelId::from_u64(102);
+        let rev_b_id = PanelId::from_u64(103);
+
+        let live_path = PathBuf::from("/ws/src/main.rs");
+        let key_a = RevisionSnapshotKey {
+            repo_id: RepoId("r1".into()),
+            revision: "abc1234".into(),
+            rel_path: "src/main.rs".into(),
+        };
+        let key_b = RevisionSnapshotKey {
+            repo_id: RepoId("r1".into()),
+            revision: "def5678".into(),
+            rel_path: "src/main.rs".into(),
+        };
+
+        idx.register(live_id, PanelKey::Document(live_path.clone()));
+        idx.register(rev_a_id, PanelKey::RevisionSnapshot(key_a.clone()));
+        idx.register(rev_b_id, PanelKey::RevisionSnapshot(key_b.clone()));
+
+        assert_eq!(idx.id_for_path(&live_path), Some(live_id));
+        assert_eq!(idx.id_for_revision(&key_a), Some(rev_a_id));
+        assert_eq!(idx.id_for_revision(&key_b), Some(rev_b_id));
+        assert_eq!(idx.len(), 3);
+
+        // Re-registering same revision key replaces previous panel id without touching live doc
+        idx.register(rev_a_dup, PanelKey::RevisionSnapshot(key_a.clone()));
+        assert_eq!(idx.id_for_revision(&key_a), Some(rev_a_dup));
+        assert_eq!(idx.id_for_path(&live_path), Some(live_id));
+        assert_eq!(idx.len(), 3);
+
+        // Removing revision snapshot does not remove live document
+        idx.remove(rev_a_dup);
+        assert_eq!(idx.id_for_revision(&key_a), None);
+        assert_eq!(idx.id_for_path(&live_path), Some(live_id));
+        assert_eq!(idx.len(), 2);
+    }
+
+    #[test]
+    fn strip_non_persisted_panel_states_excludes_revision_snapshots() {
+        let mut left_tabs = PanelState::new("TabPanel");
+        left_tabs.info = PanelInfo::tabs(1);
+        left_tabs.add_child(PanelState {
+            panel_name: "RevisionSnapshot".into(),
+            children: vec![],
+            info: PanelInfo::panel(serde_json::json!({})),
+        });
+        left_tabs.add_child(PanelState {
+            panel_name: "DocumentView".into(),
+            children: vec![],
+            info: PanelInfo::panel(serde_json::json!({ "path": "/ws/a.rs" })),
+        });
+
+        let mut right_only_snap = PanelState::new("TabPanel");
+        right_only_snap.info = PanelInfo::tabs(0);
+        right_only_snap.add_child(PanelState {
+            panel_name: "RevisionSnapshot".into(),
+            children: vec![],
+            info: PanelInfo::panel(serde_json::json!({})),
+        });
+
+        let mut center = PanelState::new("StackPanel");
+        center.info = PanelInfo::stack(vec![px(500.0), px(400.0)], Axis::Horizontal);
+        center.add_child(left_tabs);
+        center.add_child(right_only_snap);
+
+        assert!(strip_non_persisted_panel_states(&mut center));
+        assert_eq!(center.children.len(), 1);
+        assert_eq!(center.children[0].children.len(), 1);
+        assert_eq!(center.children[0].children[0].panel_name, "DocumentView");
+        assert!(matches!(
+            center.children[0].info,
+            PanelInfo::Tabs { active_index: 0 }
+        ));
     }
 }
