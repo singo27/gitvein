@@ -4,7 +4,7 @@ use gitvein_config::{
     DEFAULT_UI_SCALE, Locale, MAX_UI_SCALE, MIN_UI_SCALE, ThemeMode, ThemePreset, UiConfig,
     UiDensity,
 };
-use gpui::{App, Hsla, SharedString, Window, point, px, rgb};
+use gpui::{App, Hsla, SharedString, Window, px, rgb};
 use gpui_component::{Theme, ThemeMode as ComponentThemeMode};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -576,9 +576,10 @@ pub fn apply_appearance(
 
     if let Some(win) = window.as_deref_mut() {
         win.set_rem_size(px(settings.rem_px()));
-        if cfg!(target_os = "macos") {
+        #[cfg(target_os = "macos")]
+        {
             let y = ((settings.titlebar_height() - 14.0) * 0.5).max(6.0);
-            win.set_traffic_light_position(point(px(12.0), px(y)));
+            win.set_traffic_light_position(gpui::point(px(12.0), px(y)));
         }
     }
 

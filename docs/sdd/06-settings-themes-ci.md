@@ -106,7 +106,7 @@ pub struct UiConfig {
 - `scripts/package-windows.ps1`：构建便携 `.zip`。
 
 ### 4.2 GitHub Actions 工作流
-- `.github/workflows/ci.yml`（Push `main` / PR）：在 `ubuntu-22.04`、`macos-14`、`windows-latest` 上运行 `cargo test --workspace` 与 `cargo clippy --workspace --all-targets -- -D warnings`，配合 `Swatinem/rust-cache@v2`。
+- `.github/workflows/ci.yml`（Push `main` / PR）：在 `ubuntu-22.04`、`macos-15`、`windows-latest` 上运行 `cargo test --workspace` 与 `cargo clippy --workspace --all-targets -- -D warnings`，配合 `Swatinem/rust-cache@v2`。
 - `.github/workflows/release.yml`（Tag `v*` / `workflow_dispatch`）：并行构建 macOS ARM64 `.dmg`、macOS x86_64 `.dmg`（均 ad-hoc 签名）、Linux x86_64 `.tar.gz`/`.deb`、Windows x86_64 `.zip`，汇总生成 `SHA256SUMS.txt` 并发布 GitHub Release（附带 macOS ad-hoc 首次打开指引）。
 
 ---
