@@ -18,30 +18,42 @@ use std::sync::atomic::AtomicU64;
 use std::time::Duration;
 
 use gitvein_config::{
-    AppConfig, AppSessionState, DEFAULT_UI_SCALE, MAX_UI_SCALE, MIN_UI_SCALE, ResolvedRoot,
-    ThemeMode, UI_SCALE_STEP, WorkspaceConfig, shorten_home_path,
+    AppConfig, AppSessionState, DEFAULT_UI_SCALE, InspectorPos, MAX_UI_SCALE, MIN_UI_SCALE,
+    ResolvedRoot, ThemeMode, UI_SCALE_STEP, WorkspaceConfig, shorten_home_path,
 };
 use gitvein_git::{GitService, RepoSummary};
 use gitvein_search::IndexedFile;
 use gitvein_workspace::{
-    FileTreeNode, RepoId, WatchMode, WorkspaceDiscovery, WorkspaceWatcher, resolve_repo_for_path,
+    FileTreeNode, RepoId, WatchMode, WorkspaceDiscovery, WorkspaceWatcher,
+    fs_ops::{
+        DeleteMode, FsOpError, create_dir_safe, create_file_safe, delete_entry_safe,
+        rename_entry_safe,
+    },
+    resolve_repo_for_path,
+    tree::{load_children, refresh_dir_node},
 };
 use gpui::{
-    App, AppContext as _, Axis, Context, Entity, FocusHandle, Focusable, InteractiveElement as _,
-    IntoElement, MouseMoveEvent, ParentElement as _, PathPromptOptions, Render,
-    StatefulInteractiveElement as _, Styled, Subscription, Task, UniformListScrollHandle, Window,
-    div, prelude::FluentBuilder as _, px, rgb,
+    App, AppContext as _, Axis, ClipboardItem, Context, Entity, FocusHandle, Focusable,
+    InteractiveElement as _, IntoElement, MouseMoveEvent, ParentElement as _, PathPromptOptions,
+    Pixels, Point, Render, StatefulInteractiveElement as _, Styled, Subscription, Task,
+    UniformListScrollHandle, Window, div, point, prelude::FluentBuilder as _, px, rgb,
 };
 use gpui_component::dock::{DockEvent, DockLayout, PanelId, panel_handle};
+use gpui_component::menu::{PopupMenu, PopupMenuItem, ShowContextMenu};
 use gpui_component::{h_resizable, resizable_panel};
 use tracing::info;
 
+use crate::context_menu::{
+    ContextMenuHost, ContextMenuOwner, ContextTarget, TabCloseScope, plan_tab_batch_close,
+};
 use crate::editor::{DocumentCloseRequest, DocumentEvent, DocumentSaveResult, DocumentView};
 use crate::git_graph::{GitGraphCloseRequest, GitGraphEvent, GitGraphView, RepoOption};
 use crate::i18n::{UiLocale, strings};
 use crate::linux_window::WindowFrame;
 use crate::search::{ContentSearchEvent, ContentSearchView, QuickOpenEvent, QuickOpenModal};
-use crate::settings::{SettingsEvent, SettingsModal, SettingsSection};
+use crate::settings::{
+    SettingsEvent, SettingsModal, SettingsPathContextMenuRequest, SettingsSection,
+};
 use crate::theme::{AppearanceSettings, GitVeinColors, apply_appearance};
 use crate::{
     CloseActiveTab, DismissOverlay, FindInDocument, FocusGraphFilter, OpenContentSearch,
@@ -52,7 +64,13 @@ use crate::{
 };
 
 use dock_manager::{DockManager, PanelEntry, RestoredLayoutNode, RestoredPanelSpec};
-use file_tree::{FlatTreeRow, flatten_tree_rows};
+use file_tree::{
+    FlatTreeRow, expand_dir_path_in_tree, find_owning_root, flatten_tree_rows, is_markdown_path,
+    merge_refreshed_tree_preserving_live_state, relative_path_slash,
+};
+use fs_dialog::{
+    FsDeleteMode, FsDialogEvent, FsDialogState, FsDialogView, FsDirtyDocNotice, FsEntryKind,
+};
 use save_prompt::{DirtyDocSummary, PendingDirtyAction, SaveProgressOutcome, SavePromptState};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -100,9 +118,13 @@ pub struct WorkbenchWindow {
     quick_open: Option<Entity<QuickOpenModal>>,
     _quick_open_sub: Option<Subscription>,
     settings_modal: Option<Entity<SettingsModal>>,
-    _settings_sub: Option<Subscription>,
+    _settings_subs: Vec<Subscription>,
+    fs_dialog: Option<Entity<FsDialogView>>,
+    _fs_dialog_sub: Option<Subscription>,
+    context_menu: ContextMenuHost,
 
     save_prompt: Option<SavePromptState>,
+    pending_batch_close: Option<Vec<PanelId>>,
     pending_config_change: Option<(AppConfig, bool, Option<String>)>,
     force_close_window: bool,
 
@@ -128,6 +150,12 @@ pub struct WorkbenchWindow {
 impl Focusable for WorkbenchWindow {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus_handle.clone()
+    }
+}
+
+impl ContextMenuOwner for WorkbenchWindow {
+    fn context_menu_host_mut(&mut self) -> &mut ContextMenuHost {
+        &mut self.context_menu
     }
 }
 
@@ -231,8 +259,12 @@ impl WorkbenchWindow {
             quick_open: None,
             _quick_open_sub: None,
             settings_modal: None,
-            _settings_sub: None,
+            _settings_subs: Vec::new(),
+            fs_dialog: None,
+            _fs_dialog_sub: None,
+            context_menu: ContextMenuHost::new(),
             save_prompt: None,
+            pending_batch_close: None,
             pending_config_change: None,
             force_close_window: false,
             pending_config_save: None,
@@ -878,6 +910,8 @@ impl WorkbenchWindow {
             });
 
         if let Some(summary) = dirty_doc {
+            self.dismiss_context_menu(window, cx);
+            self.pending_batch_close = None;
             self.save_prompt = SavePromptState::new(
                 PendingDirtyAction::CloseDocument {
                     path: summary.path.clone(),
@@ -887,6 +921,63 @@ impl WorkbenchWindow {
             cx.notify();
         } else {
             self.close_document_unchecked(&path, window, cx);
+        }
+    }
+
+    pub(super) fn request_batch_close_tabs(
+        &mut self,
+        anchor: PanelId,
+        scope: TabCloseScope,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let items = self.dock.tab_items_in_group_containing(anchor, cx);
+        let plan = plan_tab_batch_close(&items, &anchor, scope);
+        if plan.is_empty() {
+            return;
+        }
+
+        if !plan.has_dirty() {
+            for pid in plan.targets {
+                self.dock.remove_panel(pid, window, cx);
+            }
+            self.sync_watcher_open_files();
+            cx.notify();
+            return;
+        }
+
+        let dirty_summaries: Vec<DirtyDocSummary> = plan
+            .dirty_targets
+            .iter()
+            .filter_map(|pid| match self.dock.entry(*pid) {
+                Some(PanelEntry::Document {
+                    canonical_path,
+                    title,
+                    ..
+                }) => Some(DirtyDocSummary {
+                    path: canonical_path.clone(),
+                    title: title.clone(),
+                }),
+                _ => None,
+            })
+            .collect();
+
+        if let Some(first_dirty) = dirty_summaries.first() {
+            self.dismiss_context_menu(window, cx);
+            self.pending_batch_close = Some(plan.targets);
+            self.save_prompt = SavePromptState::new(
+                PendingDirtyAction::CloseDocument {
+                    path: first_dirty.path.clone(),
+                },
+                dirty_summaries,
+            );
+            cx.notify();
+        } else {
+            for pid in plan.targets {
+                self.dock.remove_panel(pid, window, cx);
+            }
+            self.sync_watcher_open_files();
+            cx.notify();
         }
     }
 
@@ -915,6 +1006,7 @@ impl WorkbenchWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.dismiss_context_menu(window, cx);
         if self.active_workspace_id == ws_id {
             return;
         }
@@ -925,6 +1017,7 @@ impl WorkbenchWindow {
             },
             dirty_docs,
         ) {
+            self.pending_batch_close = None;
             self.save_prompt = Some(prompt);
             cx.notify();
         } else {
@@ -940,6 +1033,7 @@ impl WorkbenchWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
+        self.dismiss_context_menu(window, cx);
         if self.force_close_window {
             self.persist_current_workspace_session(window, cx);
             return true;
@@ -947,9 +1041,12 @@ impl WorkbenchWindow {
         let dirty_docs = self.dock.dirty_documents(cx);
         if let Some(prompt) = SavePromptState::new(PendingDirtyAction::CloseWindow, dirty_docs) {
             self.settings_modal = None;
-            self._settings_sub = None;
+            self._settings_subs.clear();
             self.quick_open = None;
             self._quick_open_sub = None;
+            self.fs_dialog = None;
+            self._fs_dialog_sub = None;
+            self.pending_batch_close = None;
             self.save_prompt = Some(prompt);
             cx.notify();
             false
@@ -978,6 +1075,7 @@ impl WorkbenchWindow {
         };
 
         if leaving_active_ws {
+            self.dismiss_context_menu(window, cx);
             let dirty_docs = self.dock.dirty_documents(cx);
             if let Some(prompt) =
                 SavePromptState::new(PendingDirtyAction::ApplyPendingConfig, dirty_docs)
@@ -985,7 +1083,8 @@ impl WorkbenchWindow {
                 self.pending_config_change =
                     Some((new_cfg, reload_active_workspace, activate_workspace_id));
                 self.settings_modal = None;
-                self._settings_sub = None;
+                self._settings_subs.clear();
+                self.pending_batch_close = None;
                 self.save_prompt = Some(prompt);
                 cx.notify();
                 return;
@@ -1003,6 +1102,7 @@ impl WorkbenchWindow {
 
     pub(super) fn cancel_save_prompt(&mut self, cx: &mut Context<Self>) {
         self.save_prompt = None;
+        self.pending_batch_close = None;
         self.pending_config_change = None;
         cx.notify();
     }
@@ -1072,6 +1172,7 @@ impl WorkbenchWindow {
             }
             SaveProgressOutcome::Failed { failed_path } => {
                 self.save_prompt = None;
+                self.pending_batch_close = None;
                 self.pending_config_change = None;
                 let file_name = failed_path
                     .file_name()
@@ -1094,9 +1195,18 @@ impl WorkbenchWindow {
     ) {
         match action {
             PendingDirtyAction::CloseDocument { path } => {
-                self.close_document_unchecked(&path, window, cx);
+                if let Some(batch) = self.pending_batch_close.take() {
+                    for pid in batch {
+                        self.dock.remove_panel(pid, window, cx);
+                    }
+                    self.sync_watcher_open_files();
+                    cx.notify();
+                } else {
+                    self.close_document_unchecked(&path, window, cx);
+                }
             }
             PendingDirtyAction::SwitchWorkspace { workspace_id } => {
+                self.dismiss_context_menu(window, cx);
                 self.perform_switch_workspace(workspace_id, window, cx);
             }
             PendingDirtyAction::CloseWindow => {
@@ -1105,6 +1215,7 @@ impl WorkbenchWindow {
                 window.remove_window();
             }
             PendingDirtyAction::ApplyPendingConfig => {
+                self.dismiss_context_menu(window, cx);
                 if let Some((cfg, reload, activate)) = self.pending_config_change.take() {
                     self.apply_and_save_config(cfg, reload, activate, window, cx);
                 }
@@ -1184,7 +1295,10 @@ impl WorkbenchWindow {
             }
         }
         if let Some(modal) = &self.settings_modal {
-            modal.update(cx, |m, cx| m.set_appearance(app, cx));
+            modal.update(cx, |m, cx| m.set_appearance(app.clone(), cx));
+        }
+        if let Some(dlg) = &self.fs_dialog {
+            dlg.update(cx, |d, cx| d.set_appearance(app, cx));
         }
         cx.notify();
     }
@@ -1195,6 +1309,7 @@ impl WorkbenchWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.dismiss_context_menu(window, cx);
         self.quick_open = None;
         self._quick_open_sub = None;
         let cfg = self.config.clone();
@@ -1219,8 +1334,9 @@ impl WorkbenchWindow {
                 );
             }
             SettingsEvent::OpenRawConfig => {
+                wb.dismiss_context_menu(window, cx);
                 wb.settings_modal = None;
-                wb._settings_sub = None;
+                wb._settings_subs.clear();
                 let p = wb.canonical_config_path.clone();
                 wb.open_document(p, false, true, None, window, cx);
             }
@@ -1228,15 +1344,88 @@ impl WorkbenchWindow {
                 wb.hot_reload_config(window, cx);
             }
             SettingsEvent::Close => {
+                wb.dismiss_context_menu(window, cx);
                 wb.settings_modal = None;
-                wb._settings_sub = None;
+                wb._settings_subs.clear();
                 window.focus(&wb.focus_handle, cx);
                 cx.notify();
             }
         });
+        let path_ctx_sub = cx.subscribe_in(
+            &modal,
+            window,
+            |wb, _, req: &SettingsPathContextMenuRequest, window, cx| {
+                wb.open_settings_path_context_menu(req.clone(), window, cx);
+            },
+        );
         self.settings_modal = Some(modal);
-        self._settings_sub = Some(sub);
+        self._settings_subs = vec![sub, path_ctx_sub];
         cx.notify();
+    }
+
+    pub(super) fn open_settings_for_workspace(
+        &mut self,
+        workspace_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_settings(SettingsSection::Workspaces, window, cx);
+        if let Some(modal) = &self.settings_modal {
+            modal.update(cx, |m, cx| {
+                m.select_workspace_by_id(&workspace_id, window, cx);
+            });
+        }
+    }
+
+    pub(super) fn prompt_import_code_workspace(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let prompt_title = match self.appearance.locale {
+            UiLocale::ZhCn => "选择 VS Code .code-workspace 文件",
+            UiLocale::EnUs => "Select VS Code .code-workspace File",
+        };
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(prompt_title.into()),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await {
+                if let Some(path) = paths.into_iter().next() {
+                    let _ = this.update_in(cx, |wb, window, cx| {
+                        let mut new_cfg = wb.config.clone();
+                        let existing: HashSet<String> =
+                            new_cfg.workspaces.iter().map(|w| w.id.clone()).collect();
+                        let name = path
+                            .file_stem()
+                            .map(|n| n.to_string_lossy().into_owned())
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or_else(|| "Code Workspace".to_string());
+                        let id = WorkspaceConfig::unique_id(&name, &existing);
+                        new_cfg.workspaces.push(WorkspaceConfig {
+                            id: id.clone(),
+                            name,
+                            short_label: None,
+                            roots: Vec::new(),
+                            code_workspace: Some(shorten_home_path(&path)),
+                            max_depth: None,
+                            exclude_dirs: Vec::new(),
+                            ephemeral: false,
+                        });
+                        wb.request_apply_config_from_settings(new_cfg, true, Some(id), window, cx);
+                        let msg = match wb.appearance.locale {
+                            UiLocale::ZhCn => "已导入 .code-workspace 并保存至 config.toml",
+                            UiLocale::EnUs => "Imported .code-workspace and saved to config.toml",
+                        };
+                        wb.show_toast(msg, window, cx);
+                    });
+                }
+            }
+        })
+        .detach();
     }
 
     pub(super) fn prompt_quick_add_workspace(
@@ -1296,6 +1485,7 @@ impl WorkbenchWindow {
     }
 
     fn open_quick_open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.dismiss_context_menu(window, cx);
         let files = self
             .active_runtime()
             .map(|rt| Arc::clone(&rt.file_index))
@@ -1325,6 +1515,1029 @@ impl WorkbenchWindow {
         self.search_view
             .update(cx, |sv, cx| sv.focus_query(window, cx));
         cx.notify();
+    }
+
+    pub(super) fn open_content_search_in_dir(
+        &mut self,
+        include_glob: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.sidebar_open = true;
+        self.sidebar_mode = SidebarMode::ContentSearch;
+        // INTEGRATION(Phase 3): once `editor-search-ui` lands `ContentSearchView::set_include_filter`,
+        // call `self.search_view.update(cx, |sv, cx| sv.set_include_filter(include_glob, window, cx))` here.
+        let _ = include_glob;
+        self.search_view
+            .update(cx, |sv, cx| sv.focus_query(window, cx));
+        cx.notify();
+    }
+
+    pub(super) fn open_document_markdown_mode(
+        &mut self,
+        path: PathBuf,
+        edit_mode: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_document(path, false, edit_mode, None, window, cx);
+    }
+
+    pub(super) fn open_file_git_history(
+        &mut self,
+        repo_id: RepoId,
+        rel_path: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_repo_graph(repo_id, false, window, cx);
+        // INTEGRATION(Phase 3): forward `rel_path` to `GitGraphView`'s file-history path filter.
+        let label = strings(self.appearance.locale).git_graph.file_history;
+        self.show_toast(format!("{label}: {rel_path}"), window, cx);
+    }
+
+    /* ---------- Unified Context Menu Host & Dock Tab Menus (SDD-08) ---------- */
+
+    pub(super) fn dismiss_context_menu(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        self.context_menu.dismiss_in(window, cx)
+    }
+
+    pub(super) fn open_context_menu<F>(
+        &mut self,
+        position: Point<Pixels>,
+        target: ContextTarget,
+        builder: F,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) where
+        F: FnOnce(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu,
+    {
+        self.context_menu
+            .open_at(position, target, builder, window, cx);
+    }
+
+    pub(super) fn open_doc_tab_context_menu(
+        &mut self,
+        path: PathBuf,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(pid) = self.dock.panel_id_for_path(&path) else {
+            return;
+        };
+        let (canonical_path, is_dirty, is_markdown, doc_repo_id) = match self.dock.entry(pid) {
+            Some(PanelEntry::Document {
+                canonical_path,
+                view,
+                ..
+            }) => {
+                let doc = view.read(cx);
+                (
+                    canonical_path.clone(),
+                    doc.is_dirty(),
+                    doc.is_markdown() || is_markdown_path(canonical_path),
+                    doc.repo_id().cloned(),
+                )
+            }
+            _ => return,
+        };
+
+        let items = self.dock.tab_items_in_group_containing(pid, cx);
+        let has_others = !plan_tab_batch_close(&items, &pid, TabCloseScope::Others).is_empty();
+        let has_right = !plan_tab_batch_close(&items, &pid, TabCloseScope::ToRight).is_empty();
+        let has_all = !plan_tab_batch_close(&items, &pid, TabCloseScope::All).is_empty();
+        let can_move_split = self
+            .dock
+            .panel_group_info(pid, cx)
+            .is_some_and(|(_, tabs_in_group, total_groups)| total_groups > 1 || tabs_in_group >= 2);
+
+        let rel_path = self
+            .active_runtime()
+            .and_then(|rt| find_owning_root(&rt.roots, &canonical_path))
+            .map(|root| relative_path_slash(&root, &canonical_path))
+            .unwrap_or_else(|| canonical_path.to_string_lossy().replace('\\', "/"));
+        let file_name = canonical_path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| rel_path.clone());
+        let repo_rel = doc_repo_id.as_ref().and_then(|rid| {
+            let repo = self.active_runtime()?.discovery.repo_by_id(rid)?;
+            Some(relative_path_slash(&repo.root_path, &canonical_path))
+        });
+
+        let s = strings(self.appearance.locale).context_menu;
+        let wb = cx.entity().clone();
+        let target = ContextTarget::DockDocTab {
+            path: canonical_path.clone(),
+        };
+
+        self.open_context_menu(
+            position,
+            target,
+            move |mut menu, _, _| {
+                // 1. Close / Close Others / Close to Right / Close All
+                let p_close = canonical_path.clone();
+                let wb_close = wb.clone();
+                menu = menu.item(PopupMenuItem::new(s.close_tab).on_click(
+                    move |_, window, cx| {
+                        let p = p_close.clone();
+                        wb_close.update(cx, |this, cx| {
+                            this.request_close_document_by_path(p, window, cx);
+                        });
+                    },
+                ));
+
+                let wb_others = wb.clone();
+                menu = menu.item(
+                    PopupMenuItem::new(s.close_other_tabs)
+                        .disabled(!has_others)
+                        .on_click(move |_, window, cx| {
+                            wb_others.update(cx, |this, cx| {
+                                this.request_batch_close_tabs(
+                                    pid,
+                                    TabCloseScope::Others,
+                                    window,
+                                    cx,
+                                );
+                            });
+                        }),
+                );
+
+                let wb_right = wb.clone();
+                menu = menu.item(
+                    PopupMenuItem::new(s.close_tabs_to_right)
+                        .disabled(!has_right)
+                        .on_click(move |_, window, cx| {
+                            wb_right.update(cx, |this, cx| {
+                                this.request_batch_close_tabs(
+                                    pid,
+                                    TabCloseScope::ToRight,
+                                    window,
+                                    cx,
+                                );
+                            });
+                        }),
+                );
+
+                let wb_all = wb.clone();
+                menu = menu.item(
+                    PopupMenuItem::new(s.close_all_tabs)
+                        .disabled(!has_all)
+                        .on_click(move |_, window, cx| {
+                            wb_all.update(cx, |this, cx| {
+                                this.request_batch_close_tabs(pid, TabCloseScope::All, window, cx);
+                            });
+                        }),
+                );
+
+                menu = menu.separator();
+
+                // 2. Move to Other Split / Save / Toggle Markdown / File Git History
+                let wb_split = wb.clone();
+                menu = menu.item(
+                    PopupMenuItem::new(s.move_to_split)
+                        .disabled(!can_move_split)
+                        .on_click(move |_, window, cx| {
+                            wb_split.update(cx, |this, cx| {
+                                if this.dock.move_panel_to_other_split(pid, window, cx) {
+                                    cx.notify();
+                                }
+                            });
+                        }),
+                );
+
+                if is_dirty {
+                    let wb_save = wb.clone();
+                    menu = menu.item(PopupMenuItem::new(s.save).on_click(move |_, _, cx| {
+                        wb_save.update(cx, |this, cx| {
+                            if let Some(PanelEntry::Document { view, .. }) = this.dock.entry(pid) {
+                                let v = view.clone();
+                                v.update(cx, |doc, cx| doc.save(cx));
+                            }
+                        });
+                    }));
+                }
+
+                if is_markdown {
+                    let wb_md = wb.clone();
+                    menu = menu.item(PopupMenuItem::new(s.toggle_markdown_preview).on_click(
+                        move |_, _, cx| {
+                            wb_md.update(cx, |this, cx| {
+                                if let Some(PanelEntry::Document { view, .. }) =
+                                    this.dock.entry(pid)
+                                {
+                                    let v = view.clone();
+                                    v.update(cx, |doc, cx| doc.toggle_markdown_mode(cx));
+                                }
+                            });
+                        },
+                    ));
+                }
+
+                if let (Some(rid), Some(rrel)) = (doc_repo_id.clone(), repo_rel.clone()) {
+                    let wb_hist = wb.clone();
+                    menu = menu.item(PopupMenuItem::new(s.view_file_git_history).on_click(
+                        move |_, window, cx| {
+                            let r = rid.clone();
+                            let rp = rrel.clone();
+                            wb_hist.update(cx, |this, cx| {
+                                this.open_file_git_history(r, rp, window, cx);
+                            });
+                        },
+                    ));
+                }
+
+                menu = menu.separator();
+
+                // 3. Copy Relative / Absolute / File Name / Reveal in System
+                let rel_copy = rel_path;
+                let wb_rel = wb.clone();
+                menu = menu.item(PopupMenuItem::new(s.copy_relative_path).on_click(
+                    move |_, window, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(rel_copy.clone()));
+                        wb_rel.update(cx, |this, cx| {
+                            this.show_toast(s.toast_copied_path, window, cx);
+                        });
+                    },
+                ));
+
+                let abs_copy = canonical_path.display().to_string();
+                let wb_abs = wb.clone();
+                menu = menu.item(PopupMenuItem::new(s.copy_absolute_path).on_click(
+                    move |_, window, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(abs_copy.clone()));
+                        wb_abs.update(cx, |this, cx| {
+                            this.show_toast(s.toast_copied_path, window, cx);
+                        });
+                    },
+                ));
+
+                let name_copy = file_name;
+                let wb_name = wb.clone();
+                menu = menu.item(PopupMenuItem::new(s.copy_file_name).on_click(
+                    move |_, window, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(name_copy.clone()));
+                        wb_name.update(cx, |this, cx| {
+                            this.show_toast(s.toast_copied, window, cx);
+                        });
+                    },
+                ));
+
+                let rev_path = canonical_path;
+                menu = menu.item(PopupMenuItem::new(s.reveal_in_file_manager).on_click(
+                    move |_, _, cx| {
+                        cx.reveal_path(&rev_path);
+                    },
+                ));
+
+                menu
+            },
+            window,
+            cx,
+        );
+    }
+
+    pub(super) fn open_graph_tab_context_menu(
+        &mut self,
+        repo_id: RepoId,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(pid) = self.dock.panel_id_for_repo(&repo_id) else {
+            return;
+        };
+        let repo_root = self
+            .active_runtime()
+            .and_then(|rt| rt.discovery.repo_by_id(&repo_id))
+            .map(|r| r.root_path.clone());
+
+        let items = self.dock.tab_items_in_group_containing(pid, cx);
+        let has_others = !plan_tab_batch_close(&items, &pid, TabCloseScope::Others).is_empty();
+        let has_right = !plan_tab_batch_close(&items, &pid, TabCloseScope::ToRight).is_empty();
+        let has_all = !plan_tab_batch_close(&items, &pid, TabCloseScope::All).is_empty();
+
+        let s = strings(self.appearance.locale).context_menu;
+        let insp_toggle_label = match self.config.ui.default_inspector_pos {
+            InspectorPos::Bottom => s.inspector_position_right,
+            InspectorPos::Right => s.inspector_position_bottom,
+        };
+        let wb = cx.entity().clone();
+        let target = ContextTarget::DockGraphTab {
+            repo_id: repo_id.clone(),
+        };
+
+        self.open_context_menu(
+            position,
+            target,
+            move |mut menu, _, _| {
+                // 1. Close / Close Others / Close to Right / Close All
+                let rid_close = repo_id.clone();
+                let wb_close = wb.clone();
+                menu = menu.item(PopupMenuItem::new(s.close_tab).on_click(
+                    move |_, window, cx| {
+                        let r = rid_close.clone();
+                        wb_close.update(cx, |this, cx| {
+                            this.close_graph_by_repo(&r, window, cx);
+                        });
+                    },
+                ));
+
+                let wb_others = wb.clone();
+                menu = menu.item(
+                    PopupMenuItem::new(s.close_other_tabs)
+                        .disabled(!has_others)
+                        .on_click(move |_, window, cx| {
+                            wb_others.update(cx, |this, cx| {
+                                this.request_batch_close_tabs(
+                                    pid,
+                                    TabCloseScope::Others,
+                                    window,
+                                    cx,
+                                );
+                            });
+                        }),
+                );
+
+                let wb_right = wb.clone();
+                menu = menu.item(
+                    PopupMenuItem::new(s.close_tabs_to_right)
+                        .disabled(!has_right)
+                        .on_click(move |_, window, cx| {
+                            wb_right.update(cx, |this, cx| {
+                                this.request_batch_close_tabs(
+                                    pid,
+                                    TabCloseScope::ToRight,
+                                    window,
+                                    cx,
+                                );
+                            });
+                        }),
+                );
+
+                let wb_all = wb.clone();
+                menu = menu.item(
+                    PopupMenuItem::new(s.close_all_tabs)
+                        .disabled(!has_all)
+                        .on_click(move |_, window, cx| {
+                            wb_all.update(cx, |this, cx| {
+                                this.request_batch_close_tabs(pid, TabCloseScope::All, window, cx);
+                            });
+                        }),
+                );
+
+                menu = menu.separator();
+
+                // 2. Refresh Commit Graph / Toggle Inspector Position
+                let rid_refresh = repo_id.clone();
+                let wb_refresh = wb.clone();
+                menu = menu.item(PopupMenuItem::new(s.refresh_commit_graph).on_click(
+                    move |_, window, cx| {
+                        let r = rid_refresh.clone();
+                        wb_refresh.update(cx, |this, cx| {
+                            this.refresh_repo_summaries(vec![r], true, window, cx);
+                        });
+                    },
+                ));
+
+                let wb_insp = wb.clone();
+                menu = menu.item(PopupMenuItem::new(insp_toggle_label).on_click(
+                    move |_, window, cx| {
+                        wb_insp.update(cx, |this, cx| {
+                            // INTEGRATION(Phase 3): call `gv.update(cx, |v, cx| v.toggle_inspector_pos(cx))`
+                            // once `graph-ui` lands `GitGraphView::toggle_inspector_pos`.
+                            let mut new_cfg = this.config.clone();
+                            new_cfg.ui.default_inspector_pos = match new_cfg.ui.default_inspector_pos
+                            {
+                                InspectorPos::Bottom => InspectorPos::Right,
+                                InspectorPos::Right => InspectorPos::Bottom,
+                            };
+                            this.apply_and_save_config(new_cfg, false, None, window, cx);
+                        });
+                    },
+                ));
+
+                menu = menu.separator();
+
+                // 3. Copy Repo Path / Reveal Repo Root
+                if let Some(root) = repo_root {
+                    let abs_copy = root.display().to_string();
+                    let wb_copy = wb.clone();
+                    menu = menu.item(PopupMenuItem::new(s.copy_repo_path).on_click(
+                        move |_, window, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(abs_copy.clone()));
+                            wb_copy.update(cx, |this, cx| {
+                                this.show_toast(s.toast_copied_path, window, cx);
+                            });
+                        },
+                    ));
+
+                    let rev_path = root;
+                    menu = menu.item(PopupMenuItem::new(s.reveal_repo_in_file_manager).on_click(
+                        move |_, _, cx| {
+                            cx.reveal_path(&rev_path);
+                        },
+                    ));
+                } else {
+                    menu = menu
+                        .item(PopupMenuItem::new(s.copy_repo_path).disabled(true))
+                        .item(PopupMenuItem::new(s.reveal_repo_in_file_manager).disabled(true));
+                }
+
+                menu
+            },
+            window,
+            cx,
+        );
+    }
+
+    fn open_settings_path_context_menu(
+        &mut self,
+        req: SettingsPathContextMenuRequest,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let s = strings(self.appearance.locale).context_menu;
+        let copy_label = if req.is_symlink_target {
+            s.copy_symlink_target
+        } else {
+            s.copy_path
+        };
+        let path_for_copy = req.path.display().to_string();
+        let path_for_reveal = req.path.clone();
+        let wb = cx.entity().clone();
+        let target = ContextTarget::SettingsPathCard { path: req.path };
+
+        self.open_context_menu(
+            req.position,
+            target,
+            move |menu, _, _| {
+                menu.item(PopupMenuItem::new(copy_label).on_click(move |_, window, cx| {
+                    cx.write_to_clipboard(ClipboardItem::new_string(path_for_copy.clone()));
+                    wb.update(cx, |this, cx| {
+                        this.show_toast(s.toast_copied_path, window, cx);
+                    });
+                }))
+                .item(PopupMenuItem::new(s.reveal_in_file_manager).on_click(
+                    move |_, _, cx| {
+                        cx.reveal_path(&path_for_reveal);
+                    },
+                ))
+            },
+            window,
+            cx,
+        );
+    }
+
+    fn handle_show_context_menu_action(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.fs_dialog.is_some()
+            || self.save_prompt.is_some()
+            || self.settings_modal.is_some()
+            || self.quick_open.is_some()
+        {
+            return;
+        }
+
+        let vp = window.viewport_size();
+        let center_pos = point(
+            (vp.width * 0.5).max(px(120.0)),
+            (vp.height * 0.25).max(px(80.0)),
+        );
+
+        if let Some(entry) = self.dock.active_entry(window, cx) {
+            match entry {
+                PanelEntry::Document { canonical_path, .. } => {
+                    let path = canonical_path.clone();
+                    self.open_doc_tab_context_menu(path, center_pos, window, cx);
+                    return;
+                }
+                PanelEntry::GitGraph { repo_id, .. } => {
+                    let rid = repo_id.clone();
+                    self.open_graph_tab_context_menu(rid, center_pos, window, cx);
+                    return;
+                }
+            }
+        }
+
+        if self.sidebar_open && self.sidebar_mode == SidebarMode::Files {
+            let root = self
+                .active_runtime()
+                .and_then(|rt| rt.roots.first())
+                .map(|r| r.path.clone());
+            let root_repo = self
+                .active_runtime()
+                .and_then(|rt| rt.discovery.root_repo_id.clone());
+            let target = ContextTarget::FileTreeEmpty { root: root.clone() };
+            let sidebar_pos = point(px(self.appearance.rail_width() + 24.0), px(72.0));
+            self.open_file_tree_root_menu(root, root_repo, target, sidebar_pos, window, cx);
+            return;
+        }
+
+        if !self.active_workspace_id.is_empty() {
+            let ws_id = self.active_workspace_id.clone();
+            let rail_pos = point(px(self.appearance.rail_width() + 8.0), px(56.0));
+            self.open_workspace_rail_item_menu(ws_id, rail_pos, window, cx);
+        }
+    }
+
+    /* ---------- File Tree Safe File Management (`FsDialogView` + `fs_ops`) ---------- */
+
+    fn allowed_workspace_roots(&self) -> Vec<PathBuf> {
+        self.active_runtime()
+            .map(|rt| rt.roots.iter().map(|r| r.path.clone()).collect())
+            .unwrap_or_default()
+    }
+
+    fn display_path_for_fs_dialog(&self, path: &Path) -> String {
+        self.active_runtime()
+            .and_then(|rt| find_owning_root(&rt.roots, path))
+            .map(|root| {
+                if path == root {
+                    root.file_name()
+                        .map(|n| format!("{}/", n.to_string_lossy()))
+                        .unwrap_or_else(|| root.display().to_string())
+                } else {
+                    relative_path_slash(&root, path)
+                }
+            })
+            .unwrap_or_else(|| path.display().to_string())
+    }
+
+    pub(super) fn open_new_file_dialog(
+        &mut self,
+        parent_dir: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let display_parent = self.display_path_for_fs_dialog(&parent_dir);
+        let state = FsDialogState::new_file(parent_dir, display_parent);
+        self.open_fs_dialog(state, window, cx);
+    }
+
+    pub(super) fn open_new_folder_dialog(
+        &mut self,
+        parent_dir: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let display_parent = self.display_path_for_fs_dialog(&parent_dir);
+        let state = FsDialogState::new_folder(parent_dir, display_parent);
+        self.open_fs_dialog(state, window, cx);
+    }
+
+    pub(super) fn open_rename_dialog(
+        &mut self,
+        target: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.dismiss_context_menu(window, cx);
+        let ws_id = self.active_workspace_id.clone();
+        let target_bg = target.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let entry_kind = cx
+                .background_executor()
+                .spawn(async move { detect_fs_entry_kind(&target_bg) })
+                .await;
+
+            let _ = this.update_in(cx, |wb, window, cx| {
+                if wb.active_workspace_id != ws_id {
+                    return;
+                }
+                let current_name = target
+                    .file_name()
+                    .map(|n| n.to_string_lossy().into_owned())
+                    .unwrap_or_default();
+                let display_path = wb.display_path_for_fs_dialog(&target);
+                let state = FsDialogState::rename(target, current_name, entry_kind, display_path);
+                wb.open_fs_dialog(state, window, cx);
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn open_delete_dialog(
+        &mut self,
+        target: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.dismiss_context_menu(window, cx);
+        let ws_id = self.active_workspace_id.clone();
+        let target_bg = target.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let (entry_kind, canonical_target) = cx
+                .background_executor()
+                .spawn(async move {
+                    let kind = detect_fs_entry_kind(&target_bg);
+                    let canon = resolve_entry_without_following_leaf(&target_bg);
+                    (kind, canon)
+                })
+                .await;
+
+            let _ = this.update_in(cx, |wb, window, cx| {
+                if wb.active_workspace_id != ws_id {
+                    return;
+                }
+                let dirty_docs: Vec<FsDirtyDocNotice> = wb
+                    .dock
+                    .dirty_documents(cx)
+                    .into_iter()
+                    .filter(|d| {
+                        d.path == target
+                            || d.path.starts_with(&target)
+                            || d.path == canonical_target
+                            || d.path.starts_with(&canonical_target)
+                    })
+                    .map(|d| FsDirtyDocNotice {
+                        path: d.path,
+                        title: d.title,
+                    })
+                    .collect();
+                let display_path = wb.display_path_for_fs_dialog(&target);
+                let state = FsDialogState::delete(target, entry_kind, display_path, dirty_docs);
+                wb.open_fs_dialog(state, window, cx);
+            });
+        })
+        .detach();
+    }
+
+    fn open_fs_dialog(
+        &mut self,
+        state: FsDialogState,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.dismiss_context_menu(window, cx);
+        self.quick_open = None;
+        self._quick_open_sub = None;
+        self.settings_modal = None;
+        self._settings_subs.clear();
+
+        let appearance = self.appearance.clone();
+        let dialog = cx.new(|cx| FsDialogView::new(state, appearance, window, cx));
+        let sub = cx.subscribe_in(&dialog, window, |wb, dlg, ev: &FsDialogEvent, window, cx| {
+            wb.handle_fs_dialog_event(dlg.clone(), ev.clone(), window, cx);
+        });
+        self.fs_dialog = Some(dialog);
+        self._fs_dialog_sub = Some(sub);
+        cx.notify();
+    }
+
+    fn close_fs_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.fs_dialog = None;
+        self._fs_dialog_sub = None;
+        window.focus(&self.focus_handle, cx);
+        cx.notify();
+    }
+
+    fn handle_fs_dialog_event(
+        &mut self,
+        dialog: Entity<FsDialogView>,
+        ev: FsDialogEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let allowed_roots = self.allowed_workspace_roots();
+        let ws_id = self.active_workspace_id.clone();
+
+        match ev {
+            FsDialogEvent::Cancel => {
+                self.close_fs_dialog(window, cx);
+            }
+            FsDialogEvent::ConfirmCreateFile { parent_dir, name } => {
+                let parent_bg = parent_dir.clone();
+                let name_bg = name.clone();
+                cx.spawn_in(window, async move |this, cx| {
+                    let res = cx
+                        .background_executor()
+                        .spawn(async move { create_file_safe(&parent_bg, &name_bg, &allowed_roots) })
+                        .await;
+
+                    let _ = this.update_in(cx, |wb, window, cx| match res {
+                        Ok(created_path) => {
+                            wb.close_fs_dialog(window, cx);
+                            if wb.active_workspace_id == ws_id {
+                                wb.refresh_dir_after_fs_op_async(
+                                    parent_dir,
+                                    true,
+                                    None,
+                                    window,
+                                    cx,
+                                );
+                                wb.refresh_active_file_index(window, cx);
+                                wb.refresh_owning_repo_for_path(&created_path, window, cx);
+                                wb.open_document(created_path, false, true, None, window, cx);
+                            }
+                            let msg = strings(wb.appearance.locale).context_menu.toast_created_file;
+                            wb.show_toast(msg, window, cx);
+                        }
+                        Err(err) => {
+                            let msg = format_fs_op_error(&err, wb.appearance.locale);
+                            dialog.update(cx, |d, cx| d.set_error(msg, cx));
+                        }
+                    });
+                })
+                .detach();
+            }
+            FsDialogEvent::ConfirmCreateFolder { parent_dir, name } => {
+                let parent_bg = parent_dir.clone();
+                let name_bg = name.clone();
+                cx.spawn_in(window, async move |this, cx| {
+                    let res = cx
+                        .background_executor()
+                        .spawn(async move { create_dir_safe(&parent_bg, &name_bg, &allowed_roots) })
+                        .await;
+
+                    let _ = this.update_in(cx, |wb, window, cx| match res {
+                        Ok(created_dir) => {
+                            wb.close_fs_dialog(window, cx);
+                            if wb.active_workspace_id == ws_id {
+                                wb.refresh_dir_after_fs_op_async(
+                                    parent_dir,
+                                    true,
+                                    Some(created_dir),
+                                    window,
+                                    cx,
+                                );
+                                wb.refresh_active_file_index(window, cx);
+                            }
+                            let msg =
+                                strings(wb.appearance.locale).context_menu.toast_created_folder;
+                            wb.show_toast(msg, window, cx);
+                        }
+                        Err(err) => {
+                            let msg = format_fs_op_error(&err, wb.appearance.locale);
+                            dialog.update(cx, |d, cx| d.set_error(msg, cx));
+                        }
+                    });
+                })
+                .detach();
+            }
+            FsDialogEvent::ConfirmRename { target, new_name } => {
+                let target_bg = target.clone();
+                let new_name_bg = new_name.clone();
+                cx.spawn_in(window, async move |this, cx| {
+                    let res = cx
+                        .background_executor()
+                        .spawn(async move {
+                            let old_resolved = resolve_entry_without_following_leaf(&target_bg);
+                            let renamed = rename_entry_safe(&target_bg, &new_name_bg, &allowed_roots)?;
+                            Ok::<_, FsOpError>((old_resolved, renamed))
+                        })
+                        .await;
+
+                    let _ = this.update_in(cx, |wb, window, cx| match res {
+                        Ok((old_resolved, new_path)) => {
+                            wb.close_fs_dialog(window, cx);
+                            if wb.active_workspace_id == ws_id {
+                                wb.migrate_renamed_documents(&old_resolved, &new_path, cx);
+                                if old_resolved != target {
+                                    wb.migrate_renamed_documents(&target, &new_path, cx);
+                                }
+                                if let Some(parent) = new_path.parent().map(Path::to_path_buf) {
+                                    wb.refresh_dir_after_fs_op_async(
+                                        parent,
+                                        false,
+                                        None,
+                                        window,
+                                        cx,
+                                    );
+                                }
+                                wb.refresh_active_file_index(window, cx);
+                                wb.refresh_owning_repo_for_path(&new_path, window, cx);
+                            }
+                            let msg = strings(wb.appearance.locale).context_menu.toast_renamed;
+                            wb.show_toast(msg, window, cx);
+                        }
+                        Err(err) => {
+                            let msg = format_fs_op_error(&err, wb.appearance.locale);
+                            dialog.update(cx, |d, cx| d.set_error(msg, cx));
+                        }
+                    });
+                })
+                .detach();
+            }
+            FsDialogEvent::ConfirmDelete { target, mode } => {
+                let target_bg = target.clone();
+                let bg_mode = match mode {
+                    FsDeleteMode::Trash => DeleteMode::Trash,
+                    FsDeleteMode::Permanent => DeleteMode::Permanent,
+                };
+                cx.spawn_in(window, async move |this, cx| {
+                    let res = cx
+                        .background_executor()
+                        .spawn(async move {
+                            let old_resolved = resolve_entry_without_following_leaf(&target_bg);
+                            delete_entry_safe(&target_bg, &allowed_roots, bg_mode)?;
+                            Ok::<_, FsOpError>(old_resolved)
+                        })
+                        .await;
+
+                    let _ = this.update_in(cx, |wb, window, cx| match res {
+                        Ok(old_resolved) => {
+                            wb.close_fs_dialog(window, cx);
+                            if wb.active_workspace_id == ws_id {
+                                wb.close_deleted_documents(&old_resolved, window, cx);
+                                if old_resolved != target {
+                                    wb.close_deleted_documents(&target, window, cx);
+                                }
+                                if let Some(parent) = old_resolved
+                                    .parent()
+                                    .or_else(|| target.parent())
+                                    .map(Path::to_path_buf)
+                                {
+                                    wb.refresh_dir_after_fs_op_async(
+                                        parent,
+                                        false,
+                                        None,
+                                        window,
+                                        cx,
+                                    );
+                                }
+                                wb.refresh_active_file_index(window, cx);
+                                wb.refresh_owning_repo_for_path(&old_resolved, window, cx);
+                            }
+                            let cm = strings(wb.appearance.locale).context_menu;
+                            let msg = match mode {
+                                FsDeleteMode::Trash => cm.toast_moved_to_trash,
+                                FsDeleteMode::Permanent => cm.toast_deleted_permanently,
+                            };
+                            wb.show_toast(msg, window, cx);
+                        }
+                        Err(FsOpError::TrashUnavailable(reason)) => {
+                            dialog.update(cx, |d, cx| d.mark_trash_unavailable(Some(reason), cx));
+                        }
+                        Err(err) => {
+                            let msg = format_fs_op_error(&err, wb.appearance.locale);
+                            dialog.update(cx, |d, cx| d.set_error(msg, cx));
+                        }
+                    });
+                })
+                .detach();
+            }
+        }
+    }
+
+    fn migrate_renamed_documents(
+        &mut self,
+        old_path: &Path,
+        new_path: &Path,
+        cx: &mut Context<Self>,
+    ) {
+        let migrated = self.dock.migrate_renamed_paths(old_path, new_path);
+        if migrated.is_empty() {
+            return;
+        }
+        // Compute updated metadata for each migrated open DocumentView while preserving dirty buffers & Undo.
+        for (_pid, _old_doc_path, new_doc_path, view) in migrated {
+            let (new_rel_path, new_repo_id, new_repo_name) = self
+                .active_runtime()
+                .map(|rt| {
+                    let rel = find_owning_root(&rt.roots, &new_doc_path)
+                        .map(|r| relative_path_slash(&r, &new_doc_path))
+                        .unwrap_or_else(|| new_doc_path.to_string_lossy().replace('\\', "/"));
+                    let rid = resolve_repo_for_path(&rt.discovery.repos, &new_doc_path);
+                    let rname = rid
+                        .as_ref()
+                        .and_then(|id| rt.discovery.repo_by_id(id))
+                        .map(|r| r.name.clone());
+                    (rel, rid, rname)
+                })
+                .unwrap_or_else(|| {
+                    (
+                        new_doc_path.to_string_lossy().replace('\\', "/"),
+                        None,
+                        None,
+                    )
+                });
+            // INTEGRATION(Phase 3): once `editor-search-ui` lands `DocumentView::relocate_path`,
+            // call `view.update(cx, |doc, cx| doc.relocate_path(new_doc_path, new_rel_path, new_repo_id, new_repo_name, cx))`
+            // so open editors preserve dirty buffers, Undo stack, title, and syntax highlighting in-place.
+            let _ = (new_doc_path, new_rel_path, new_repo_id, new_repo_name, view);
+        }
+        self.sync_watcher_open_files();
+        cx.notify();
+    }
+
+    fn close_deleted_documents(
+        &mut self,
+        deleted_path: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let pids = self.dock.panel_ids_under_path(deleted_path);
+        if pids.is_empty() {
+            return;
+        }
+        for pid in pids {
+            self.dock.remove_panel(pid, window, cx);
+        }
+        self.sync_watcher_open_files();
+        cx.notify();
+    }
+
+    fn refresh_owning_repo_for_path(
+        &mut self,
+        path: &Path,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let repo_id = self
+            .active_runtime()
+            .and_then(|rt| resolve_repo_for_path(&rt.discovery.repos, path));
+        if let Some(rid) = repo_id {
+            self.refresh_repo_summaries(vec![rid], true, window, cx);
+        }
+    }
+
+    fn refresh_dir_after_fs_op_async(
+        &mut self,
+        parent_dir: PathBuf,
+        expand_parent: bool,
+        extra_watch_dir: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(rt) = self.active_runtime() else {
+            return;
+        };
+        let ws_id = self.active_workspace_id.clone();
+        let gen = self.workspace_gen.load(std::sync::atomic::Ordering::Relaxed);
+        let gen_counter = Arc::clone(&self.workspace_gen);
+        let mut tree_snapshot = rt.file_tree.clone();
+        let repo_map: HashMap<PathBuf, RepoId> = rt
+            .discovery
+            .repos
+            .iter()
+            .map(|r| (r.root_path.clone(), r.id.clone()))
+            .collect();
+        let excl: HashSet<String> = rt.exclude_dirs.iter().cloned().collect();
+        let primary_root = if rt.roots.len() == 1 {
+            Some(rt.roots[0].path.clone())
+        } else {
+            None
+        };
+        let watcher = self.watcher.clone();
+        let parent_for_bg = parent_dir.clone();
+
+        cx.spawn_in(window, async move |this, cx| {
+            let refreshed_tree = cx
+                .background_executor()
+                .spawn(async move {
+                    if let Some(w) = &watcher {
+                        let mut dirs = vec![parent_for_bg.clone()];
+                        if let Some(extra) = extra_watch_dir {
+                            dirs.push(extra);
+                        }
+                        let _ = w.watch_new_subdirs(&dirs);
+                    }
+
+                    // Ensure unloaded directories still get loaded when creating inside a collapsed folder.
+                    let loaded_unopened = load_unloaded_dir_in_snapshot(
+                        &mut tree_snapshot,
+                        &parent_for_bg,
+                        &repo_map,
+                        &excl,
+                    );
+                    if !loaded_unopened {
+                        let _ = refresh_dir_node(
+                            &mut tree_snapshot,
+                            primary_root.as_deref(),
+                            &parent_for_bg,
+                            &repo_map,
+                            &excl,
+                        );
+                    }
+                    tree_snapshot
+                })
+                .await;
+
+            if gen_counter.load(std::sync::atomic::Ordering::Relaxed) != gen {
+                return;
+            }
+            let _ = this.update(cx, |wb, cx| {
+                if wb.active_workspace_id != ws_id {
+                    return;
+                }
+                if let Some(rt) = wb.runtimes.get_mut(&ws_id) {
+                    let mut next_tree = refreshed_tree;
+                    merge_refreshed_tree_preserving_live_state(&rt.file_tree, &mut next_tree);
+                    if expand_parent {
+                        expand_dir_path_in_tree(&mut next_tree, &parent_dir);
+                    }
+                    rt.file_tree = next_tree;
+                    rt.rebuild_visible_rows();
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     fn switch_workspace_by_index(
@@ -1525,7 +2738,20 @@ impl Render for WorkbenchWindow {
                     view.update(cx, |doc, cx| doc.toggle_markdown_mode(cx));
                 }
             }))
+            .on_action(cx.listener(|this, _: &ShowContextMenu, window, cx| {
+                this.handle_show_context_menu_action(window, cx);
+            }))
             .on_action(cx.listener(|this, _: &DismissOverlay, window, cx| {
+                // Esc always closes an open context menu first before modals or search bars.
+                if this.dismiss_context_menu(window, cx) {
+                    return;
+                }
+                if let Some(dlg) = &this.fs_dialog {
+                    if !dlg.read(cx).state().submitting {
+                        this.close_fs_dialog(window, cx);
+                    }
+                    return;
+                }
                 if let Some(prompt) = &this.save_prompt {
                     if !prompt.saving {
                         this.cancel_save_prompt(cx);
@@ -1534,7 +2760,7 @@ impl Render for WorkbenchWindow {
                 }
                 if this.settings_modal.is_some() {
                     this.settings_modal = None;
-                    this._settings_sub = None;
+                    this._settings_subs.clear();
                     window.focus(&this.focus_handle, cx);
                     cx.notify();
                     return;
@@ -1630,6 +2856,7 @@ impl Render for WorkbenchWindow {
             .child(self.render_statusbar(window, cx))
             .when_some(self.quick_open.clone(), |this, modal| this.child(modal))
             .when_some(self.settings_modal.clone(), |this, modal| this.child(modal))
+            .when_some(self.fs_dialog.clone(), |this, modal| this.child(modal))
             .when_some(self.render_save_prompt(cx), |this, modal| this.child(modal))
             .when_some(self.toast_message.clone(), |this, msg| {
                 this.child(
@@ -1648,9 +2875,94 @@ impl Render for WorkbenchWindow {
                         .text_color(rgb(c.foreground))
                         .child(msg),
                 )
+            })
+            .when_some(self.context_menu.render_overlay(cx), |this, overlay| {
+                this.child(overlay)
             });
 
         self.window_frame.with_resize_handles(root)
+    }
+}
+
+fn detect_fs_entry_kind(path: &Path) -> FsEntryKind {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => FsEntryKind::Symlink,
+        Ok(meta) if meta.is_dir() => FsEntryKind::Folder,
+        _ => FsEntryKind::File,
+    }
+}
+
+fn resolve_entry_without_following_leaf(path: &Path) -> PathBuf {
+    if let (Some(parent), Some(name)) = (path.parent(), path.file_name()) {
+        if let Ok(canon_parent) = std::fs::canonicalize(parent) {
+            return canon_parent.join(name);
+        }
+    }
+    path.to_path_buf()
+}
+
+fn load_unloaded_dir_in_snapshot(
+    nodes: &mut [FileTreeNode],
+    target_dir: &Path,
+    repo_map: &HashMap<PathBuf, RepoId>,
+    exclude_dirs: &HashSet<String>,
+) -> bool {
+    for node in nodes.iter_mut() {
+        if !node.is_dir {
+            continue;
+        }
+        if node.path == target_dir {
+            if !node.children_loaded {
+                node.children = load_children(&node.path, node.depth + 1, repo_map, exclude_dirs);
+                node.children_loaded = true;
+                node.expanded = true;
+                return true;
+            }
+            return false;
+        }
+        if node.children_loaded
+            && load_unloaded_dir_in_snapshot(&mut node.children, target_dir, repo_map, exclude_dirs)
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn format_fs_op_error(err: &FsOpError, locale: UiLocale) -> String {
+    match (err, locale) {
+        (FsOpError::AlreadyExists(_), UiLocale::ZhCn) => "目标名称已存在".to_string(),
+        (FsOpError::AlreadyExists(_), UiLocale::EnUs) => {
+            "An entry with that name already exists".to_string()
+        }
+        (FsOpError::ProtectedGitPath(_), UiLocale::ZhCn) => {
+            "拒绝修改受保护的 .git 元数据目录".to_string()
+        }
+        (FsOpError::ProtectedGitPath(_), UiLocale::EnUs) => {
+            "Refusing to modify protected .git metadata".to_string()
+        }
+        (FsOpError::WorkspaceRootProtected(_), UiLocale::ZhCn) => {
+            "不能直接重命名或删除工作区根目录".to_string()
+        }
+        (FsOpError::WorkspaceRootProtected(_), UiLocale::EnUs) => {
+            "Cannot rename or delete a workspace root directly".to_string()
+        }
+        (FsOpError::OutsideWorkspaceRoots(_), UiLocale::ZhCn) => {
+            "目标路径超出当前工作区根目录范围".to_string()
+        }
+        (FsOpError::OutsideWorkspaceRoots(_), UiLocale::EnUs) => {
+            "Target path escapes the active workspace roots".to_string()
+        }
+        (FsOpError::InvalidName(detail), UiLocale::ZhCn) => format!("无效名称：{detail}"),
+        (FsOpError::InvalidName(detail), UiLocale::EnUs) => format!("Invalid name: {detail}"),
+        (FsOpError::TrashUnavailable(detail), UiLocale::ZhCn) => {
+            format!("回收站不可用：{detail}")
+        }
+        (FsOpError::TrashUnavailable(detail), UiLocale::EnUs) => {
+            format!("Trash unavailable: {detail}")
+        }
+        (FsOpError::Io(io_err), UiLocale::ZhCn) => format!("文件系统错误：{io_err}"),
+        (FsOpError::Io(io_err), UiLocale::EnUs) => format!("Filesystem error: {io_err}"),
     }
 }
 

@@ -13,6 +13,11 @@ use gpui::{
 };
 use gpui_component::menu::PopupMenu;
 
+/// Shared builder closure used by sub-views and event requests to construct a themed
+/// [`PopupMenu`] hosted by `WorkbenchWindow`'s single-instance [`ContextMenuHost`].
+pub type ContextMenuBuilder =
+    std::rc::Rc<dyn Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static>;
+
 /// Window-unique context menu target identifier covering all 9 SDD-08 surfaces.
 ///
 /// Used both for action dispatch and for non-destructive right-click row highlighting

@@ -12,7 +12,8 @@ use std::path::PathBuf;
 use gitvein_config::AppConfig;
 use gpui::{
     App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement,
-    MouseButton, Render, ScrollHandle, Subscription, Window, div, prelude::*, px, rems, rgb,
+    MouseButton, Pixels, Point, Render, ScrollHandle, Subscription, Window, div, prelude::*, px,
+    rems, rgb,
 };
 use gpui_component::input::{InputEvent, InputState};
 
@@ -69,6 +70,15 @@ pub enum SettingsEvent {
     Close,
 }
 
+/// Separate typed context menu request emitted by Settings Advanced path cards
+/// (`config.toml`, `state.json`, symlink target) for `WorkbenchWindow`'s unified `ContextMenuHost`.
+#[derive(Debug, Clone)]
+pub struct SettingsPathContextMenuRequest {
+    pub path: PathBuf,
+    pub position: Point<Pixels>,
+    pub is_symlink_target: bool,
+}
+
 pub struct SettingsModal {
     section: SettingsSection,
     config: AppConfig,
@@ -91,6 +101,7 @@ pub struct SettingsModal {
 }
 
 impl EventEmitter<SettingsEvent> for SettingsModal {}
+impl EventEmitter<SettingsPathContextMenuRequest> for SettingsModal {}
 
 impl Focusable for SettingsModal {
     fn focus_handle(&self, _: &App) -> FocusHandle {
@@ -216,6 +227,26 @@ impl SettingsModal {
     pub fn set_appearance(&mut self, appearance: AppearanceSettings, cx: &mut Context<Self>) {
         self.appearance = appearance;
         cx.notify();
+    }
+
+    /// Selects the workspace matching `workspace_id` in the Workspaces section and syncs inputs.
+    pub fn select_workspace_by_id(
+        &mut self,
+        workspace_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(idx) = self
+            .config
+            .workspaces
+            .iter()
+            .position(|w| w.id == workspace_id)
+        {
+            self.section = SettingsSection::Workspaces;
+            self.selected_ws_idx = Some(idx);
+            self.sync_workspace_inputs(window, cx);
+            cx.notify();
+        }
     }
 
     pub fn sync_config(
