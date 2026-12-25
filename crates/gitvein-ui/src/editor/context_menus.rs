@@ -62,7 +62,8 @@ impl DocumentView {
         };
 
         let locale = self.appearance.locale;
-        let is_dirty = self.is_dirty;
+        let is_readonly = self.is_read_only();
+        let is_dirty = self.is_dirty();
         let is_saving = self.saving;
         let is_markdown = self.is_markdown;
         let path = self.path.clone();
@@ -82,7 +83,7 @@ impl DocumentView {
                     state.set_selection_focus(Some(menu_focus), cx);
                 });
 
-                let editable = capabilities.is_editable();
+                let editable = capabilities.is_editable() && !is_readonly;
                 let copyable = capabilities.is_copyable();
                 let disabled = capabilities.is_disabled();
 
@@ -94,15 +95,17 @@ impl DocumentView {
                     .menu_with_disabled(cm.select_all, Box::new(SelectAll), disabled)
                     .separator();
 
-                // Save
-                let doc_save = doc.clone();
-                menu = menu.item(
-                    PopupMenuItem::new(cm.save)
-                        .disabled(!is_dirty || is_saving)
-                        .on_click(move |_, _, cx| {
-                            let _ = doc_save.update(cx, |this, cx| this.save(cx));
-                        }),
-                );
+                // Save (omitted in read-only revision snapshot mode)
+                if !is_readonly {
+                    let doc_save = doc.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(cm.save)
+                            .disabled(!is_dirty || is_saving)
+                            .on_click(move |_, _, cx| {
+                                let _ = doc_save.update(cx, |this, cx| this.save(cx));
+                            }),
+                    );
+                }
 
                 // Find
                 let doc_find = doc.clone();
@@ -112,15 +115,17 @@ impl DocumentView {
                     });
                 }));
 
-                // Replace
-                let doc_replace = doc.clone();
-                menu = menu.item(
-                    PopupMenuItem::new(cm.replace).on_click(move |_, window, cx| {
-                        let _ = doc_replace.update(cx, |this, cx| {
-                            this.open_find_bar(true, window, cx);
-                        });
-                    }),
-                );
+                // Replace (omitted in read-only revision snapshot mode)
+                if !is_readonly {
+                    let doc_replace = doc.clone();
+                    menu = menu.item(PopupMenuItem::new(cm.replace).on_click(
+                        move |_, window, cx| {
+                            let _ = doc_replace.update(cx, |this, cx| {
+                                this.open_find_bar(true, window, cx);
+                            });
+                        },
+                    ));
+                }
 
                 // Markdown: Switch to Preview Mode
                 if is_markdown {
