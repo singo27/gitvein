@@ -11,7 +11,7 @@ pub mod settings;
 pub mod theme;
 pub mod workbench;
 
-use gpui::{App, KeyBinding, actions};
+use gpui::{actions, App, KeyBinding};
 
 actions!(
     gitvein,

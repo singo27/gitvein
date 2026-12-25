@@ -5,14 +5,14 @@ use std::path::PathBuf;
 
 use gitvein_config::expand_tilde;
 use gpui::{
-    ClipboardItem, Context, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent,
-    ParentElement as _, Pixels, Point, StatefulInteractiveElement as _, Styled, Window, div,
-    prelude::FluentBuilder as _, px, rgb,
+    div, prelude::FluentBuilder as _, px, rgb, ClipboardItem, Context, InteractiveElement as _,
+    IntoElement, MouseButton, MouseDownEvent, ParentElement as _, Pixels, Point,
+    StatefulInteractiveElement as _, Styled, Window,
 };
 use gpui_component::menu::PopupMenuItem;
 
 use crate::context_menu::ContextTarget;
-use crate::i18n::{UiLocale, strings};
+use crate::i18n::{strings, UiLocale};
 use crate::settings::SettingsSection;
 use crate::theme::GitVeinColors;
 
@@ -92,14 +92,14 @@ impl WorkbenchWindow {
                 // 2. Rescan workspace & repos
                 let ws_rescan = workspace_id.clone();
                 let wb_rescan = wb.clone();
-                menu = menu.item(
-                    PopupMenuItem::new(s.rescan_workspace).on_click(move |_, window, cx| {
+                menu = menu.item(PopupMenuItem::new(s.rescan_workspace).on_click(
+                    move |_, window, cx| {
                         let id = ws_rescan.clone();
                         wb_rescan.update(cx, |this, cx| {
                             this.rescan_workspace_by_id(id, window, cx);
                         });
-                    }),
-                );
+                    },
+                ));
 
                 menu = menu.separator();
 
@@ -148,19 +148,17 @@ impl WorkbenchWindow {
                 // 5. Reveal root in system file manager (submenu for multi-root)
                 match roots.len() {
                     0 => {
-                        menu = menu.item(
-                            PopupMenuItem::new(s.reveal_root_in_file_manager).disabled(true),
-                        );
+                        menu = menu
+                            .item(PopupMenuItem::new(s.reveal_root_in_file_manager).disabled(true));
                     }
                     1 => {
                         let root_path = roots[0].1.clone();
-                        menu = menu.item(
-                            PopupMenuItem::new(s.reveal_root_in_file_manager).on_click(
+                        menu =
+                            menu.item(PopupMenuItem::new(s.reveal_root_in_file_manager).on_click(
                                 move |_, _, cx| {
                                     cx.reveal_path(&root_path);
                                 },
-                            ),
-                        );
+                            ));
                     }
                     _ => {
                         let roots_reveal = roots.clone();
@@ -189,16 +187,14 @@ impl WorkbenchWindow {
                 // 7. Edit in Settings (pre-selecting this workspace)
                 let ws_edit = workspace_id.clone();
                 let wb_edit = wb.clone();
-                menu = menu.item(
-                    PopupMenuItem::new(s.edit_workspace_in_settings).on_click(
-                        move |_, window, cx| {
-                            let id = ws_edit.clone();
-                            wb_edit.update(cx, |this, cx| {
-                                this.open_settings_for_workspace(id, window, cx);
-                            });
-                        },
-                    ),
-                );
+                menu = menu.item(PopupMenuItem::new(s.edit_workspace_in_settings).on_click(
+                    move |_, window, cx| {
+                        let id = ws_edit.clone();
+                        wb_edit.update(cx, |this, cx| {
+                            this.open_settings_for_workspace(id, window, cx);
+                        });
+                    },
+                ));
 
                 // 8. Move Up / Move Down
                 let wb_up = wb.clone();
@@ -230,16 +226,14 @@ impl WorkbenchWindow {
                 // 9. Remove Workspace (danger; config-only, respects dirty-save guard if active)
                 let wb_rm = wb.clone();
                 let ws_rm = workspace_id;
-                menu = menu.item(
-                    PopupMenuItem::new(s.remove_workspace)
-                        .danger()
-                        .on_click(move |_, window, cx| {
-                            let id = ws_rm.clone();
-                            wb_rm.update(cx, |this, cx| {
-                                this.remove_workspace_from_config(&id, window, cx);
-                            });
-                        }),
-                );
+                menu = menu.item(PopupMenuItem::new(s.remove_workspace).danger().on_click(
+                    move |_, window, cx| {
+                        let id = ws_rm.clone();
+                        wb_rm.update(cx, |this, cx| {
+                            this.remove_workspace_from_config(&id, window, cx);
+                        });
+                    },
+                ));
 
                 menu
             },
@@ -272,21 +266,21 @@ impl WorkbenchWindow {
                         });
                     },
                 ))
-                .item(PopupMenuItem::new(s.import_code_workspace).on_click(
-                    move |_, window, cx| {
+                .item(
+                    PopupMenuItem::new(s.import_code_workspace).on_click(move |_, window, cx| {
                         wb_import.update(cx, |this, cx| {
                             this.prompt_import_code_workspace(window, cx);
                         });
-                    },
-                ))
+                    }),
+                )
                 .separator()
-                .item(PopupMenuItem::new(s.open_settings).on_click(
-                    move |_, window, cx| {
+                .item(
+                    PopupMenuItem::new(s.open_settings).on_click(move |_, window, cx| {
                         wb_settings.update(cx, |this, cx| {
                             this.open_settings(SettingsSection::Appearance, window, cx);
                         });
-                    },
-                ))
+                    }),
+                )
             },
             window,
             cx,
@@ -384,15 +378,14 @@ impl WorkbenchWindow {
                         let short = ws.effective_short_label();
                         let ws_id = ws.id.clone();
                         let ws_id_ctx = ws.id.clone();
-                        let is_ctx_target = self.context_menu.is_target(
-                            &ContextTarget::WorkspaceRailItem {
-                                workspace_id: ws.id.clone(),
-                            },
-                        );
-                        let has_dirty = self
-                            .runtimes
-                            .get(&ws.id)
-                            .is_some_and(|rt| rt.repo_summaries.values().any(|s| s.dirty_count > 0));
+                        let is_ctx_target =
+                            self.context_menu
+                                .is_target(&ContextTarget::WorkspaceRailItem {
+                                    workspace_id: ws.id.clone(),
+                                });
+                        let has_dirty = self.runtimes.get(&ws.id).is_some_and(|rt| {
+                            rt.repo_summaries.values().any(|s| s.dirty_count > 0)
+                        });
                         div()
                             .id(("ws-rail", i))
                             .relative()

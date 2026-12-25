@@ -1,10 +1,10 @@
 //! Color palettes, typography, density, and `gpui-component` theme synchronization.
 
 use gitvein_config::{
-    DEFAULT_UI_SCALE, Locale, MAX_UI_SCALE, MIN_UI_SCALE, ThemeMode, ThemePreset, UiConfig,
-    UiDensity,
+    Locale, ThemeMode, ThemePreset, UiConfig, UiDensity, DEFAULT_UI_SCALE, MAX_UI_SCALE,
+    MIN_UI_SCALE,
 };
-use gpui::{App, Hsla, SharedString, Window, px, rgb};
+use gpui::{px, rgb, App, Hsla, SharedString, Window};
 use gpui_component::{Theme, ThemeMode as ComponentThemeMode};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -75,7 +75,9 @@ impl AppearanceSettings {
             13.0
         };
         let effective_code_px = (font_size * ui_scale).clamp(9.0, 36.0).round();
-        let code_line_height_px = (effective_code_px * 1.48).round().max(effective_code_px + 4.0);
+        let code_line_height_px = (effective_code_px * 1.48)
+            .round()
+            .max(effective_code_px + 4.0);
         Self {
             colors,
             ui_scale,
@@ -490,7 +492,11 @@ const ROSE_PINE_LIGHT: GitVeinColors = GitVeinColors {
 
 impl GitVeinColors {
     pub fn for_dark(is_dark: bool) -> Self {
-        if is_dark { DARK_COLORS } else { LIGHT_COLORS }
+        if is_dark {
+            DARK_COLORS
+        } else {
+            LIGHT_COLORS
+        }
     }
 
     pub fn for_preset(preset: ThemePreset, is_dark: bool) -> Self {

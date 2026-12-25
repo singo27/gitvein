@@ -3,11 +3,13 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use gpui::{Context, IntoElement, MouseButton, MouseDownEvent, div, img, prelude::*, px, rgb};
+use gpui::{div, img, prelude::*, px, rgb, Context, IntoElement, MouseButton, MouseDownEvent};
 
 use crate::theme::GitVeinColors;
 
-use super::{SettingsEvent, SettingsModal, SettingsPathContextMenuRequest, action_btn, section_block};
+use super::{
+    action_btn, section_block, SettingsEvent, SettingsModal, SettingsPathContextMenuRequest,
+};
 
 /// Reads the symlink target for `path` off the UI thread.
 pub(super) fn read_symlink_target(path: &Path) -> Option<PathBuf> {
@@ -184,13 +186,11 @@ impl SettingsModal {
                                 }),
                             ),
                         )
-                        .child(
-                            action_btn("adv-reload-disk", "从磁盘重新加载", c).on_click(
-                                cx.listener(|_, _, _, cx| {
-                                    cx.emit(SettingsEvent::ReloadFromDisk);
-                                }),
-                            ),
-                        )
+                        .child(action_btn("adv-reload-disk", "从磁盘重新加载", c).on_click(
+                            cx.listener(|_, _, _, cx| {
+                                cx.emit(SettingsEvent::ReloadFromDisk);
+                            }),
+                        ))
                         .child(
                             action_btn("adv-reset-prefs", "恢复默认偏好（保留工作区）", c)
                                 .on_click(cx.listener(|this, _, window, cx| {

@@ -7,8 +7,8 @@ use std::cell::Cell;
 use std::rc::Rc;
 
 use gpui::{
-    App, CursorStyle, Decorations, Div, MouseButton, MouseMoveEvent, Pixels, Point, ResizeEdge,
-    Stateful, Tiling, Window, WindowButton, WindowButtonLayout, div, prelude::*, px, rgb,
+    div, prelude::*, px, rgb, App, CursorStyle, Decorations, Div, MouseButton, MouseMoveEvent,
+    Pixels, Point, ResizeEdge, Stateful, Tiling, Window, WindowButton, WindowButtonLayout,
 };
 
 use crate::theme::GitVeinColors;
@@ -36,9 +36,7 @@ impl WindowFrame {
         }
         self.maximized = window.is_maximized();
         let controls = window.window_controls();
-        let mut buttons = cx
-            .button_layout()
-            .unwrap_or_else(fallback_button_layout);
+        let mut buttons = cx.button_layout().unwrap_or_else(fallback_button_layout);
         for slot in buttons.left.iter_mut().chain(&mut buttons.right) {
             match slot {
                 Some(WindowButton::Minimize) if !controls.minimize || !window.is_minimizable() => {
@@ -106,8 +104,11 @@ impl WindowFrame {
                         .text_xs()
                         .text_color(rgb(colors.muted_foreground))
                         .hover(move |s| {
-                            s.bg(hover_bg)
-                                .text_color(if is_close { rgb(0xffffff) } else { rgb(colors.foreground) })
+                            s.bg(hover_bg).text_color(if is_close {
+                                rgb(0xffffff)
+                            } else {
+                                rgb(colors.foreground)
+                            })
                         })
                         .cursor_pointer()
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
@@ -214,24 +215,61 @@ fn resize_edges(t: Tiling) -> impl Iterator<Item = ResizeEdge> {
 
 fn resize_handle(edge: ResizeEdge) -> Div {
     use ResizeEdge::*;
-    let handle = div()
-        .absolute()
-        .occlude()
-        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-            cx.stop_propagation();
-            window.start_window_resize(edge);
-        });
+    let handle =
+        div()
+            .absolute()
+            .occlude()
+            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                cx.stop_propagation();
+                window.start_window_resize(edge);
+            });
     let border = px(4.0);
     let corner = px(10.0);
     match edge {
-        Top => handle.top_0().left_0().w_full().h(border).cursor(CursorStyle::ResizeUpDown),
-        Bottom => handle.bottom_0().left_0().w_full().h(border).cursor(CursorStyle::ResizeUpDown),
-        Left => handle.top_0().left_0().h_full().w(border).cursor(CursorStyle::ResizeLeftRight),
-        Right => handle.top_0().right_0().h_full().w(border).cursor(CursorStyle::ResizeLeftRight),
-        TopLeft => handle.top_0().left_0().size(corner).cursor(CursorStyle::ResizeUpLeftDownRight),
-        BottomRight => handle.bottom_0().right_0().size(corner).cursor(CursorStyle::ResizeUpLeftDownRight),
-        TopRight => handle.top_0().right_0().size(corner).cursor(CursorStyle::ResizeUpRightDownLeft),
-        BottomLeft => handle.bottom_0().left_0().size(corner).cursor(CursorStyle::ResizeUpRightDownLeft),
+        Top => handle
+            .top_0()
+            .left_0()
+            .w_full()
+            .h(border)
+            .cursor(CursorStyle::ResizeUpDown),
+        Bottom => handle
+            .bottom_0()
+            .left_0()
+            .w_full()
+            .h(border)
+            .cursor(CursorStyle::ResizeUpDown),
+        Left => handle
+            .top_0()
+            .left_0()
+            .h_full()
+            .w(border)
+            .cursor(CursorStyle::ResizeLeftRight),
+        Right => handle
+            .top_0()
+            .right_0()
+            .h_full()
+            .w(border)
+            .cursor(CursorStyle::ResizeLeftRight),
+        TopLeft => handle
+            .top_0()
+            .left_0()
+            .size(corner)
+            .cursor(CursorStyle::ResizeUpLeftDownRight),
+        BottomRight => handle
+            .bottom_0()
+            .right_0()
+            .size(corner)
+            .cursor(CursorStyle::ResizeUpLeftDownRight),
+        TopRight => handle
+            .top_0()
+            .right_0()
+            .size(corner)
+            .cursor(CursorStyle::ResizeUpRightDownLeft),
+        BottomLeft => handle
+            .bottom_0()
+            .left_0()
+            .size(corner)
+            .cursor(CursorStyle::ResizeUpRightDownLeft),
     }
 }
 
@@ -242,8 +280,14 @@ mod tests {
     #[test]
     fn titlebar_drag_threshold_and_tiled_edges() {
         let origin = gpui::point(px(50.0), px(16.0));
-        assert!(!moved_past_threshold(origin, gpui::point(px(52.0), px(14.0))));
-        assert!(moved_past_threshold(origin, gpui::point(px(47.0), px(16.0))));
+        assert!(!moved_past_threshold(
+            origin,
+            gpui::point(px(52.0), px(14.0))
+        ));
+        assert!(moved_past_threshold(
+            origin,
+            gpui::point(px(47.0), px(16.0))
+        ));
         assert_eq!(resize_edges(Tiling::default()).count(), 8);
         assert_eq!(resize_edges(Tiling::tiled()).count(), 0);
     }

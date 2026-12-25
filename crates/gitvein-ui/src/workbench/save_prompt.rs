@@ -8,11 +8,11 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use gpui::{
-    Context, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
-    StatefulInteractiveElement as _, Styled, div, prelude::FluentBuilder as _, px, rgb,
+    div, prelude::FluentBuilder as _, px, rgb, Context, InteractiveElement as _, IntoElement,
+    MouseButton, ParentElement as _, StatefulInteractiveElement as _, Styled,
 };
 
-use crate::i18n::{UiLocale, strings};
+use crate::i18n::{strings, UiLocale};
 use crate::theme::GitVeinColors;
 
 use super::WorkbenchWindow;

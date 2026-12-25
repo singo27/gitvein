@@ -8,11 +8,11 @@ use std::rc::Rc;
 use gitvein_config::{PersistedTab, WorkspaceSessionState};
 use gitvein_workspace::RepoId;
 use gpui::{App, Axis, Entity, Focusable as _, Subscription, Window};
-use gpui_component::Placement;
 use gpui_component::dock::{
-    DockArea, DockAreaState, DockLayout, DockPlacement, DockSkin, InsertTarget, NodeId, PaneNode,
-    PaneRef, PanelId, PanelInfo, PanelState, PanelStyle, panel_handle,
+    panel_handle, DockArea, DockAreaState, DockLayout, DockPlacement, DockSkin, InsertTarget,
+    NodeId, PaneNode, PaneRef, PanelId, PanelInfo, PanelState, PanelStyle,
 };
+use gpui_component::Placement;
 
 use crate::context_menu::TabCloseItem;
 use crate::editor::DocumentView;
@@ -311,9 +311,7 @@ where
             let mut panels = Vec::new();
             let mut adjusted_active = *active_index;
             for (ix, child) in node.children.iter().enumerate() {
-                if let Some(spec) =
-                    parse_panel_leaf(child, is_valid_repo, is_valid_doc, seen)
-                {
+                if let Some(spec) = parse_panel_leaf(child, is_valid_repo, is_valid_doc, seen) {
                     panels.push(spec);
                 } else if ix < *active_index {
                     adjusted_active = adjusted_active.saturating_sub(1);
@@ -624,7 +622,12 @@ impl DockManager {
         self.entries.insert(id, entry);
     }
 
-    pub(super) fn update_graph_repo(&mut self, id: PanelId, new_repo_id: RepoId, new_title: String) {
+    pub(super) fn update_graph_repo(
+        &mut self,
+        id: PanelId,
+        new_repo_id: RepoId,
+        new_title: String,
+    ) {
         self.index.update_graph_repo(id, new_repo_id.clone());
         if let Some(PanelEntry::GitGraph { repo_id, title, .. }) = self.entries.get_mut(&id) {
             *repo_id = new_repo_id;
@@ -1156,10 +1159,7 @@ mod tests {
         let p_sibling = PanelId::from_u64(13);
 
         idx.register(p_file, PanelKey::Document(PathBuf::from("/ws/old.md")));
-        idx.register(
-            p_child_a,
-            PanelKey::Document(PathBuf::from("/ws/src/a.rs")),
-        );
+        idx.register(p_child_a, PanelKey::Document(PathBuf::from("/ws/src/a.rs")));
         idx.register(
             p_child_b,
             PanelKey::Document(PathBuf::from("/ws/src/nested/b.rs")),
@@ -1185,10 +1185,7 @@ mod tests {
             Some(p_child_b)
         );
         // Sibling with shared string prefix must remain untouched
-        assert_eq!(
-            idx.id_for_path(Path::new("/ws/src2/c.rs")),
-            Some(p_sibling)
-        );
+        assert_eq!(idx.id_for_path(Path::new("/ws/src2/c.rs")), Some(p_sibling));
     }
 
     #[test]

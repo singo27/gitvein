@@ -10,11 +10,19 @@ const APP_ICON_128_PNG: &[u8] = include_bytes!("../../../assets/icon/png/128x128
 /// Monochrome `currentColor` vector brand mark bytes for GPUI `svg().data(...)`.
 pub const APP_ICON_MONO_SVG: &[u8] = include_bytes!("../../../assets/icon/GitVein-mono.svg");
 
-static APP_ICON_SMALL: LazyLock<Arc<Image>> =
-    LazyLock::new(|| Arc::new(Image::from_bytes(ImageFormat::Png, APP_ICON_64_PNG.to_vec())));
+static APP_ICON_SMALL: LazyLock<Arc<Image>> = LazyLock::new(|| {
+    Arc::new(Image::from_bytes(
+        ImageFormat::Png,
+        APP_ICON_64_PNG.to_vec(),
+    ))
+});
 
-static APP_ICON_LARGE: LazyLock<Arc<Image>> =
-    LazyLock::new(|| Arc::new(Image::from_bytes(ImageFormat::Png, APP_ICON_128_PNG.to_vec())));
+static APP_ICON_LARGE: LazyLock<Arc<Image>> = LazyLock::new(|| {
+    Arc::new(Image::from_bytes(
+        ImageFormat::Png,
+        APP_ICON_128_PNG.to_vec(),
+    ))
+});
 
 /// Crisp 64×64 embedded app icon suitable for titlebar and compact badges (16–32px HiDPI).
 pub fn app_icon_small() -> Arc<Image> {
