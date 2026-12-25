@@ -12,18 +12,21 @@ use gitvein_config::write_file_atomic_preserving_symlink;
 use gitvein_git::decode_text_bytes;
 use gitvein_workspace::RepoId;
 use gpui::{
-    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render, ScrollHandle,
-    SharedString, StatefulInteractiveElement as _, Styled, Subscription, Window, div,
-    prelude::FluentBuilder as _, px, rgb,
+    App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, ParentElement as _, Pixels,
+    Point, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled,
+    Subscription, Window, div, prelude::FluentBuilder as _, px, rgb,
 };
 use gpui_component::dock::{BasePanel, Panel, PanelEvent, PanelInfo, PanelState};
 use gpui_component::input::{
-    Editor, EditorState, InputEvent, LineDecoration, LineDecorationCollection,
-    LineDecorationProvider, Position,
+    Copy, Cut, Editor, EditorState, InputEvent, LineDecoration, LineDecorationCollection,
+    LineDecorationProvider, Paste, Position, SelectAll,
 };
+use gpui_component::menu::{PopupMenu, PopupMenuItem};
+use gpui_component::native_menu::NativeMenu;
 use gpui_component::text::TextView;
 
+use crate::context_menu::{ContextTarget, format_path_line};
 use crate::i18n::{UiLocale, fmt_shortcut, strings};
 use crate::theme::{AppearanceSettings, GitVeinColors};
 
@@ -88,6 +91,36 @@ pub struct DocumentSaveResult {
     pub ok: bool,
 }
 
+/// Menu builder closure type used by [`DocumentContextMenuRequest`].
+pub type DocumentContextMenuBuilder =
+    Rc<dyn Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static>;
+
+/// Request to open the window-level single-instance themed `PopupMenu` for the Code Editor
+/// or Markdown Preview surface (SDD-08 §2.3 & §3.4).
+pub struct DocumentContextMenuRequest {
+    pub position: Point<Pixels>,
+    pub target: ContextTarget,
+    pub builder: DocumentContextMenuBuilder,
+}
+
+/// Request to open the window-level themed `PopupMenu` for this Document Dock tab (SDD-08 §3.3).
+#[derive(Debug, Clone)]
+pub struct DocumentTabContextMenuRequest {
+    pub path: PathBuf,
+    pub position: Point<Pixels>,
+}
+
+/// Request to open Git File History for this document inside its owning repository.
+#[derive(Debug, Clone)]
+pub struct DocumentOpenFileHistoryRequest {
+    pub repo_id: RepoId,
+    pub rel_path: String,
+}
+
+/// Localized toast notification request emitted by editor/preview context menu actions.
+#[derive(Debug, Clone)]
+pub struct DocumentToastRequest(pub String);
+
 pub struct DocumentView {
     path: PathBuf,
     rel_path: String,
@@ -122,6 +155,10 @@ pub struct DocumentView {
 impl EventEmitter<DocumentEvent> for DocumentView {}
 impl EventEmitter<DocumentCloseRequest> for DocumentView {}
 impl EventEmitter<DocumentSaveResult> for DocumentView {}
+impl EventEmitter<DocumentContextMenuRequest> for DocumentView {}
+impl EventEmitter<DocumentTabContextMenuRequest> for DocumentView {}
+impl EventEmitter<DocumentOpenFileHistoryRequest> for DocumentView {}
+impl EventEmitter<DocumentToastRequest> for DocumentView {}
 impl EventEmitter<PanelEvent> for DocumentView {}
 
 impl Focusable for DocumentView {
@@ -173,12 +210,23 @@ impl Panel for DocumentView {
         let icon = if self.is_markdown { "◈" } else { "◇" };
         let close_id = SharedString::from(format!("doc-tab-close-{}", self.path.display()));
         let close_path = self.path.clone();
+        let tab_path = self.path.clone();
 
         div()
             .flex()
             .items_center()
             .gap_1p5()
             .text_xs()
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |_, ev: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    cx.emit(DocumentTabContextMenuRequest {
+                        path: tab_path.clone(),
+                        position: ev.position,
+                    });
+                }),
+            )
             .child(div().text_color(rgb(c.muted_foreground)).child(icon))
             .child(
                 div()
@@ -321,6 +369,10 @@ impl DocumentView {
         &self.path
     }
 
+    pub fn rel_path(&self) -> &str {
+        &self.rel_path
+    }
+
     pub fn title(&self) -> &str {
         &self.title
     }
@@ -339,6 +391,47 @@ impl DocumentView {
 
     pub fn is_markdown(&self) -> bool {
         self.is_markdown
+    }
+
+    pub fn view_mode(&self) -> DocViewMode {
+        self.view_mode
+    }
+
+    /// Migrates this open document to a new path after a File Tree rename while preserving
+    /// its in-memory text buffer, dirty flag, cursor/selection, and Undo history.
+    pub fn relocate_path(
+        &mut self,
+        new_path: PathBuf,
+        new_rel_path: String,
+        new_repo_id: Option<RepoId>,
+        new_repo_name: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        let new_title = new_path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| new_rel_path.clone());
+        let new_language = detect_language(&new_path);
+        let new_is_markdown = new_language == "markdown";
+
+        self.path = new_path;
+        self.rel_path = new_rel_path;
+        self.title = new_title;
+        self.repo_id = new_repo_id;
+        self.repo_name = new_repo_name;
+
+        if self.language != new_language {
+            self.language = new_language.clone();
+            self.editor_state.update(cx, |state, cx| {
+                state.set_highlighter(new_language, cx);
+            });
+        }
+
+        self.is_markdown = new_is_markdown;
+        if !self.is_markdown && self.view_mode == DocViewMode::Preview {
+            self.view_mode = DocViewMode::Edit;
+        }
+        cx.notify();
     }
 
     pub fn set_appearance(&mut self, appearance: AppearanceSettings, cx: &mut Context<Self>) {
@@ -971,6 +1064,317 @@ impl DocumentView {
             )
     }
 
+    /// Opens the appropriate themed context menu (Markdown Preview or Code Editor) at `position`
+    /// for keyboard (`Shift+F10`) or programmatic invocation.
+    pub fn open_context_menu(
+        &mut self,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !matches!(self.load_state, DocLoadState::Loaded) {
+            return;
+        }
+        if self.is_markdown && self.view_mode == DocViewMode::Preview {
+            self.open_markdown_preview_context_menu(position, window, cx);
+        } else {
+            self.open_editor_context_menu(position, cx);
+        }
+    }
+
+    fn open_editor_context_menu(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        if !matches!(self.load_state, DocLoadState::Loaded) {
+            return;
+        }
+
+        let (capabilities, hit, editor_focus) = {
+            let state = self.editor_state.read(cx);
+            let hit = state.hit_test(position).or_else(|| state.context_menu_hit());
+            (
+                state.context_menu_capabilities(),
+                hit,
+                state.focus_handle(cx),
+            )
+        };
+        let line = hit.and_then(|h| h.row).map(|r| r + 1);
+
+        let target = ContextTarget::EditorText {
+            path: self.path.clone(),
+            line,
+            is_markdown: self.is_markdown,
+            is_dirty: self.is_dirty,
+        };
+
+        let locale = self.appearance.locale;
+        let is_dirty = self.is_dirty;
+        let is_saving = self.saving;
+        let is_markdown = self.is_markdown;
+        let path = self.path.clone();
+        let rel_path = self.rel_path.clone();
+        let repo_id = self.repo_id.clone();
+        let doc = cx.weak_entity();
+        let editor_state = self.editor_state.clone();
+
+        let builder = Rc::new(
+            move |menu: PopupMenu, _window: &mut Window, cx: &mut Context<PopupMenu>| {
+                let s = strings(locale);
+                let cm = s.context_menu;
+
+                // Keep the editor's selection visibly highlighted while our themed PopupMenu is focused.
+                let menu_focus = menu.focus_handle(cx);
+                editor_state.update(cx, |state, cx| {
+                    state.set_selection_focus(Some(menu_focus), cx);
+                });
+
+                let editable = capabilities.is_editable();
+                let copyable = capabilities.is_copyable();
+                let disabled = capabilities.is_disabled();
+
+                let mut menu = menu
+                    .action_context(editor_focus.clone())
+                    .menu_with_disabled(cm.cut, Box::new(Cut), !(editable && copyable))
+                    .menu_with_disabled(cm.copy, Box::new(Copy), !copyable)
+                    .menu_with_disabled(cm.paste, Box::new(Paste), !editable)
+                    .menu_with_disabled(cm.select_all, Box::new(SelectAll), disabled)
+                    .separator();
+
+                // Save
+                let doc_save = doc.clone();
+                menu = menu.item(
+                    PopupMenuItem::new(cm.save)
+                        .disabled(!is_dirty || is_saving)
+                        .on_click(move |_, _, cx| {
+                            let _ = doc_save.update(cx, |this, cx| this.save(cx));
+                        }),
+                );
+
+                // Find
+                let doc_find = doc.clone();
+                menu = menu.item(PopupMenuItem::new(cm.find).on_click(move |_, window, cx| {
+                    let _ = doc_find.update(cx, |this, cx| {
+                        this.open_find_bar(false, window, cx);
+                    });
+                }));
+
+                // Replace
+                let doc_replace = doc.clone();
+                menu = menu.item(
+                    PopupMenuItem::new(cm.replace).on_click(move |_, window, cx| {
+                        let _ = doc_replace.update(cx, |this, cx| {
+                            this.open_find_bar(true, window, cx);
+                        });
+                    }),
+                );
+
+                // Markdown: Switch to Preview Mode
+                if is_markdown {
+                    let doc_preview = doc.clone();
+                    menu = menu.item(PopupMenuItem::new(cm.switch_to_preview).on_click(
+                        move |_, _, cx| {
+                            let _ = doc_preview.update(cx, |this, cx| {
+                                this.view_mode = DocViewMode::Preview;
+                                cx.notify();
+                            });
+                        },
+                    ));
+                }
+
+                menu = menu.separator();
+
+                // Copy path:line reference when cursor/click hit a line
+                if let Some(line_no) = line {
+                    let ref_text = format_path_line(&rel_path, line_no);
+                    let doc_toast = doc.clone();
+                    menu = menu.item(PopupMenuItem::new(cm.copy_path_line).on_click(
+                        move |_, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(ref_text.clone()));
+                            let _ = doc_toast.update(cx, |_, cx| {
+                                cx.emit(DocumentToastRequest(cm.toast_copied_path_line.to_string()));
+                            });
+                        },
+                    ));
+                }
+
+                // View File Git History (when document belongs to a Git repository)
+                if let Some(rid) = repo_id.clone() {
+                    let history_rel = rel_path.clone();
+                    let doc_hist = doc.clone();
+                    menu = menu.item(PopupMenuItem::new(cm.view_file_git_history).on_click(
+                        move |_, _, cx| {
+                            let _ = doc_hist.update(cx, |_, cx| {
+                                cx.emit(DocumentOpenFileHistoryRequest {
+                                    repo_id: rid.clone(),
+                                    rel_path: history_rel.clone(),
+                                });
+                            });
+                        },
+                    ));
+                }
+
+                // Copy Relative Path
+                let rel_copy = rel_path.clone();
+                let doc_rel = doc.clone();
+                menu = menu.item(PopupMenuItem::new(cm.copy_relative_path).on_click(
+                    move |_, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(rel_copy.clone()));
+                        let _ = doc_rel.update(cx, |_, cx| {
+                            cx.emit(DocumentToastRequest(cm.toast_copied_path.to_string()));
+                        });
+                    },
+                ));
+
+                // Copy Absolute Path
+                let abs_copy = path.to_string_lossy().into_owned();
+                let doc_abs = doc.clone();
+                menu = menu.item(PopupMenuItem::new(cm.copy_absolute_path).on_click(
+                    move |_, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(abs_copy.clone()));
+                        let _ = doc_abs.update(cx, |_, cx| {
+                            cx.emit(DocumentToastRequest(cm.toast_copied_path.to_string()));
+                        });
+                    },
+                ));
+
+                // Reveal in System
+                let reveal_path = path.clone();
+                menu = menu.item(PopupMenuItem::new(cm.reveal_in_file_manager).on_click(
+                    move |_, _, cx| {
+                        cx.reveal_path(&reveal_path);
+                    },
+                ));
+
+                menu
+            },
+        );
+
+        cx.emit(DocumentContextMenuRequest {
+            position,
+            target,
+            builder,
+        });
+    }
+
+    fn open_markdown_preview_context_menu(
+        &mut self,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if !matches!(self.load_state, DocLoadState::Loaded) {
+            return;
+        }
+
+        let target = ContextTarget::MarkdownPreview {
+            path: self.path.clone(),
+        };
+
+        // Preserve focus on TextView (when inside this DocumentView) so dispatching `Copy`
+        // copies the user's current Markdown preview selection without leaking to another pane.
+        let copy_action_target = window
+            .focused(cx)
+            .filter(|_| self.focus_handle.contains_focused(window, cx))
+            .unwrap_or_else(|| self.focus_handle.clone());
+
+        let locale = self.appearance.locale;
+        let path = self.path.clone();
+        let rel_path = self.rel_path.clone();
+        let repo_id = self.repo_id.clone();
+        let doc = cx.weak_entity();
+        let editor_state = self.editor_state.clone();
+
+        let builder = Rc::new(
+            move |menu: PopupMenu, _window: &mut Window, _cx: &mut Context<PopupMenu>| {
+                let s = strings(locale);
+                let cm = s.context_menu;
+
+                let mut menu = menu
+                    .action_context(copy_action_target.clone())
+                    .menu(cm.copy_selected_text, Box::new(Copy));
+
+                // Copy All Markdown Source
+                let ed_copy = editor_state.clone();
+                let doc_copy = doc.clone();
+                menu = menu
+                    .item(PopupMenuItem::new(cm.copy_all_markdown).on_click(move |_, _, cx| {
+                        let source = ed_copy.read(cx).value().to_string();
+                        cx.write_to_clipboard(ClipboardItem::new_string(source));
+                        let _ = doc_copy.update(cx, |_, cx| {
+                            cx.emit(DocumentToastRequest(cm.toast_copied.to_string()));
+                        });
+                    }))
+                    .separator();
+
+                // Switch to Source Editor
+                let doc_edit = doc.clone();
+                menu = menu.item(PopupMenuItem::new(cm.switch_to_source).on_click(
+                    move |_, window, cx| {
+                        let _ = doc_edit.update(cx, |this, cx| {
+                            this.view_mode = DocViewMode::Edit;
+                            this.editor_state.update(cx, |st, cx| st.focus(window, cx));
+                            cx.notify();
+                        });
+                    },
+                ));
+
+                // View File Git History (when document belongs to a Git repository)
+                if let Some(rid) = repo_id.clone() {
+                    let history_rel = rel_path.clone();
+                    let doc_hist = doc.clone();
+                    menu = menu.item(PopupMenuItem::new(cm.view_file_git_history).on_click(
+                        move |_, _, cx| {
+                            let _ = doc_hist.update(cx, |_, cx| {
+                                cx.emit(DocumentOpenFileHistoryRequest {
+                                    repo_id: rid.clone(),
+                                    rel_path: history_rel.clone(),
+                                });
+                            });
+                        },
+                    ));
+                }
+
+                // Copy Relative Path
+                let rel_copy = rel_path.clone();
+                let doc_rel = doc.clone();
+                menu = menu.item(PopupMenuItem::new(cm.copy_relative_path).on_click(
+                    move |_, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(rel_copy.clone()));
+                        let _ = doc_rel.update(cx, |_, cx| {
+                            cx.emit(DocumentToastRequest(cm.toast_copied_path.to_string()));
+                        });
+                    },
+                ));
+
+                // Copy Absolute Path
+                let abs_copy = path.to_string_lossy().into_owned();
+                let doc_abs = doc.clone();
+                menu = menu.item(PopupMenuItem::new(cm.copy_absolute_path).on_click(
+                    move |_, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(abs_copy.clone()));
+                        let _ = doc_abs.update(cx, |_, cx| {
+                            cx.emit(DocumentToastRequest(cm.toast_copied_path.to_string()));
+                        });
+                    },
+                ));
+
+                // Reveal in System
+                let reveal_path = path.clone();
+                menu = menu.item(PopupMenuItem::new(cm.reveal_in_file_manager).on_click(
+                    move |_, _, cx| {
+                        cx.reveal_path(&reveal_path);
+                    },
+                ));
+
+                menu
+            },
+        );
+
+        cx.emit(DocumentContextMenuRequest {
+            position,
+            target,
+            builder,
+        });
+    }
+
     fn render_conflict_banner(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let c = self.colors;
         let s = strings(self.appearance.locale);
@@ -1195,6 +1599,17 @@ impl Render for DocumentView {
                             .overflow_y_scroll()
                             .p_6()
                             .text_size(px(self.appearance.effective_code_px))
+                            .on_mouse_down(
+                                MouseButton::Right,
+                                cx.listener(|this, ev: &MouseDownEvent, window, cx| {
+                                    cx.stop_propagation();
+                                    this.open_markdown_preview_context_menu(
+                                        ev.position,
+                                        window,
+                                        cx,
+                                    );
+                                }),
+                            )
                             .child(
                                 div().max_w(px(self.appearance.scale(820.0))).child(
                                     TextView::markdown(md_id, current_text).selectable(true),
@@ -1203,14 +1618,23 @@ impl Render for DocumentView {
                             .into_any_element()
                     } else {
                         div()
+                            .id("code-editor-container")
                             .flex_1()
                             .min_h_0()
                             .w_full()
                             .overflow_hidden()
+                            .on_mouse_down(
+                                MouseButton::Right,
+                                cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                                    cx.stop_propagation();
+                                    this.open_editor_context_menu(ev.position, cx);
+                                }),
+                            )
                             .child(
                                 Editor::new(&self.editor_state)
                                     .h(gpui::relative(1.0))
-                                    .bordered(false),
+                                    .bordered(false)
+                                    .context_menu(|_, _, _| NativeMenu::new()),
                             )
                             .into_any_element()
                     }

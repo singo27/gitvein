@@ -4,6 +4,7 @@
 use std::collections::HashSet;
 use std::ops::Range;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -13,14 +14,16 @@ use gitvein_search::{
 };
 use gitvein_workspace::DiscoveredRepo;
 use gpui::{
-    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render, ScrollHandle,
-    StatefulInteractiveElement as _, Styled, Subscription, UniformListScrollHandle, Window, div,
-    prelude::FluentBuilder as _, px, rems, rgb, uniform_list,
+    App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, ParentElement as _, Pixels,
+    Point, Render, ScrollHandle, StatefulInteractiveElement as _, Styled, Subscription,
+    UniformListScrollHandle, Window, div, prelude::FluentBuilder as _, px, rems, rgb, uniform_list,
 };
 use gpui_component::Sizable;
 use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::menu::{PopupMenu, PopupMenuItem};
 
+use crate::context_menu::{ContextTarget, format_path_line};
 use crate::i18n::{UiLocale, fmt_shortcut, strings};
 use crate::theme::{AppearanceSettings, GitVeinColors};
 
@@ -70,6 +73,35 @@ pub enum ContentSearchEvent {
     },
 }
 
+/// Menu builder closure type used by [`SearchContextMenuRequest`].
+pub type SearchContextMenuBuilder =
+    Rc<dyn Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static>;
+
+/// Request to open the window-level single-instance themed `PopupMenu` for a search result row
+/// (SDD-08 §3.8).
+pub struct SearchContextMenuRequest {
+    pub position: Point<Pixels>,
+    pub target: ContextTarget,
+    pub builder: SearchContextMenuBuilder,
+}
+
+/// Request to open a search result file (optionally jumping to a 1-based line) in the other split pane.
+#[derive(Debug, Clone)]
+pub struct SearchOpenInOtherSplitRequest {
+    pub path: PathBuf,
+    pub line: Option<usize>,
+}
+
+/// Request to open Git File History for a search result file.
+#[derive(Debug, Clone)]
+pub struct SearchOpenFileHistoryRequest {
+    pub path: PathBuf,
+}
+
+/// Localized toast notification request emitted by content search context menu actions.
+#[derive(Debug, Clone)]
+pub struct SearchToastRequest(pub String);
+
 pub struct ContentSearchView {
     roots: Vec<PathBuf>,
     repos: Vec<DiscoveredRepo>,
@@ -88,6 +120,7 @@ pub struct ContentSearchView {
     replace_open: bool,
     filter_open: bool,
     collapsed_files: HashSet<PathBuf>,
+    context_highlight: Option<ContextTarget>,
 
     searching: bool,
     result: ContentSearchResult,
@@ -101,6 +134,10 @@ pub struct ContentSearchView {
 }
 
 impl EventEmitter<ContentSearchEvent> for ContentSearchView {}
+impl EventEmitter<SearchContextMenuRequest> for ContentSearchView {}
+impl EventEmitter<SearchOpenInOtherSplitRequest> for ContentSearchView {}
+impl EventEmitter<SearchOpenFileHistoryRequest> for ContentSearchView {}
+impl EventEmitter<SearchToastRequest> for ContentSearchView {}
 
 impl Focusable for ContentSearchView {
     fn focus_handle(&self, _: &App) -> FocusHandle {
@@ -160,6 +197,7 @@ impl ContentSearchView {
             replace_open: false,
             filter_open: false,
             collapsed_files: HashSet::new(),
+            context_highlight: None,
             searching: false,
             result: ContentSearchResult::default(),
             flat_rows: Vec::new(),
@@ -179,6 +217,34 @@ impl ContentSearchView {
         self.colors = appearance.colors;
         self.appearance = appearance;
         cx.notify();
+    }
+
+    /// Updates the non-destructive right-click highlight target synced from `ContextMenuHost`.
+    pub fn set_context_highlight(
+        &mut self,
+        target: Option<ContextTarget>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.context_highlight != target {
+            self.context_highlight = target;
+            cx.notify();
+        }
+    }
+
+    /// Pre-fills the include glob filter (e.g. from File Tree "Search in This Directory"),
+    /// expands the filter section, focuses the search query input, and refreshes results.
+    pub fn set_include_filter(
+        &mut self,
+        include_glob: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.filter_open = true;
+        self.include_input.update(cx, |inp, cx| {
+            inp.set_value(include_glob, window, cx);
+        });
+        self.focus_query(window, cx);
+        self.trigger_search(window, cx);
     }
 
     pub fn set_workspace_scope(
@@ -280,6 +346,281 @@ impl ContentSearchView {
         }
         self.rebuild_flat_rows();
         cx.notify();
+    }
+
+    fn collapse_all_groups(&mut self, cx: &mut Context<Self>) {
+        self.collapsed_files
+            .extend(self.result.groups.iter().map(|g| g.path.clone()));
+        self.rebuild_flat_rows();
+        cx.notify();
+    }
+
+    fn expand_all_groups(&mut self, cx: &mut Context<Self>) {
+        if !self.collapsed_files.is_empty() {
+            self.collapsed_files.clear();
+            self.rebuild_flat_rows();
+            cx.notify();
+        }
+    }
+
+    fn open_file_group_context_menu(
+        &mut self,
+        group_idx: usize,
+        position: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(group) = self.result.groups.get(group_idx) else {
+            return;
+        };
+
+        let path = group.path.clone();
+        let rel_path = group.relative_path.clone();
+        let has_repo = group.repo_id.is_some();
+        let first_line = group.matches.first().map(|m| m.line_number);
+        let is_collapsed = self.collapsed_files.contains(&path);
+        let all_collapsed = !self.result.groups.is_empty()
+            && self
+                .result
+                .groups
+                .iter()
+                .all(|g| self.collapsed_files.contains(&g.path));
+        let any_collapsed = self
+            .result
+            .groups
+            .iter()
+            .any(|g| self.collapsed_files.contains(&g.path));
+
+        let target = ContextTarget::SearchFileGroup { path: path.clone() };
+        let locale = self.appearance.locale;
+        let view = cx.weak_entity();
+
+        let builder = Rc::new(
+            move |menu: PopupMenu, _window: &mut Window, _cx: &mut Context<PopupMenu>| {
+                let s = strings(locale);
+                let cm = s.context_menu;
+
+                // Open File
+                let open_path = path.clone();
+                let open_line = first_line.unwrap_or(1);
+                let view_open = view.clone();
+                let mut menu = menu.item(PopupMenuItem::new(cm.open).on_click(move |_, _, cx| {
+                    let _ = view_open.update(cx, |_, cx| {
+                        cx.emit(ContentSearchEvent::OpenMatch {
+                            path: open_path.clone(),
+                            line_number: open_line,
+                            split_right: false,
+                        });
+                    });
+                }));
+
+                // Open in Other Split
+                let split_path = path.clone();
+                let view_split = view.clone();
+                menu = menu.item(PopupMenuItem::new(cm.open_in_split).on_click(
+                    move |_, _, cx| {
+                        let _ = view_split.update(cx, |_, cx| {
+                            cx.emit(SearchOpenInOtherSplitRequest {
+                                path: split_path.clone(),
+                                line: first_line,
+                            });
+                        });
+                    },
+                ));
+
+                // Collapse / Expand Group
+                let toggle_label = if is_collapsed {
+                    cm.expand_file_results
+                } else {
+                    cm.collapse_file_results
+                };
+                let toggle_path = path.clone();
+                let view_toggle = view.clone();
+                menu = menu.item(PopupMenuItem::new(toggle_label).on_click(move |_, _, cx| {
+                    let _ = view_toggle.update(cx, |this, cx| {
+                        this.toggle_group(toggle_path.clone(), cx);
+                    });
+                }));
+
+                // Collapse All
+                let view_collapse_all = view.clone();
+                menu = menu.item(
+                    PopupMenuItem::new(cm.collapse_all_results)
+                        .disabled(all_collapsed)
+                        .on_click(move |_, _, cx| {
+                            let _ = view_collapse_all.update(cx, |this, cx| {
+                                this.collapse_all_groups(cx);
+                            });
+                        }),
+                );
+
+                // Expand All
+                let view_expand_all = view.clone();
+                menu = menu.item(
+                    PopupMenuItem::new(cm.expand_all_results)
+                        .disabled(!any_collapsed)
+                        .on_click(move |_, _, cx| {
+                            let _ = view_expand_all.update(cx, |this, cx| {
+                                this.expand_all_groups(cx);
+                            });
+                        }),
+                );
+
+                // View File Git History (when file belongs to a Git repository)
+                if has_repo {
+                    let hist_path = path.clone();
+                    let view_hist = view.clone();
+                    menu = menu.item(PopupMenuItem::new(cm.view_file_git_history).on_click(
+                        move |_, _, cx| {
+                            let _ = view_hist.update(cx, |_, cx| {
+                                cx.emit(SearchOpenFileHistoryRequest {
+                                    path: hist_path.clone(),
+                                });
+                            });
+                        },
+                    ));
+                }
+
+                menu = menu.separator();
+
+                // Copy Relative Path
+                let rel_copy = rel_path.clone();
+                let view_rel = view.clone();
+                menu = menu.item(PopupMenuItem::new(cm.copy_relative_path).on_click(
+                    move |_, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(rel_copy.clone()));
+                        let _ = view_rel.update(cx, |_, cx| {
+                            cx.emit(SearchToastRequest(cm.toast_copied_path.to_string()));
+                        });
+                    },
+                ));
+
+                // Copy Absolute Path
+                let abs_copy = path.to_string_lossy().into_owned();
+                let view_abs = view.clone();
+                menu = menu.item(PopupMenuItem::new(cm.copy_absolute_path).on_click(
+                    move |_, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(abs_copy.clone()));
+                        let _ = view_abs.update(cx, |_, cx| {
+                            cx.emit(SearchToastRequest(cm.toast_copied_path.to_string()));
+                        });
+                    },
+                ));
+
+                // Reveal in System
+                let reveal_path = path.clone();
+                menu = menu.item(PopupMenuItem::new(cm.reveal_in_file_manager).on_click(
+                    move |_, _, cx| {
+                        cx.reveal_path(&reveal_path);
+                    },
+                ));
+
+                menu
+            },
+        );
+
+        cx.emit(SearchContextMenuRequest {
+            position,
+            target,
+            builder,
+        });
+    }
+
+    fn open_match_row_context_menu(
+        &mut self,
+        group_idx: usize,
+        match_idx: usize,
+        position: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(group) = self.result.groups.get(group_idx) else {
+            return;
+        };
+        let Some(m) = group.matches.get(match_idx) else {
+            return;
+        };
+
+        let path = group.path.clone();
+        let rel_path = group.relative_path.clone();
+        let line_number = m.line_number;
+        let matched_line = m.line_preview.clone();
+        let target = ContextTarget::SearchMatchRow {
+            path: path.clone(),
+            line_number,
+        };
+        let locale = self.appearance.locale;
+        let view = cx.weak_entity();
+
+        let builder = Rc::new(
+            move |menu: PopupMenu, _window: &mut Window, _cx: &mut Context<PopupMenu>| {
+                let s = strings(locale);
+                let cm = s.context_menu;
+
+                // Open & Jump to Line
+                let open_path = path.clone();
+                let view_open = view.clone();
+                let mut menu = menu.item(PopupMenuItem::new(cm.open_and_jump_to_line).on_click(
+                    move |_, _, cx| {
+                        let _ = view_open.update(cx, |_, cx| {
+                            cx.emit(ContentSearchEvent::OpenMatch {
+                                path: open_path.clone(),
+                                line_number,
+                                split_right: false,
+                            });
+                        });
+                    },
+                ));
+
+                // Open in Other Split & Jump
+                let split_path = path.clone();
+                let view_split = view.clone();
+                menu = menu
+                    .item(
+                        PopupMenuItem::new(cm.open_split_and_jump_to_line).on_click(
+                            move |_, _, cx| {
+                                let _ = view_split.update(cx, |_, cx| {
+                                    cx.emit(SearchOpenInOtherSplitRequest {
+                                        path: split_path.clone(),
+                                        line: Some(line_number),
+                                    });
+                                });
+                            },
+                        ),
+                    )
+                    .separator();
+
+                // Copy Matched Line Text
+                let line_copy = matched_line.clone();
+                let view_line = view.clone();
+                menu = menu.item(PopupMenuItem::new(cm.copy_match_line).on_click(
+                    move |_, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(line_copy.clone()));
+                        let _ = view_line.update(cx, |_, cx| {
+                            cx.emit(SearchToastRequest(cm.toast_copied.to_string()));
+                        });
+                    },
+                ));
+
+                // Copy path:line Reference
+                let path_line = format_path_line(&rel_path, line_number);
+                let view_ref = view.clone();
+                menu = menu.item(PopupMenuItem::new(cm.copy_path_line).on_click(
+                    move |_, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(path_line.clone()));
+                        let _ = view_ref.update(cx, |_, cx| {
+                            cx.emit(SearchToastRequest(cm.toast_copied_path_line.to_string()));
+                        });
+                    },
+                ));
+
+                menu
+            },
+        );
+
+        cx.emit(SearchContextMenuRequest {
+            position,
+            target,
+            builder,
+        });
     }
 
     fn render_opt_btn(
@@ -605,6 +946,11 @@ impl Render for ContentSearchView {
                                             };
                                             let collapsed =
                                                 view.collapsed_files.contains(&group.path);
+                                            let is_ctx_highlighted = matches!(
+                                                view.context_highlight.as_ref(),
+                                                Some(ContextTarget::SearchFileGroup { path })
+                                                    if path == &group.path
+                                            );
                                             let toggle_path = group.path.clone();
                                             let rel_dir = group
                                                 .relative_path
@@ -612,22 +958,51 @@ impl Render for ContentSearchView {
                                                 .map(|(d, _)| d.to_string())
                                                 .unwrap_or_default();
                                             let ent = entity.clone();
+                                            let ent_ctx = entity.clone();
 
                                             div()
                                                 .id(("sr-group", group_idx))
                                                 .h(px(row_h))
                                                 .px_1p5()
                                                 .rounded(px(4.0))
-                                                .hover(move |st| {
+                                                .border_1()
+                                                .border_color(if is_ctx_highlighted {
+                                                    GitVeinColors::with_alpha(c.primary, 0.55)
+                                                } else {
+                                                    gpui::transparent_black()
+                                                })
+                                                .when(is_ctx_highlighted, |st| {
                                                     st.bg(GitVeinColors::with_alpha(
-                                                        c.foreground,
-                                                        0.06,
+                                                        c.primary,
+                                                        0.08,
                                                     ))
+                                                })
+                                                .hover(move |st| {
+                                                    if is_ctx_highlighted {
+                                                        st
+                                                    } else {
+                                                        st.bg(GitVeinColors::with_alpha(
+                                                            c.foreground,
+                                                            0.06,
+                                                        ))
+                                                    }
                                                 })
                                                 .flex()
                                                 .items_center()
                                                 .gap_1()
                                                 .cursor_pointer()
+                                                .on_mouse_down(
+                                                    MouseButton::Right,
+                                                    move |ev: &MouseDownEvent, _, cx| {
+                                                        cx.stop_propagation();
+                                                        let pos = ev.position;
+                                                        ent_ctx.update(cx, |this, cx| {
+                                                            this.open_file_group_context_menu(
+                                                                group_idx, pos, cx,
+                                                            );
+                                                        });
+                                                    },
+                                                )
                                                 .on_click(move |_, _, cx| {
                                                     let path = toggle_path.clone();
                                                     ent.update(cx, |this, cx| {
@@ -682,9 +1057,17 @@ impl Render for ContentSearchView {
                                             let hit_path = group.path.clone();
                                             let split_path = group.path.clone();
                                             let ln = m.line_number;
+                                            let is_ctx_highlighted = matches!(
+                                                view.context_highlight.as_ref(),
+                                                Some(ContextTarget::SearchMatchRow {
+                                                    path,
+                                                    line_number
+                                                }) if path == &group.path && *line_number == ln
+                                            );
                                             let id_key = group_idx * 10_000 + match_idx;
                                             let ent_open = entity.clone();
                                             let ent_split = entity.clone();
+                                            let ent_ctx = entity.clone();
 
                                             div()
                                                 .id(("sr-hit", id_key))
@@ -692,16 +1075,44 @@ impl Render for ContentSearchView {
                                                 .pl_4()
                                                 .pr_1p5()
                                                 .rounded(px(4.0))
-                                                .hover(move |st| {
+                                                .border_1()
+                                                .border_color(if is_ctx_highlighted {
+                                                    GitVeinColors::with_alpha(c.primary, 0.55)
+                                                } else {
+                                                    gpui::transparent_black()
+                                                })
+                                                .when(is_ctx_highlighted, |st| {
                                                     st.bg(GitVeinColors::with_alpha(
-                                                        c.foreground,
-                                                        0.07,
+                                                        c.primary,
+                                                        0.08,
                                                     ))
+                                                })
+                                                .hover(move |st| {
+                                                    if is_ctx_highlighted {
+                                                        st
+                                                    } else {
+                                                        st.bg(GitVeinColors::with_alpha(
+                                                            c.foreground,
+                                                            0.07,
+                                                        ))
+                                                    }
                                                 })
                                                 .flex()
                                                 .items_center()
                                                 .gap_1p5()
                                                 .cursor_pointer()
+                                                .on_mouse_down(
+                                                    MouseButton::Right,
+                                                    move |ev: &MouseDownEvent, _, cx| {
+                                                        cx.stop_propagation();
+                                                        let pos = ev.position;
+                                                        ent_ctx.update(cx, |this, cx| {
+                                                            this.open_match_row_context_menu(
+                                                                group_idx, match_idx, pos, cx,
+                                                            );
+                                                        });
+                                                    },
+                                                )
                                                 .on_click(move |_, _, cx| {
                                                     let path = hit_path.clone();
                                                     ent_open.update(cx, |_, cx| {
