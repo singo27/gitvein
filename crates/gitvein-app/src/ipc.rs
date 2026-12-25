@@ -321,38 +321,22 @@ pub fn try_forward_or_start_server(
 }
 
 /// Attempts to send an `OpenRequest` to an existing primary instance without starting a server.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub fn send_open_request(
     endpoint: &IpcEndpoint,
     request: &OpenRequest,
     timeout: Duration,
 ) -> Result<OpenResponse, IpcError> {
-    #[cfg(unix)]
-    {
-        unix_ipc::send_open_request(&endpoint.path, request, timeout)
-    }
-
-    #[cfg(windows)]
-    {
-        tcp_ipc::send_open_request(&endpoint.path, request, timeout)
-    }
+    unix_ipc::send_open_request(&endpoint.path, request, timeout)
 }
 
 /// Starts the IPC server directly at `endpoint`, recovering any stale socket/lockfile.
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub fn start_server(
     endpoint: &IpcEndpoint,
     timeout: Duration,
 ) -> Result<(IpcServerGuard, async_channel::Receiver<OpenRequest>), IpcError> {
-    #[cfg(unix)]
-    {
-        unix_ipc::start_server(&endpoint.path, timeout)
-    }
-
-    #[cfg(windows)]
-    {
-        tcp_ipc::start_server(&endpoint.path, timeout)
-    }
+    unix_ipc::start_server(&endpoint.path, timeout)
 }
 
 fn read_bounded_line<R: BufRead>(reader: &mut R) -> io::Result<Option<String>> {
