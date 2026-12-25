@@ -46,11 +46,23 @@ use tracing::info;
 use crate::context_menu::{
     ContextMenuHost, ContextMenuOwner, ContextTarget, TabCloseScope, plan_tab_batch_close,
 };
-use crate::editor::{DocumentCloseRequest, DocumentEvent, DocumentSaveResult, DocumentView};
-use crate::git_graph::{GitGraphCloseRequest, GitGraphEvent, GitGraphView, RepoOption};
+use crate::editor::{
+    DocumentCloseRequest, DocumentContextMenuRequest, DocumentEvent,
+    DocumentOpenFileHistoryRequest, DocumentSaveResult, DocumentTabContextMenuRequest,
+    DocumentToastRequest, DocumentView,
+};
+use crate::git_graph::{
+    GitGraphCloseRequest, GitGraphContextMenuRequest, GitGraphEvent,
+    GitGraphOpenFileAtLineRequest, GitGraphOpenInOtherSplitRequest, GitGraphTabContextMenuRequest,
+    GitGraphToastRequest, GitGraphView, RepoOption,
+};
 use crate::i18n::{UiLocale, strings};
 use crate::linux_window::WindowFrame;
-use crate::search::{ContentSearchEvent, ContentSearchView, QuickOpenEvent, QuickOpenModal};
+use crate::search::{
+    ContentSearchEvent, ContentSearchView, QuickOpenEvent, QuickOpenModal,
+    SearchContextMenuRequest, SearchOpenFileHistoryRequest, SearchOpenInOtherSplitRequest,
+    SearchToastRequest,
+};
 use crate::settings::{
     SettingsEvent, SettingsModal, SettingsPathContextMenuRequest, SettingsSection,
 };
@@ -157,6 +169,10 @@ impl ContextMenuOwner for WorkbenchWindow {
     fn context_menu_host_mut(&mut self) -> &mut ContextMenuHost {
         &mut self.context_menu
     }
+
+    fn on_context_menu_dismissed(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+        self.sync_context_highlights(cx);
+    }
 }
 
 impl WorkbenchWindow {
@@ -234,6 +250,50 @@ impl WorkbenchWindow {
             }
         });
 
+        let search_ctx_menu_sub = cx.subscribe_in(
+            &search_view,
+            window,
+            |this, _, req: &SearchContextMenuRequest, window, cx| {
+                let builder = req.builder.clone();
+                this.open_context_menu(
+                    req.position,
+                    req.target.clone(),
+                    move |menu, window, cx| builder(menu, window, cx),
+                    window,
+                    cx,
+                );
+            },
+        );
+        let search_split_sub = cx.subscribe_in(
+            &search_view,
+            window,
+            |this, _, req: &SearchOpenInOtherSplitRequest, window, cx| {
+                this.open_document(req.path.clone(), true, true, req.line, window, cx);
+            },
+        );
+        let search_history_sub = cx.subscribe_in(
+            &search_view,
+            window,
+            |this, _, req: &SearchOpenFileHistoryRequest, window, cx| {
+                let resolved = this.active_runtime().and_then(|rt| {
+                    let rid = resolve_repo_for_path(&rt.discovery.repos, &req.path)?;
+                    let repo = rt.discovery.repo_by_id(&rid)?;
+                    let rel = relative_path_slash(&repo.root_path, &req.path);
+                    Some((rid, rel))
+                });
+                if let Some((rid, rel_path)) = resolved {
+                    this.open_file_git_history(rid, rel_path, window, cx);
+                }
+            },
+        );
+        let search_toast_sub = cx.subscribe_in(
+            &search_view,
+            window,
+            |this, _, req: &SearchToastRequest, window, cx| {
+                this.show_toast(req.0.clone(), window, cx);
+            },
+        );
+
         let appearance_sub = cx.observe_window_appearance(window, |this, window, cx| {
             if this.config.ui.theme == ThemeMode::System {
                 this.apply_appearance_everywhere(window, cx);
@@ -280,7 +340,15 @@ impl WorkbenchWindow {
             tree_scroll: UniformListScrollHandle::new(),
             window_frame: WindowFrame::default(),
             focus_handle: cx.focus_handle(),
-            _subscriptions: vec![dock_sub, search_sub, appearance_sub],
+            _subscriptions: vec![
+                dock_sub,
+                search_sub,
+                search_ctx_menu_sub,
+                search_split_sub,
+                search_history_sub,
+                search_toast_sub,
+                appearance_sub,
+            ],
         };
 
         // Ensure global shortcuts work immediately on startup.
@@ -441,7 +509,66 @@ impl WorkbenchWindow {
             },
         );
 
-        Some((view, title, vec![ev_sub, close_sub]))
+        let ctx_menu_sub = cx.subscribe_in(
+            &view,
+            window,
+            |wb, _, req: &GitGraphContextMenuRequest, window, cx| {
+                let builder = req.builder.clone();
+                wb.open_context_menu(
+                    req.position,
+                    req.target.clone(),
+                    move |menu, window, cx| builder(menu, window, cx),
+                    window,
+                    cx,
+                );
+            },
+        );
+
+        let tab_menu_sub = cx.subscribe_in(
+            &view,
+            window,
+            |wb, _, req: &GitGraphTabContextMenuRequest, window, cx| {
+                wb.open_graph_tab_context_menu(req.repo_id.clone(), req.position, window, cx);
+            },
+        );
+
+        let split_sub = cx.subscribe_in(
+            &view,
+            window,
+            |wb, _, req: &GitGraphOpenInOtherSplitRequest, window, cx| {
+                wb.open_document(req.path.clone(), true, true, req.line, window, cx);
+            },
+        );
+
+        let open_at_line_sub = cx.subscribe_in(
+            &view,
+            window,
+            |wb, _, req: &GitGraphOpenFileAtLineRequest, window, cx| {
+                wb.open_document(req.path.clone(), false, true, req.line, window, cx);
+            },
+        );
+
+        let toast_sub = cx.subscribe_in(
+            &view,
+            window,
+            |wb, _, req: &GitGraphToastRequest, window, cx| {
+                wb.show_toast(req.0.clone(), window, cx);
+            },
+        );
+
+        Some((
+            view,
+            title,
+            vec![
+                ev_sub,
+                close_sub,
+                ctx_menu_sub,
+                tab_menu_sub,
+                split_sub,
+                open_at_line_sub,
+                toast_sub,
+            ],
+        ))
     }
 
     fn build_document_entity(
@@ -520,7 +647,65 @@ impl WorkbenchWindow {
             },
         );
 
-        (view, title, vec![ev_sub, close_sub, save_res_sub])
+        let ctx_menu_sub = cx.subscribe_in(
+            &view,
+            window,
+            |wb, _, req: &DocumentContextMenuRequest, window, cx| {
+                let builder = req.builder.clone();
+                wb.open_context_menu(
+                    req.position,
+                    req.target.clone(),
+                    move |menu, window, cx| builder(menu, window, cx),
+                    window,
+                    cx,
+                );
+            },
+        );
+
+        let tab_menu_sub = cx.subscribe_in(
+            &view,
+            window,
+            |wb, _, req: &DocumentTabContextMenuRequest, window, cx| {
+                wb.open_doc_tab_context_menu(req.path.clone(), req.position, window, cx);
+            },
+        );
+
+        let file_history_sub = cx.subscribe_in(
+            &view,
+            window,
+            |wb, dv, req: &DocumentOpenFileHistoryRequest, window, cx| {
+                let doc_path = dv.read(cx).path().to_path_buf();
+                let repo_rel = wb
+                    .active_runtime()
+                    .and_then(|rt| rt.discovery.repo_by_id(&req.repo_id))
+                    .and_then(|repo| doc_path.strip_prefix(&repo.root_path).ok())
+                    .map(|p| p.to_string_lossy().replace('\\', "/"))
+                    .unwrap_or_else(|| req.rel_path.clone());
+                wb.open_file_git_history(req.repo_id.clone(), repo_rel, window, cx);
+            },
+        );
+
+        let toast_sub = cx.subscribe_in(
+            &view,
+            window,
+            |wb, _, req: &DocumentToastRequest, window, cx| {
+                wb.show_toast(req.0.clone(), window, cx);
+            },
+        );
+
+        (
+            view,
+            title,
+            vec![
+                ev_sub,
+                close_sub,
+                save_res_sub,
+                ctx_menu_sub,
+                tab_menu_sub,
+                file_history_sub,
+                toast_sub,
+            ],
+        )
     }
 
     fn install_restored_dock_layout(
@@ -780,6 +965,17 @@ impl WorkbenchWindow {
         };
 
         if let Some(pid) = existing_id {
+            if split_right {
+                let active_group = self
+                    .dock
+                    .resolve_active_panel(window, cx)
+                    .and_then(|aid| self.dock.panel_group_info(aid, cx))
+                    .map(|(nid, _, _)| nid);
+                let doc_group = self.dock.panel_group_info(pid, cx).map(|(nid, _, _)| nid);
+                if active_group.is_some() && active_group == doc_group {
+                    self.dock.move_panel_to_other_split(pid, window, cx);
+                }
+            }
             self.dock.select_panel(pid, window, cx);
             if let Some(ln) = jump_line {
                 if let Some(PanelEntry::Document { view, .. }) = self.dock.entry(pid) {
@@ -1525,11 +1721,8 @@ impl WorkbenchWindow {
     ) {
         self.sidebar_open = true;
         self.sidebar_mode = SidebarMode::ContentSearch;
-        // INTEGRATION(Phase 3): once `editor-search-ui` lands `ContentSearchView::set_include_filter`,
-        // call `self.search_view.update(cx, |sv, cx| sv.set_include_filter(include_glob, window, cx))` here.
-        let _ = include_glob;
         self.search_view
-            .update(cx, |sv, cx| sv.focus_query(window, cx));
+            .update(cx, |sv, cx| sv.set_include_filter(include_glob, window, cx));
         cx.notify();
     }
 
@@ -1550,20 +1743,66 @@ impl WorkbenchWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.open_repo_graph(repo_id, false, window, cx);
-        // INTEGRATION(Phase 3): forward `rel_path` to `GitGraphView`'s file-history path filter.
+        self.open_repo_graph(repo_id.clone(), false, window, cx);
+        if let Some(pid) = self.dock.panel_id_for_repo(&repo_id) {
+            if let Some(PanelEntry::GitGraph { view, .. }) = self.dock.entry(pid) {
+                let gv = view.clone();
+                let filter_path = rel_path.clone();
+                gv.update(cx, |v, cx| v.filter_file_history(filter_path, window, cx));
+            }
+        }
         let label = strings(self.appearance.locale).git_graph.file_history;
         self.show_toast(format!("{label}: {rel_path}"), window, cx);
     }
 
     /* ---------- Unified Context Menu Host & Dock Tab Menus (SDD-08) ---------- */
 
+    fn sync_context_highlights(&self, cx: &mut Context<Self>) {
+        let active_target = self.context_menu.active_target().cloned();
+
+        let search_target = match &active_target {
+            Some(ContextTarget::SearchFileGroup { .. })
+            | Some(ContextTarget::SearchMatchRow { .. }) => active_target.clone(),
+            _ => None,
+        };
+        self.search_view
+            .update(cx, |sv, cx| sv.set_context_highlight(search_target, cx));
+
+        let graphs: Vec<(RepoId, Entity<GitGraphView>)> = self
+            .dock
+            .entries()
+            .filter_map(|(_, entry)| match entry {
+                PanelEntry::GitGraph { repo_id, view, .. } => {
+                    Some((repo_id.clone(), view.clone()))
+                }
+                _ => None,
+            })
+            .collect();
+
+        for (repo_id, view) in graphs {
+            let graph_target = match &active_target {
+                Some(ContextTarget::GitGraphCommit { repo_id: rid, .. })
+                | Some(ContextTarget::GitGraphUncommitted { repo_id: rid })
+                | Some(ContextTarget::GitInspectorFile { repo_id: rid, .. })
+                | Some(ContextTarget::GitDiffLine { repo_id: rid, .. })
+                    if *rid == repo_id =>
+                {
+                    active_target.clone()
+                }
+                _ => None,
+            };
+            view.update(cx, |gv, cx| gv.set_context_highlight(graph_target, cx));
+        }
+    }
+
     pub(super) fn dismiss_context_menu(
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        self.context_menu.dismiss_in(window, cx)
+        let was_open = self.context_menu.dismiss_in(window, cx);
+        self.sync_context_highlights(cx);
+        was_open
     }
 
     pub(super) fn open_context_menu<F>(
@@ -1578,6 +1817,7 @@ impl WorkbenchWindow {
     {
         self.context_menu
             .open_at(position, target, builder, window, cx);
+        self.sync_context_highlights(cx);
     }
 
     pub(super) fn open_doc_tab_context_menu(
@@ -1823,7 +2063,11 @@ impl WorkbenchWindow {
         let has_all = !plan_tab_batch_close(&items, &pid, TabCloseScope::All).is_empty();
 
         let s = strings(self.appearance.locale).context_menu;
-        let insp_toggle_label = match self.config.ui.default_inspector_pos {
+        let current_insp_pos = match self.dock.entry(pid) {
+            Some(PanelEntry::GitGraph { view, .. }) => view.read(cx).inspector_pos(),
+            _ => self.config.ui.default_inspector_pos,
+        };
+        let insp_toggle_label = match current_insp_pos {
             InspectorPos::Bottom => s.inspector_position_right,
             InspectorPos::Right => s.inspector_position_bottom,
         };
@@ -1900,24 +2144,23 @@ impl WorkbenchWindow {
                     move |_, window, cx| {
                         let r = rid_refresh.clone();
                         wb_refresh.update(cx, |this, cx| {
-                            this.refresh_repo_summaries(vec![r], true, window, cx);
+                            if let Some(PanelEntry::GitGraph { view, .. }) = this.dock.entry(pid) {
+                                let gv = view.clone();
+                                gv.update(cx, |v, cx| v.refresh_graph(window, cx));
+                            }
+                            this.refresh_repo_summaries(vec![r], false, window, cx);
                         });
                     },
                 ));
 
                 let wb_insp = wb.clone();
                 menu = menu.item(PopupMenuItem::new(insp_toggle_label).on_click(
-                    move |_, window, cx| {
+                    move |_, _, cx| {
                         wb_insp.update(cx, |this, cx| {
-                            // INTEGRATION(Phase 3): call `gv.update(cx, |v, cx| v.toggle_inspector_pos(cx))`
-                            // once `graph-ui` lands `GitGraphView::toggle_inspector_pos`.
-                            let mut new_cfg = this.config.clone();
-                            new_cfg.ui.default_inspector_pos = match new_cfg.ui.default_inspector_pos
-                            {
-                                InspectorPos::Bottom => InspectorPos::Right,
-                                InspectorPos::Right => InspectorPos::Bottom,
-                            };
-                            this.apply_and_save_config(new_cfg, false, None, window, cx);
+                            if let Some(PanelEntry::GitGraph { view, .. }) = this.dock.entry(pid) {
+                                let gv = view.clone();
+                                gv.update(cx, |v, cx| v.toggle_inspector_pos(cx));
+                            }
                         });
                     },
                 ));
@@ -2011,9 +2254,20 @@ impl WorkbenchWindow {
 
         if let Some(entry) = self.dock.active_entry(window, cx) {
             match entry {
-                PanelEntry::Document { canonical_path, .. } => {
+                PanelEntry::Document {
+                    canonical_path,
+                    view,
+                    ..
+                } => {
                     let path = canonical_path.clone();
-                    self.open_doc_tab_context_menu(path, center_pos, window, cx);
+                    let doc_view = view.clone();
+                    if doc_view.read(cx).is_loaded() {
+                        doc_view.update(cx, |doc, cx| {
+                            doc.open_context_menu(center_pos, window, cx);
+                        });
+                    } else {
+                        self.open_doc_tab_context_menu(path, center_pos, window, cx);
+                    }
                     return;
                 }
                 PanelEntry::GitGraph { repo_id, .. } => {
@@ -2416,10 +2670,9 @@ impl WorkbenchWindow {
                         None,
                     )
                 });
-            // INTEGRATION(Phase 3): once `editor-search-ui` lands `DocumentView::relocate_path`,
-            // call `view.update(cx, |doc, cx| doc.relocate_path(new_doc_path, new_rel_path, new_repo_id, new_repo_name, cx))`
-            // so open editors preserve dirty buffers, Undo stack, title, and syntax highlighting in-place.
-            let _ = (new_doc_path, new_rel_path, new_repo_id, new_repo_name, view);
+            view.update(cx, |doc, cx| {
+                doc.relocate_path(new_doc_path, new_rel_path, new_repo_id, new_repo_name, cx);
+            });
         }
         self.sync_watcher_open_files();
         cx.notify();

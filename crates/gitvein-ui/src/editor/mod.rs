@@ -397,6 +397,10 @@ impl DocumentView {
         self.view_mode
     }
 
+    pub fn is_loaded(&self) -> bool {
+        matches!(self.load_state, DocLoadState::Loaded)
+    }
+
     /// Migrates this open document to a new path after a File Tree rename while preserving
     /// its in-memory text buffer, dirty flag, cursor/selection, and Undo history.
     pub fn relocate_path(

@@ -102,9 +102,14 @@ pub enum ContextTarget {
 }
 
 /// Trait implemented by the window coordinator (e.g. `WorkbenchWindow`) that owns a
-/// [`ContextMenuHost`] so `DismissEvent` and backdrop listeners can close it cleanly.
+/// [`ContextMenuHost`] so `DismissEvent` and backdrop listeners can close it cleanly
+/// and synchronize non-destructive highlights across child views.
 pub trait ContextMenuOwner: Sized + 'static {
     fn context_menu_host_mut(&mut self) -> &mut ContextMenuHost;
+
+    /// Called after the context menu is dismissed via `DismissEvent` or the overlay
+    /// backdrop (outside click or wheel scroll) so the owner can clear child-view highlights.
+    fn on_context_menu_dismissed(&mut self, _window: &mut Window, _cx: &mut Context<Self>) {}
 }
 
 /// Single-instance window-level context menu coordinator backed by `gpui-component`'s
@@ -238,7 +243,9 @@ impl ContextMenuHost {
                     return;
                 }
 
-                host.dismiss_in(window, cx);
+                if host.dismiss_in(window, cx) {
+                    owner.on_context_menu_dismissed(window, cx);
+                }
             },
         );
 
@@ -269,18 +276,24 @@ impl ContextMenuHost {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this: &mut V, _, window, cx| {
-                    this.context_menu_host_mut().dismiss_in(window, cx);
+                    if this.context_menu_host_mut().dismiss_in(window, cx) {
+                        this.on_context_menu_dismissed(window, cx);
+                    }
                     cx.stop_propagation();
                 }),
             )
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(|this: &mut V, _, window, cx| {
-                    this.context_menu_host_mut().dismiss_in(window, cx);
+                    if this.context_menu_host_mut().dismiss_in(window, cx) {
+                        this.on_context_menu_dismissed(window, cx);
+                    }
                 }),
             )
             .on_scroll(cx.listener(|this: &mut V, _, window, cx| {
-                this.context_menu_host_mut().dismiss_in(window, cx);
+                if this.context_menu_host_mut().dismiss_in(window, cx) {
+                    this.on_context_menu_dismissed(window, cx);
+                }
             }));
 
         Some(
