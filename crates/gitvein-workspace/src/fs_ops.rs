@@ -250,16 +250,6 @@ fn resolve_directory_path(dir: &Path, original_path: &Path) -> Result<PathBuf, F
     let mut cursor = dir;
 
     loop {
-        // If `cursor` exists as a symlink (meaning it is a dangling symlink since `canonicalize`
-        // returned NotFound), refuse to traverse through it.
-        if let Ok(meta) = fs::symlink_metadata(cursor) {
-            if meta.file_type().is_symlink() {
-                return Err(FsOpError::OutsideWorkspaceRoots(
-                    original_path.to_path_buf(),
-                ));
-            }
-        }
-
         match fs::canonicalize(cursor) {
             Ok(mut resolved) => {
                 for comp in tail.into_iter().rev() {
@@ -283,6 +273,16 @@ fn resolve_directory_path(dir: &Path, original_path: &Path) -> Result<PathBuf, F
                 return Ok(resolved);
             }
             Err(err) if err.kind() == ErrorKind::NotFound => {
+                // If `cursor` itself exists as a symlink while `canonicalize` returned NotFound,
+                // it is a dangling symlink: refuse to traverse through it.
+                if let Ok(meta) = fs::symlink_metadata(cursor) {
+                    if meta.file_type().is_symlink() {
+                        return Err(FsOpError::OutsideWorkspaceRoots(
+                            original_path.to_path_buf(),
+                        ));
+                    }
+                }
+
                 let Some(last) = cursor.components().next_back() else {
                     return Err(FsOpError::OutsideWorkspaceRoots(
                         original_path.to_path_buf(),
@@ -968,11 +968,16 @@ mod tests {
             Err(FsOpError::ProtectedGitPath(_))
         ));
 
-        // Dangling symlink traversal must be refused, while deleting the dangling symlink itself works.
+        // Dangling symlink traversal must be refused (including through nested non-existent
+        // subdirectories), while deleting the dangling symlink itself works.
         let dangling = root.join("dangling_link");
         symlink(tmp.path().join("does_not_exist"), &dangling).unwrap();
         assert!(matches!(
             create_file_safe(&dangling, "x.txt", &roots),
+            Err(FsOpError::OutsideWorkspaceRoots(_))
+        ));
+        assert!(matches!(
+            ensure_within_roots(&dangling.join("nonexistent").join("x.txt"), &roots),
             Err(FsOpError::OutsideWorkspaceRoots(_))
         ));
         delete_entry_safe(&dangling, &roots, DeleteMode::Permanent).unwrap();
@@ -1023,6 +1028,17 @@ mod tests {
 
         let created = create_file_safe(&ws_link, "ok.txt", &link_roots).unwrap();
         assert!(created.is_file());
+
+        // Valid symlinked workspace root with non-existent intermediate directories must resolve
+        // cleanly within the canonical workspace root (regression test for #6).
+        let canonical_real_ws = fs::canonicalize(&real_ws).unwrap();
+        let nested_missing =
+            ensure_within_roots(&ws_link.join("nonexistent").join("file.txt"), &link_roots)
+                .unwrap();
+        assert_eq!(
+            nested_missing,
+            canonical_real_ws.join("nonexistent").join("file.txt")
+        );
 
         // An external symlink pointing to `real_ws` is NOT inside `allowed_roots = [real_ws]`.
         let external_link = tmp.path().join("external_link_to_ws");
