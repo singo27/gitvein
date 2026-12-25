@@ -393,7 +393,7 @@ fn validate_for_kind(kind: &FsDialogKind, value: &str) -> Result<(), NameValidat
 }
 
 fn is_windows_reserved_name(name: &str) -> bool {
-    let stem = name.split('.').next().unwrap_or(name);
+    let stem = name.split('.').next().unwrap_or(name).trim_end_matches(' ');
     let upper = stem.to_ascii_uppercase();
     matches!(
         upper.as_str(),
@@ -858,6 +858,7 @@ impl Render for FsDialogView {
             .items_center()
             .justify_center()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down(MouseButton::Right, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.cancel(cx);
             }))
@@ -1094,7 +1095,15 @@ mod tests {
             Err(NameValidationError::WindowsReserved)
         );
         assert_eq!(
+            validate_dialog_entry_name("CON .txt"),
+            Err(NameValidationError::WindowsReserved)
+        );
+        assert_eq!(
             validate_dialog_entry_name("nul.txt"),
+            Err(NameValidationError::WindowsReserved)
+        );
+        assert_eq!(
+            validate_dialog_entry_name("nul  .md"),
             Err(NameValidationError::WindowsReserved)
         );
         assert_eq!(

@@ -162,6 +162,32 @@ impl ContextMenuHost {
         was_open
     }
 
+    /// Closes any currently open menu and restores `previous_focus` when window focus is
+    /// still on or inside the menu (or absent), avoiding stealing focus from newly opened dialogs.
+    pub fn dismiss_in<V: 'static>(&mut self, window: &mut Window, cx: &mut Context<V>) -> bool {
+        let focus_still_on_menu = match self.menu.as_ref() {
+            Some(menu) => {
+                let menu_focus = menu.focus_handle(cx);
+                window.focused(cx).is_none()
+                    || menu_focus.is_focused(window)
+                    || menu_focus.contains_focused(window, cx)
+            }
+            None => false,
+        };
+        let restore = if focus_still_on_menu {
+            self.previous_focus.clone()
+        } else {
+            None
+        };
+
+        let was_open = self.dismiss(cx);
+
+        if let Some(handle) = restore {
+            window.focus(&handle, cx);
+        }
+        was_open
+    }
+
     /// Opens a single-instance themed [`PopupMenu`] at `position` for `target`.
     ///
     /// Any previously open menu is dismissed first. If `builder` produces an empty
@@ -196,7 +222,6 @@ impl ContextMenuHost {
         window.focus(&focus_handle, cx);
 
         let expected_id = menu.entity_id();
-        let menu_focus = focus_handle;
         let sub = cx.subscribe_in(
             &menu,
             window,
@@ -208,22 +233,7 @@ impl ContextMenuHost {
                     return;
                 }
 
-                // Restore previous focus only if focus has not already moved to a newly
-                // opened dialog or action target triggered by a menu item click.
-                let focus_still_on_menu = window.focused(cx).is_none()
-                    || menu_focus.is_focused(window)
-                    || menu_focus.contains_focused(window, cx);
-                let restore = if focus_still_on_menu {
-                    host.previous_focus.clone()
-                } else {
-                    None
-                };
-
-                host.dismiss(cx);
-
-                if let Some(handle) = restore {
-                    window.focus(&handle, cx);
-                }
+                host.dismiss_in(window, cx);
             },
         );
 
@@ -253,19 +263,19 @@ impl ContextMenuHost {
             .inset_0()
             .on_mouse_down(
                 MouseButton::Left,
-                cx.listener(|this: &mut V, _, _, cx| {
-                    this.context_menu_host_mut().dismiss(cx);
+                cx.listener(|this: &mut V, _, window, cx| {
+                    this.context_menu_host_mut().dismiss_in(window, cx);
                     cx.stop_propagation();
                 }),
             )
             .on_mouse_down(
                 MouseButton::Right,
-                cx.listener(|this: &mut V, _, _, cx| {
-                    this.context_menu_host_mut().dismiss(cx);
+                cx.listener(|this: &mut V, _, window, cx| {
+                    this.context_menu_host_mut().dismiss_in(window, cx);
                 }),
             )
-            .on_scroll(cx.listener(|this: &mut V, _, _, cx| {
-                this.context_menu_host_mut().dismiss(cx);
+            .on_scroll(cx.listener(|this: &mut V, _, window, cx| {
+                this.context_menu_host_mut().dismiss_in(window, cx);
             }));
 
         Some(
