@@ -16,7 +16,10 @@ use gpui::{
 };
 use gpui_component::input::{InputEvent, InputState};
 
+use crate::i18n::{self, SettingsStrings};
 use crate::theme::{AppearanceSettings, GitVeinColors};
+
+pub use advanced::DiagnosticsSnapshot;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsSection {
@@ -36,13 +39,13 @@ impl SettingsSection {
         Self::Advanced,
     ];
 
-    fn label(self) -> &'static str {
+    fn label(self, s: &SettingsStrings) -> &'static str {
         match self {
-            Self::Appearance => "外观与主题",
-            Self::Workspaces => "工作区管理",
-            Self::Discovery => "扫描与排除",
-            Self::Git => "Git 与性能",
-            Self::Advanced => "高级与关于",
+            Self::Appearance => s.section_appearance,
+            Self::Workspaces => s.section_workspaces,
+            Self::Discovery => s.section_discovery,
+            Self::Git => s.section_git,
+            Self::Advanced => s.section_advanced,
         }
     }
 
@@ -84,6 +87,8 @@ pub struct SettingsModal {
     config_path: PathBuf,
     state_path: PathBuf,
     cached_symlink_target: Option<PathBuf>,
+    diagnostics: DiagnosticsSnapshot,
+    diagnostics_feedback: Option<advanced::DiagnosticsFeedback>,
     appearance: AppearanceSettings,
     selected_ws_idx: Option<usize>,
 
@@ -191,6 +196,7 @@ impl SettingsModal {
             }
         });
 
+        let diagnostics = DiagnosticsSnapshot::from_config(&config);
         let focus_handle = cx.focus_handle();
         window.focus(&focus_handle, cx);
 
@@ -200,6 +206,8 @@ impl SettingsModal {
             config_path,
             state_path,
             cached_symlink_target: None,
+            diagnostics,
+            diagnostics_feedback: None,
             appearance,
             selected_ws_idx,
             ui_font_input,
@@ -225,6 +233,16 @@ impl SettingsModal {
 
     pub fn set_appearance(&mut self, appearance: AppearanceSettings, cx: &mut Context<Self>) {
         self.appearance = appearance;
+        cx.notify();
+    }
+
+    /// Injects live runtime telemetry (watcher mode, discovered repo count, cached Git engines)
+    /// into the modal's privacy-safe diagnostics snapshot.
+    pub fn set_diagnostics(&mut self, mut snapshot: DiagnosticsSnapshot, cx: &mut Context<Self>) {
+        if self.cached_symlink_target.is_some() {
+            snapshot.config_is_symlink = true;
+        }
+        self.diagnostics = snapshot;
         cx.notify();
     }
 
@@ -257,6 +275,7 @@ impl SettingsModal {
     ) {
         self.config = config;
         self.appearance = appearance;
+        self.diagnostics.refresh_from_config(&self.config);
         if let Some(idx) = self.selected_ws_idx {
             if idx >= self.config.workspaces.len() {
                 self.selected_ws_idx = (!self.config.workspaces.is_empty()).then_some(0);
@@ -277,8 +296,12 @@ impl SettingsModal {
                 .spawn(async move { advanced::read_symlink_target(&path) })
                 .await;
             let _ = this.update(cx, |modal, cx| {
-                if modal.cached_symlink_target != target {
+                let is_symlink = target.is_some();
+                if modal.cached_symlink_target != target
+                    || modal.diagnostics.config_is_symlink != is_symlink
+                {
                     modal.cached_symlink_target = target;
+                    modal.diagnostics.config_is_symlink = is_symlink;
                     cx.notify();
                 }
             });
@@ -317,6 +340,7 @@ impl SettingsModal {
         cx: &mut Context<Self>,
     ) {
         self.config.sanitize();
+        self.diagnostics.refresh_from_config(&self.config);
         cx.emit(SettingsEvent::ConfigChanged {
             config: Box::new(self.config.clone()),
             reload_active_workspace,
@@ -329,6 +353,7 @@ impl SettingsModal {
 impl Render for SettingsModal {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = self.appearance.colors;
+        let s = i18n::strings(self.appearance.locale).settings;
         let active_section = self.section;
 
         let body = match active_section {
@@ -398,13 +423,13 @@ impl Render for SettingsModal {
                                             .text_sm()
                                             .font_weight(gpui::FontWeight::SEMIBOLD)
                                             .text_color(rgb(c.foreground))
-                                            .child("设置中心"),
+                                            .child(s.title),
                                     )
                                     .child(
                                         div()
                                             .text_xs()
                                             .text_color(rgb(c.muted_foreground))
-                                            .child("即时生效 · 自动保存"),
+                                            .child(s.live_autosave_hint),
                                     ),
                             )
                             .child(
@@ -413,7 +438,7 @@ impl Render for SettingsModal {
                                     .items_center()
                                     .gap_2()
                                     .child(
-                                        action_btn("hdr-open-toml", "编辑 config.toml", c)
+                                        action_btn("hdr-open-toml", s.edit_config_toml, c)
                                             .on_click(cx.listener(|_, _, _, cx| {
                                                 cx.emit(SettingsEvent::OpenRawConfig);
                                             })),
@@ -506,7 +531,7 @@ impl Render for SettingsModal {
                                                     cx.notify();
                                                 }))
                                                 .child(sec.glyph())
-                                                .child(sec.label())
+                                                .child(sec.label(&s))
                                         },
                                     )),
                             )
@@ -535,13 +560,10 @@ impl Render for SettingsModal {
                             .items_center()
                             .justify_between()
                             .text_xs()
-                            .child(
-                                div()
-                                    .text_color(rgb(c.muted_foreground))
-                                    .truncate()
-                                    .child(format!("配置文件：{}", self.config_path.display())),
-                            )
-                            .child(primary_btn("settings-done-btn", "完成", c).on_click(
+                            .child(div().text_color(rgb(c.muted_foreground)).truncate().child(
+                                format!("{}{}", s.config_file_prefix, self.config_path.display()),
+                            ))
+                            .child(primary_btn("settings-done-btn", s.done, c).on_click(
                                 cx.listener(|_, _, _, cx| {
                                     cx.emit(SettingsEvent::Close);
                                 }),
