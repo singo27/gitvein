@@ -4,6 +4,7 @@
 
 mod dock_manager;
 mod file_tree;
+pub mod fs_dialog;
 mod save_prompt;
 mod session;
 mod statusbar;
