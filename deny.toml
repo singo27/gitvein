@@ -1,0 +1,67 @@
+# cargo-deny configuration for GitVein (Apache-2.0 OR MIT)
+# Reference: https://embarkstudios.github.io/cargo-deny/
+
+[graph]
+# Evaluate the four supported desktop release targets rather than wasm32/mobile targets.
+targets = [
+    "x86_64-unknown-linux-gnu",
+    "aarch64-apple-darwin",
+    "x86_64-apple-darwin",
+    "x86_64-pc-windows-msvc",
+]
+all-features = false
+no-default-features = false
+
+[advisories]
+# Fail on security vulnerabilities, unsoundness, and workspace-direct unmaintained crates.
+# Transitive unmaintained advisories from upstream GUI/wgpu dependencies are excluded to avoid
+# noisy CI breakage while keeping direct workspace dependencies audited.
+yanked = "warn"
+unmaintained = "workspace"
+ignore = []
+
+[licenses]
+# GitVein is dual-licensed under Apache-2.0 OR MIT.
+# Only permissive SPDX licenses compatible with Apache-2.0 OR MIT are globally allowed.
+confidence-threshold = 0.8
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "0BSD",
+    "ISC",
+    "Zlib",
+    "BSL-1.0",
+    "CC0-1.0",
+    "Unicode-3.0",
+    "Unlicense",
+]
+exceptions = [
+    # Weak file-level copyleft (MPL-2.0) crates audited as compatible with
+    # GitVein's Apache-2.0 OR MIT distribution.
+    { allow = ["MPL-2.0"], crate = "nucleo-matcher" },
+    { allow = ["MPL-2.0"], crate = "option-ext" },
+    { allow = ["MPL-2.0"], crate = "dwrote" },
+    { allow = ["MPL-2.0"], crate = "cbindgen" },
+]
+
+[bans]
+# GPUI and gix pull benign transitive version splits (e.g. jiff, foldhash, miniz_oxide).
+multiple-versions = "allow"
+wildcards = "deny"
+allow-wildcard-paths = true
+highlight = "all"
+workspace-default-features = "allow"
+external-default-features = "allow"
+deny = [
+    { crate = "tokio", reason = "GitVein uses GPUI executors and a dedicated watcher OS thread (zero tokio runtime on desktop)" },
+    { crate = "git2", reason = "GitVein uses pure-Rust vendor/git-graph-core (gix) with zero libgit2 dependency" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []
