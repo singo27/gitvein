@@ -9,7 +9,7 @@ use gpui::{
 use gpui_component::input::Input;
 use gpui_component::Sizable;
 
-use super::{short_label, GitGraphEvent, GitGraphView};
+use super::{format_author_dropdown_label, short_label, GitGraphEvent, GitGraphView};
 use crate::i18n::strings;
 use crate::theme::GitVeinColors;
 
@@ -42,16 +42,31 @@ impl GitGraphView {
             .unwrap_or(if is_en { "All" } else { "全部" })
             .to_string();
         let branch_prefix = if is_en { "Branch" } else { "分支" };
+        let author_label = self
+            .query
+            .author
+            .as_deref()
+            .unwrap_or(if is_en { "All" } else { "全部" })
+            .to_string();
         let repo_was_open = self.repo_dropdown_open;
         let branch_was_open = self.branch_dropdown_open;
+        let author_was_open = self.author_dropdown_open;
         let show_remotes = self.query.show_remote_branches;
+        let history_mode = self.history_search_mode;
         let remotes_label = match (show_remotes, is_en) {
             (true, true) => "☑ Remotes",
             (false, true) => "☐ Remotes",
             (true, false) => "☑ 远端",
             (false, false) => "☐ 远端",
         };
-        let compact_active = self.layout.compact_mode || !self.query.text_filter.trim().is_empty();
+        let history_toggle_label = format!(
+            "{} {}",
+            if history_mode { "☑" } else { "☐" },
+            s.git_graph.full_history_search
+        );
+        let compact_active = self.is_history_search_active()
+            || self.layout.compact_mode
+            || !self.query.text_filter.trim().is_empty();
         let compact_badge_label = if is_en { "Compact" } else { "紧凑列表" };
         let path_filter = self.query.path_filter.clone();
         let compare_badge = match (&self.selected_hash, &self.compare_hash) {
@@ -125,6 +140,8 @@ impl GitGraphView {
                                             if this.repo_dropdown_open == repo_was_open {
                                                 this.repo_dropdown_open = !repo_was_open;
                                                 this.branch_dropdown_open = false;
+                                                this.author_dropdown_open = false;
+                                                this.dismiss_tag_popover(cx);
                                                 cx.notify();
                                             }
                                         }),
@@ -176,6 +193,8 @@ impl GitGraphView {
                                             if this.branch_dropdown_open == branch_was_open {
                                                 this.branch_dropdown_open = !branch_was_open;
                                                 this.repo_dropdown_open = false;
+                                                this.author_dropdown_open = false;
+                                                this.dismiss_tag_popover(cx);
                                                 cx.notify();
                                             }
                                         }),
@@ -197,6 +216,76 @@ impl GitGraphView {
                                                 .offset(point(px(0.0), px(4.0)))
                                                 .snap_to_window_with_margin(px(8.0))
                                                 .child(self.render_branch_dropdown_menu(cx)),
+                                        )
+                                        .with_priority(1),
+                                    ),
+                                )
+                            }),
+                    )
+                    .child(
+                        div()
+                            .relative()
+                            .flex_shrink_0()
+                            .child(
+                                div()
+                                    .id("graph-author-switcher")
+                                    .h(px(24.0))
+                                    .max_w(px(160.0))
+                                    .px_2()
+                                    .rounded(px(4.0))
+                                    .bg(if self.query.author.is_some() {
+                                        GitVeinColors::with_alpha(c.primary, 0.14)
+                                    } else {
+                                        rgb(c.background).into()
+                                    })
+                                    .border_1()
+                                    .border_color(
+                                        if self.author_dropdown_open || self.query.author.is_some()
+                                        {
+                                            rgb(c.primary)
+                                        } else {
+                                            rgb(c.border)
+                                        },
+                                    )
+                                    .text_color(rgb(c.foreground))
+                                    .flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .cursor_pointer()
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |this, _, window, cx| {
+                                            if this.author_dropdown_open == author_was_open {
+                                                let next_open = !author_was_open;
+                                                this.author_dropdown_open = next_open;
+                                                this.repo_dropdown_open = false;
+                                                this.branch_dropdown_open = false;
+                                                this.dismiss_tag_popover(cx);
+                                                if next_open
+                                                    && !this.authors_loaded
+                                                    && !this.authors_loading
+                                                {
+                                                    this.load_repo_authors(window, cx);
+                                                }
+                                                cx.notify();
+                                            }
+                                        }),
+                                    )
+                                    .child(div().min_w_0().truncate().child(format!(
+                                        "{}: {author_label}",
+                                        s.git_graph.author_prefix
+                                    )))
+                                    .child(div().flex_shrink_0().child("▾")),
+                            )
+                            .when(self.author_dropdown_open, |this| {
+                                this.child(
+                                    div().absolute().top_full().left_0().child(
+                                        deferred(
+                                            anchored()
+                                                .anchor(Anchor::TopLeft)
+                                                .offset(point(px(0.0), px(4.0)))
+                                                .snap_to_window_with_margin(px(8.0))
+                                                .child(self.render_author_dropdown_menu(cx)),
                                         )
                                         .with_priority(1),
                                     ),
@@ -239,6 +328,38 @@ impl GitGraphView {
                         div()
                             .w(px(176.0))
                             .child(Input::new(&self.filter_input).xsmall().cleanable(true)),
+                    )
+                    .child(
+                        div()
+                            .id("graph-toggle-history-search")
+                            .h(px(24.0))
+                            .px_2()
+                            .rounded(px(4.0))
+                            .border_1()
+                            .border_color(if history_mode {
+                                GitVeinColors::with_alpha(c.primary, 0.55)
+                            } else {
+                                rgb(c.border).into()
+                            })
+                            .bg(if history_mode {
+                                GitVeinColors::with_alpha(c.primary, 0.14)
+                            } else {
+                                rgb(c.background).into()
+                            })
+                            .text_color(if history_mode {
+                                rgb(c.foreground)
+                            } else {
+                                rgb(c.muted_foreground)
+                            })
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .flex_shrink_0()
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.toggle_history_search_mode(window, cx);
+                            }))
+                            .child(history_toggle_label),
                     )
                     .when(compact_active, |this| {
                         this.child(
@@ -503,6 +624,106 @@ impl GitGraphView {
                         this.reload_graph(window, cx);
                     }))
                     .child(b)
+            }))
+    }
+
+    fn render_author_dropdown_menu(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let c = self.colors;
+        let s = strings(self.appearance.locale).git_graph;
+        let authors = self.repo_authors.clone();
+        let loading = self.authors_loading;
+        div()
+            .id("author-dropdown-menu")
+            .occlude()
+            .w(px(280.0))
+            .max_h(px(320.0))
+            .overflow_y_scroll()
+            .bg(rgb(c.card))
+            .border_1()
+            .border_color(rgb(c.border))
+            .rounded(px(6.0))
+            .shadow_lg()
+            .p_1()
+            .flex()
+            .flex_col()
+            .gap_0p5()
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_mouse_down_out(cx.listener(|this, _, _, cx| {
+                if this.author_dropdown_open {
+                    this.author_dropdown_open = false;
+                    cx.notify();
+                }
+            }))
+            .child(
+                div()
+                    .id("author-opt-all")
+                    .w_full()
+                    .px_2()
+                    .py_1()
+                    .rounded(px(4.0))
+                    .text_xs()
+                    .truncate()
+                    .bg(if self.query.author.is_none() {
+                        GitVeinColors::with_alpha(c.primary, 0.2)
+                    } else {
+                        gpui::transparent_black()
+                    })
+                    .text_color(rgb(c.foreground))
+                    .hover(move |st| st.bg(rgb(c.accent)))
+                    .cursor_pointer()
+                    .on_click(cx.listener(|this, _, window, cx| {
+                        this.author_dropdown_open = false;
+                        this.query.author = None;
+                        this.reload_graph(window, cx);
+                    }))
+                    .child(s.all_authors),
+            )
+            .when(loading, |d| {
+                d.child(
+                    div()
+                        .px_2()
+                        .py_1p5()
+                        .text_xs()
+                        .text_color(rgb(c.muted_foreground))
+                        .child(s.loading_authors),
+                )
+            })
+            .when(!loading && authors.is_empty(), |d| {
+                d.child(
+                    div()
+                        .px_2()
+                        .py_1p5()
+                        .text_xs()
+                        .text_color(rgb(c.muted_foreground))
+                        .child(s.no_authors),
+                )
+            })
+            .children(authors.into_iter().enumerate().map(|(i, author)| {
+                let is_cur = self.query.author.as_deref() == Some(author.name.as_str());
+                let label = format_author_dropdown_label(&author);
+                let author_name = author.name;
+                div()
+                    .id(("author-opt", i))
+                    .w_full()
+                    .px_2()
+                    .py_1()
+                    .rounded(px(4.0))
+                    .text_xs()
+                    .truncate()
+                    .bg(if is_cur {
+                        GitVeinColors::with_alpha(c.primary, 0.2)
+                    } else {
+                        gpui::transparent_black()
+                    })
+                    .text_color(rgb(c.foreground))
+                    .hover(move |st| st.bg(rgb(c.accent)))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        this.author_dropdown_open = false;
+                        this.query.author = Some(author_name.clone());
+                        this.reload_graph(window, cx);
+                    }))
+                    .child(label)
             }))
     }
 }

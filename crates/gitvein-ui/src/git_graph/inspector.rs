@@ -16,7 +16,7 @@ use gpui_component::menu::PopupMenuItem;
 use super::diff_view::render_diff_pane;
 use super::{
     format_timestamp, short_label, GitGraphContextMenuBuilder, GitGraphContextMenuRequest,
-    GitGraphEvent, GitGraphOpenInOtherSplitRequest, GitGraphView,
+    GitGraphEvent, GitGraphOpenInOtherSplitRequest, GitGraphOpenRevisionFileRequest, GitGraphView,
 };
 use crate::context_menu::ContextTarget;
 use crate::i18n::strings;
@@ -170,8 +170,7 @@ fn render_diff_mode_btn(
         })
         .cursor_pointer()
         .on_click(cx.listener(move |this, _, _, cx| {
-            this.diff_mode = mode;
-            cx.notify();
+            this.set_diff_mode(mode, cx);
         }))
         .child(label)
 }
@@ -329,10 +328,14 @@ fn render_inspector_left(
                         let is_en = view.appearance.locale == Locale::EnUs;
                         let hist_btn_label: SharedString =
                             if is_en { "H".into() } else { "史".into() };
+                        let rev_btn_label: SharedString =
+                            if is_en { "R".into() } else { "版".into() };
                         let edit_btn_label: SharedString =
                             if is_en { "E".into() } else { "编".into() };
                         let selected_idx = view.selected_file_idx;
                         let files = view.active_files();
+                        let concrete_rev = view.concrete_revision_for_open();
+                        let repo_id = view.repo.id.clone();
 
                         range
                             .map(|idx| {
@@ -349,12 +352,16 @@ fn render_inspector_left(
                                 let path_for_select = file.path.clone();
                                 let old_path_for_select = file.old_path.clone();
                                 let path_for_history = file.path.clone();
+                                let path_for_rev = file.path.clone();
+                                let rev_for_row = concrete_rev
+                                    .clone()
+                                    .filter(|_| file.kind != FileChangeKind::Deleted);
                                 let full_disk_path = view.repo.root_path.join(&file.path);
                                 let disk_exists = view.existing_disk_files.contains(&file.path);
                                 let is_deleted =
                                     file.kind == FileChangeKind::Deleted || !disk_exists;
                                 let ctx_target = ContextTarget::GitInspectorFile {
-                                    repo_id: view.repo.id.clone(),
+                                    repo_id: repo_id.clone(),
                                     repo_root: view.repo.root_path.clone(),
                                     rel_path: file.path.clone(),
                                     is_deleted,
@@ -363,7 +370,9 @@ fn render_inspector_left(
                                 let ent_row = entity.clone();
                                 let ent_ctx = entity.clone();
                                 let ent_hist = entity.clone();
+                                let ent_rev = entity.clone();
                                 let ent_edit = entity.clone();
+                                let rid_for_rev = repo_id.clone();
 
                                 div()
                                     .id(("changed-file", idx))
@@ -473,6 +482,39 @@ fn render_inspector_left(
                                             })
                                             .child(hist_btn_label.clone()),
                                     )
+                                    .when_some(rev_for_row, |d, revision| {
+                                        let rel = path_for_rev.clone();
+                                        let rid = rid_for_rev.clone();
+                                        let label = rev_btn_label.clone();
+                                        d.child(
+                                            div()
+                                                .id(("file-rev-btn", idx))
+                                                .px_1()
+                                                .rounded(px(3.0))
+                                                .bg(rgb(c.background))
+                                                .border_1()
+                                                .border_color(rgb(c.border))
+                                                .text_color(rgb(c.muted_foreground))
+                                                .hover(move |st| {
+                                                    st.border_color(rgb(c.primary))
+                                                        .text_color(rgb(c.foreground))
+                                                })
+                                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                                    cx.stop_propagation()
+                                                })
+                                                .on_click(move |_, _, cx| {
+                                                    let req = GitGraphOpenRevisionFileRequest {
+                                                        repo_id: rid.clone(),
+                                                        revision: revision.clone(),
+                                                        rel_path: rel.clone(),
+                                                    };
+                                                    ent_rev.update(cx, |_, cx| {
+                                                        cx.emit(req);
+                                                    });
+                                                })
+                                                .child(label),
+                                        )
+                                    })
                                     .when(disk_exists, |d| {
                                         let edit_path = full_disk_path.clone();
                                         let label = edit_btn_label.clone();
@@ -536,15 +578,21 @@ fn open_inspector_file_context_menu(
         .unwrap_or_else(|| rel_path.clone());
     let disk_exists = view.existing_disk_files.contains(&rel_path);
     let is_deleted = file.kind == FileChangeKind::Deleted || !disk_exists;
+    let open_revision = view
+        .concrete_revision_for_open()
+        .filter(|_| file.kind != FileChangeKind::Deleted);
+    let repo_id = view.repo.id.clone();
 
     let target = ContextTarget::GitInspectorFile {
-        repo_id: view.repo.id.clone(),
+        repo_id: repo_id.clone(),
         repo_root: view.repo.root_path.clone(),
         rel_path: rel_path.clone(),
         is_deleted,
     };
 
-    let cm = strings(view.appearance.locale).context_menu;
+    let all_strings = strings(view.appearance.locale);
+    let cm = all_strings.context_menu;
+    let gg = all_strings.git_graph;
     let weak = cx.entity().downgrade();
 
     let builder: GitGraphContextMenuBuilder = Rc::new(move |menu, _window, _cx| {
@@ -552,6 +600,10 @@ fn open_inspector_file_context_menu(
         let w_open = weak.clone();
         let split_path = full_path.clone();
         let w_split = weak.clone();
+        let rev_opt = open_revision.clone();
+        let rev_repo_id = repo_id.clone();
+        let rev_rel_path = rel_path.clone();
+        let w_rev = weak.clone();
         let hist_rel = rel_path.clone();
         let w_hist = weak.clone();
         let rel_copy = rel_path.clone();
@@ -583,6 +635,21 @@ fn open_inspector_file_context_menu(
                             line: None,
                         });
                     });
+                }),
+        )
+        .item(
+            PopupMenuItem::new(gg.open_at_revision_menu)
+                .disabled(rev_opt.is_none())
+                .on_click(move |_, _, cx| {
+                    if let Some(revision) = rev_opt.clone() {
+                        let _ = w_rev.update(cx, |_, cx| {
+                            cx.emit(GitGraphOpenRevisionFileRequest {
+                                repo_id: rev_repo_id.clone(),
+                                revision,
+                                rel_path: rev_rel_path.clone(),
+                            });
+                        });
+                    }
                 }),
         )
         .item(
