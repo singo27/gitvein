@@ -57,13 +57,20 @@ use crate::search::{
 use crate::settings::SettingsModal;
 use crate::theme::{apply_appearance, AppearanceSettings, GitVeinColors};
 
-use dock_manager::{
-    DockManager, PanelEntry, RestoredLayoutNode, RestoredPanelSpec, RevisionSnapshotKey,
-};
+use dock_manager::{DockManager, PanelEntry};
 use file_tree::{flatten_tree_rows, relative_path_slash, FlatTreeRow};
 use fs_dialog::FsDialogView;
-use repo_overview::RepoOverviewModal;
-use save_prompt::{DirtyDocSummary, PendingDirtyAction, SaveProgressOutcome, SavePromptState};
+
+pub use dock_manager::{
+    collect_persisted_doc_paths, legacy_tabs_to_layout, parse_dock_area_state,
+    strip_non_persisted_panel_states, PanelKey, PanelRegistryIndex, RestoredLayoutNode,
+    RestoredPanelSpec, RevisionSnapshotKey,
+};
+pub use repo_overview::{
+    compute_repo_overview_counts, filter_and_sort_repos, format_repo_relative_path,
+    RepoOverviewCounts, RepoOverviewEvent, RepoOverviewFilter, RepoOverviewItem, RepoOverviewModal,
+};
+pub use save_prompt::{DirtyDocSummary, PendingDirtyAction, SaveProgressOutcome, SavePromptState};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum SidebarMode {
