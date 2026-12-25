@@ -8,18 +8,21 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use git_graph_core::api::{Engine, GraphOptions, WORKING_TREE};
+use git_graph_core::api::{Engine, GraphOptions, INDEX, WORKING_TREE};
 use git_graph_core::types::{CommitOrdering, GitCommit, GitFileChange, GitFileStatus};
+pub use gitvein_workspace::{DiscoveredRepo, RepoId};
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
-pub use gitvein_workspace::{DiscoveredRepo, RepoId};
 
 pub use diff::{
-    build_split_rows, compute_text_diff, decode_text_bytes, diff_bytes_structured, is_binary_bytes,
-    parse_unified_diff, DiffCell, DiffDocument, DiffHunk, DiffLine, DiffLineKind, DiffTarget,
-    SplitDiffRow, DEFAULT_MAX_DIFF_FILE_BYTES,
+    build_split_rows, compute_intraline_ranges, compute_text_diff, compute_text_diff_with_context,
+    decode_text_bytes, decode_text_bytes_with_encoding, diff_bytes_structured,
+    diff_bytes_structured_with_context, extract_context_lines, is_binary_bytes, parse_unified_diff,
+    DiffCell, DiffDocument, DiffHunk, DiffLine, DiffLineKind, DiffTarget, SplitDiffCell,
+    SplitDiffRow, DEFAULT_CONTEXT_LINES, DEFAULT_MAX_DIFF_FILE_BYTES, MAX_INTRALINE_DIFF_BYTES,
 };
+pub use git_graph_core::api::{INDEX as INDEX_REVISION, WORKING_TREE as WORKING_TREE_REVISION};
 
 pub const UNCOMMITTED_HASH: &str = "*";
 pub const MAX_CACHED_ENGINES: usize = 24;
@@ -48,6 +51,8 @@ pub struct RepoSummary {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GraphQuery {
     pub branch: Option<String>,
+    #[serde(default)]
+    pub author: Option<String>,
     pub show_remote_branches: bool,
     pub show_tags: bool,
     pub text_filter: String,
@@ -59,6 +64,7 @@ impl Default for GraphQuery {
     fn default() -> Self {
         Self {
             branch: None,
+            author: None,
             show_remote_branches: true,
             show_tags: true,
             text_filter: String::new(),
@@ -66,6 +72,53 @@ impl Default for GraphQuery {
             max_commits: 500,
         }
     }
+}
+
+/// One commit-message search hit returned by [`GitService::search_history`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HistorySearchHit {
+    pub hash: String,
+    pub short_hash: String,
+    pub author: String,
+    pub timestamp: i64,
+    pub subject: String,
+}
+
+/// Decoded file content at a specific Git revision, returned by [`GitService::file_at_revision`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub enum RevisionFileContent {
+    Text {
+        content: String,
+        encoding: String,
+        line_count: usize,
+    },
+    Binary {
+        bytes: Vec<u8>,
+    },
+    TooLarge {
+        size_bytes: u64,
+    },
+}
+
+/// Annotated or lightweight tag metadata returned by [`GitService::tag_details`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TagDetails {
+    pub name: String,
+    pub hash: String,
+    pub short_hash: String,
+    pub tagger_name: String,
+    pub tagger_email: String,
+    pub tagger_date: i64,
+    pub message: String,
+    pub is_annotated: bool,
+    pub has_signature: bool,
+}
+
+/// Distinct repository author entry returned by [`GitService::repo_authors`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RepoAuthor {
+    pub name: String,
+    pub email: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -272,7 +325,9 @@ impl GitService {
     }
 
     fn next_lru_tick(&self) -> u64 {
-        self.lru_tick.fetch_add(1, Ordering::Relaxed).wrapping_add(1)
+        self.lru_tick
+            .fetch_add(1, Ordering::Relaxed)
+            .wrapping_add(1)
     }
 
     /// Opens or returns a cached warm `Engine` handle for `repo`, bounded by LRU eviction
@@ -285,8 +340,8 @@ impl GitService {
                 return Ok(Arc::clone(existing));
             }
         }
-        let opened = Engine::open_exact(&repo.root_path)
-            .or_else(|_| Engine::open(&repo.root_path))?;
+        let opened =
+            Engine::open_exact(&repo.root_path).or_else(|_| Engine::open(&repo.root_path))?;
         let engine = Arc::new(opened);
 
         let evicted = {
@@ -420,6 +475,12 @@ impl GitService {
         }
 
         let show_uncommitted = query.branch.is_none()
+            && query
+                .author
+                .as_deref()
+                .map(str::trim)
+                .unwrap_or("")
+                .is_empty()
             && query.path_filter.is_none()
             && text_q.is_empty();
         let uncommitted = if show_uncommitted {
@@ -599,7 +660,7 @@ impl GitService {
     }
 
     /// Produces a structured `DiffDocument`, optionally using `old_path` for the base side
-    /// when a file was renamed.
+    /// when a file was renamed, with default context ([`DEFAULT_CONTEXT_LINES`]).
     pub fn file_diff_with_old_path(
         &self,
         repo: &DiscoveredRepo,
@@ -607,21 +668,232 @@ impl GitService {
         path: &str,
         old_path: Option<&str>,
     ) -> Result<DiffDocument, GitError> {
+        self.file_diff_with_context(repo, target, path, old_path, DEFAULT_CONTEXT_LINES)
+    }
+
+    /// Produces a structured `DiffDocument` with a configurable number of `context_lines`
+    /// around each change hunk (pass `usize::MAX` to expand the full file context).
+    pub fn file_diff_with_context(
+        &self,
+        repo: &DiscoveredRepo,
+        target: &DiffTarget,
+        path: &str,
+        old_path: Option<&str>,
+        context_lines: usize,
+    ) -> Result<DiffDocument, GitError> {
+        let limit = self.max_diff_file_bytes();
+        match self.resolve_diff_bytes(repo, target, path, old_path, limit)? {
+            ResolvedDiffBytes::TooLarge(size_bytes) => Ok(DiffDocument::TooLarge {
+                path: path.to_string(),
+                size_bytes,
+                limit_bytes: limit,
+            }),
+            ResolvedDiffBytes::Pair { old, new } => Ok(diff_bytes_structured_with_context(
+                path,
+                old.as_deref(),
+                new.as_deref(),
+                limit,
+                context_lines,
+            )),
+        }
+    }
+
+    /// Reads up to `count` unchanged context [`DiffLine`]s starting at 1-based line numbers
+    /// `old_start_line` and `new_start_line` for a diff target, enabling on-demand expansion
+    /// of collapsed context gaps before, between, or after diff hunks.
+    ///
+    /// Returns an empty `Vec` if the file is binary, exceeds `max_diff_file_bytes`, is missing
+    /// on either side, or if the requested line range is out of bounds.
+    #[allow(clippy::too_many_arguments)]
+    pub fn diff_context_lines(
+        &self,
+        repo: &DiscoveredRepo,
+        target: &DiffTarget,
+        path: &str,
+        old_path: Option<&str>,
+        old_start_line: u32,
+        new_start_line: u32,
+        count: u32,
+    ) -> Result<Vec<DiffLine>, GitError> {
+        if count == 0 || old_start_line == 0 || new_start_line == 0 {
+            return Ok(Vec::new());
+        }
+        let limit = self.max_diff_file_bytes();
+        let ResolvedDiffBytes::Pair { old, new } =
+            self.resolve_diff_bytes(repo, target, path, old_path, limit)?
+        else {
+            return Ok(Vec::new());
+        };
+        let (Some(old_bytes), Some(new_bytes)) = (old, new) else {
+            return Ok(Vec::new());
+        };
+        if old_bytes.len() > limit || new_bytes.len() > limit {
+            return Ok(Vec::new());
+        }
+        let (Some(old_text), Some(new_text)) =
+            (decode_text_bytes(&old_bytes), decode_text_bytes(&new_bytes))
+        else {
+            return Ok(Vec::new());
+        };
+        Ok(extract_context_lines(
+            &old_text,
+            &new_text,
+            old_start_line,
+            new_start_line,
+            count,
+        ))
+    }
+
+    /// Searches commit messages across all refs (newest first, case-insensitive regex),
+    /// returning at most `limit` hits. Empty/whitespace queries or `limit == 0` return `Vec::new()`.
+    pub fn search_history(
+        &self,
+        repo: &DiscoveredRepo,
+        query: &str,
+        limit: usize,
+    ) -> Result<Vec<HistorySearchHit>, GitError> {
+        let trimmed = query.trim();
+        if trimmed.is_empty() || limit == 0 {
+            return Ok(Vec::new());
+        }
+        let engine = self.engine_for(repo)?;
+        let matches = engine.search_history(trimmed)?;
+        Ok(matches
+            .into_iter()
+            .take(limit)
+            .map(|m| HistorySearchHit {
+                short_hash: short_sha(&m.hash),
+                hash: m.hash,
+                author: m.author,
+                timestamp: m.date,
+                subject: m.message,
+            })
+            .collect())
+    }
+
+    /// Reads a file's contents at `revision` (commit-ish, [`INDEX_REVISION`], or
+    /// [`WORKING_TREE_REVISION`]), decoding text with UTF-8 / UTF-16 / GB18030 / Windows-1252
+    /// fallback and enforcing the service's `max_diff_file_bytes` size guard.
+    pub fn file_at_revision(
+        &self,
+        repo: &DiscoveredRepo,
+        revision: &str,
+        rel_path: &str,
+    ) -> Result<RevisionFileContent, GitError> {
         let engine = self.engine_for(repo)?;
         let limit = self.max_diff_file_bytes();
+
+        let bytes = if revision == WORKING_TREE {
+            let full_path = resolve_working_tree_path(&repo.root_path, rel_path)?;
+            match read_disk_file_bounded(&full_path, limit)? {
+                BoundedRead::TooLarge(size_bytes) => {
+                    return Ok(RevisionFileContent::TooLarge { size_bytes });
+                }
+                BoundedRead::Missing => {
+                    return Err(GitError::Engine(git_graph_core::Error::not_found(format!(
+                        "'{rel_path}' was not found in the working tree"
+                    ))));
+                }
+                BoundedRead::Bytes(bytes) => bytes,
+            }
+        } else if revision == INDEX {
+            match git_graph_core::blob::index_file_bytes(engine.repo(), rel_path)? {
+                Some(bytes) => bytes,
+                None => {
+                    return Err(GitError::Engine(git_graph_core::Error::not_found(format!(
+                        "'{rel_path}' is not in the index"
+                    ))));
+                }
+            }
+        } else {
+            match git_graph_core::blob::commit_file_bytes(engine.repo(), revision, rel_path)? {
+                Some(bytes) => bytes,
+                None => {
+                    return Err(GitError::Engine(git_graph_core::Error::not_found(format!(
+                        "'{rel_path}' is not in revision {revision}"
+                    ))));
+                }
+            }
+        };
+
+        if bytes.len() > limit {
+            return Ok(RevisionFileContent::TooLarge {
+                size_bytes: bytes.len() as u64,
+            });
+        }
+
+        match decode_text_bytes_with_encoding(&bytes) {
+            Some((content, encoding)) => {
+                let line_count = content.lines().count();
+                Ok(RevisionFileContent::Text {
+                    content,
+                    encoding: encoding.to_string(),
+                    line_count,
+                })
+            }
+            None => Ok(RevisionFileContent::Binary { bytes }),
+        }
+    }
+
+    /// Reads annotated or lightweight tag details for `tag_name` (without the `refs/tags/` prefix).
+    pub fn tag_details(
+        &self,
+        repo: &DiscoveredRepo,
+        tag_name: &str,
+    ) -> Result<TagDetails, GitError> {
+        let engine = self.engine_for(repo)?;
+        let raw = engine.tag(tag_name)?;
+        let is_annotated = !raw.tagger_name.is_empty()
+            || !raw.tagger_email.is_empty()
+            || raw.tagger_date != 0
+            || raw.signature.is_some();
+        Ok(TagDetails {
+            name: tag_name.to_string(),
+            short_hash: short_sha(&raw.hash),
+            hash: raw.hash,
+            tagger_name: raw.tagger_name,
+            tagger_email: raw.tagger_email,
+            tagger_date: raw.tagger_date,
+            message: raw.message,
+            is_annotated,
+            has_signature: raw.signature.is_some(),
+        })
+    }
+
+    /// Returns distinct commit authors on the current branch, sorted by name.
+    /// Returns an empty list for unborn repositories with no commits.
+    pub fn repo_authors(&self, repo: &DiscoveredRepo) -> Result<Vec<RepoAuthor>, GitError> {
+        let engine = self.engine_for(repo)?;
+        match engine.authors() {
+            Ok(authors) => Ok(authors
+                .into_iter()
+                .map(|a| RepoAuthor {
+                    name: a.name,
+                    email: a.email,
+                })
+                .collect()),
+            Err(err) if err.kind == git_graph_core::ErrorKind::NotFound => Ok(Vec::new()),
+            Err(err) => Err(GitError::Engine(err)),
+        }
+    }
+
+    fn resolve_diff_bytes(
+        &self,
+        repo: &DiscoveredRepo,
+        target: &DiffTarget,
+        path: &str,
+        old_path: Option<&str>,
+        limit: usize,
+    ) -> Result<ResolvedDiffBytes, GitError> {
+        let engine = self.engine_for(repo)?;
         let base_path = old_path.filter(|s| !s.is_empty()).unwrap_or(path);
 
         match target {
             DiffTarget::Commit(hash) => {
-                let new_bytes =
-                    git_graph_core::blob::commit_file_bytes(engine.repo(), hash, path)?;
+                let new_bytes = git_graph_core::blob::commit_file_bytes(engine.repo(), hash, path)?;
                 if let Some(ref b) = new_bytes {
                     if b.len() > limit {
-                        return Ok(DiffDocument::TooLarge {
-                            path: path.to_string(),
-                            size_bytes: b.len() as u64,
-                            limit_bytes: limit,
-                        });
+                        return Ok(ResolvedDiffBytes::TooLarge(b.len() as u64));
                     }
                 }
                 let parents = engine.commit_parents(hash)?;
@@ -633,98 +905,134 @@ impl GitService {
                     )?,
                     None => None,
                 };
-                Ok(diff_bytes_structured(
-                    path,
-                    old_bytes.as_deref(),
-                    new_bytes.as_deref(),
-                    limit,
-                ))
+                if let Some(ref b) = old_bytes {
+                    if b.len() > limit {
+                        return Ok(ResolvedDiffBytes::TooLarge(b.len() as u64));
+                    }
+                }
+                Ok(ResolvedDiffBytes::Pair {
+                    old: old_bytes,
+                    new: new_bytes,
+                })
             }
             DiffTarget::Uncommitted => {
                 let old_bytes = match engine.head_oid_hex() {
-                    Some(head) => git_graph_core::blob::commit_file_bytes(
-                        engine.repo(),
-                        &head,
-                        base_path,
-                    )
-                    .ok()
-                    .flatten(),
+                    Some(head) => {
+                        git_graph_core::blob::commit_file_bytes(engine.repo(), &head, base_path)
+                            .ok()
+                            .flatten()
+                    }
                     None => None,
                 };
-                let full_path = repo.root_path.join(path);
-                let new_bytes = read_disk_file_bounded(&full_path, limit)?;
-                match new_bytes {
-                    BoundedRead::TooLarge(size_bytes) => Ok(DiffDocument::TooLarge {
-                        path: path.to_string(),
-                        size_bytes,
-                        limit_bytes: limit,
+                if let Some(ref b) = old_bytes {
+                    if b.len() > limit {
+                        return Ok(ResolvedDiffBytes::TooLarge(b.len() as u64));
+                    }
+                }
+                let full_path = resolve_working_tree_path(&repo.root_path, path)?;
+                match read_disk_file_bounded(&full_path, limit)? {
+                    BoundedRead::TooLarge(size_bytes) => {
+                        Ok(ResolvedDiffBytes::TooLarge(size_bytes))
+                    }
+                    BoundedRead::Missing => Ok(ResolvedDiffBytes::Pair {
+                        old: old_bytes,
+                        new: None,
                     }),
-                    BoundedRead::Missing => Ok(diff_bytes_structured(
-                        path,
-                        old_bytes.as_deref(),
-                        None,
-                        limit,
-                    )),
-                    BoundedRead::Bytes(bytes) => Ok(diff_bytes_structured(
-                        path,
-                        old_bytes.as_deref(),
-                        Some(&bytes),
-                        limit,
-                    )),
+                    BoundedRead::Bytes(bytes) => Ok(ResolvedDiffBytes::Pair {
+                        old: old_bytes,
+                        new: Some(bytes),
+                    }),
                 }
             }
             DiffTarget::Compare { from, to } => {
                 let old_bytes = if from == WORKING_TREE {
-                    match read_disk_file_bounded(&repo.root_path.join(base_path), limit)? {
+                    let full_path = resolve_working_tree_path(&repo.root_path, base_path)?;
+                    match read_disk_file_bounded(&full_path, limit)? {
                         BoundedRead::TooLarge(size_bytes) => {
-                            return Ok(DiffDocument::TooLarge {
-                                path: path.to_string(),
-                                size_bytes,
-                                limit_bytes: limit,
-                            });
+                            return Ok(ResolvedDiffBytes::TooLarge(size_bytes));
                         }
                         BoundedRead::Missing => None,
                         BoundedRead::Bytes(b) => Some(b),
                     }
                 } else {
-                    git_graph_core::blob::commit_file_bytes(engine.repo(), from, base_path)
+                    let b = git_graph_core::blob::commit_file_bytes(engine.repo(), from, base_path)
                         .ok()
-                        .flatten()
+                        .flatten();
+                    if let Some(ref bytes) = b {
+                        if bytes.len() > limit {
+                            return Ok(ResolvedDiffBytes::TooLarge(bytes.len() as u64));
+                        }
+                    }
+                    b
                 };
 
                 let new_bytes = if to == WORKING_TREE {
-                    match read_disk_file_bounded(&repo.root_path.join(path), limit)? {
+                    let full_path = resolve_working_tree_path(&repo.root_path, path)?;
+                    match read_disk_file_bounded(&full_path, limit)? {
                         BoundedRead::TooLarge(size_bytes) => {
-                            return Ok(DiffDocument::TooLarge {
-                                path: path.to_string(),
-                                size_bytes,
-                                limit_bytes: limit,
-                            });
+                            return Ok(ResolvedDiffBytes::TooLarge(size_bytes));
                         }
                         BoundedRead::Missing => None,
                         BoundedRead::Bytes(b) => Some(b),
                     }
                 } else {
-                    git_graph_core::blob::commit_file_bytes(engine.repo(), to, path)
+                    let b = git_graph_core::blob::commit_file_bytes(engine.repo(), to, path)
                         .ok()
-                        .flatten()
+                        .flatten();
+                    if let Some(ref bytes) = b {
+                        if bytes.len() > limit {
+                            return Ok(ResolvedDiffBytes::TooLarge(bytes.len() as u64));
+                        }
+                    }
+                    b
                 };
 
-                Ok(diff_bytes_structured(
-                    path,
-                    old_bytes.as_deref(),
-                    new_bytes.as_deref(),
-                    limit,
-                ))
+                Ok(ResolvedDiffBytes::Pair {
+                    old: old_bytes,
+                    new: new_bytes,
+                })
             }
         }
     }
 }
 
+enum ResolvedDiffBytes {
+    TooLarge(u64),
+    Pair {
+        old: Option<Vec<u8>>,
+        new: Option<Vec<u8>>,
+    },
+}
+
+fn resolve_working_tree_path(repo_root: &Path, rel_path: &str) -> Result<PathBuf, GitError> {
+    let rel = Path::new(rel_path);
+    let has_unsafe_component = rel.components().any(|component| {
+        matches!(
+            component,
+            std::path::Component::ParentDir
+                | std::path::Component::RootDir
+                | std::path::Component::Prefix(_)
+        )
+    });
+    let joined = repo_root.join(rel);
+    if has_unsafe_component || !joined.starts_with(repo_root) {
+        return Err(GitError::Engine(git_graph_core::Error::invalid_argument(
+            format!("'{rel_path}' escapes the working tree"),
+        )));
+    }
+    Ok(joined)
+}
+
 fn graph_options_for_query(query: &GraphQuery) -> GraphOptions {
+    let authors = query
+        .author
+        .as_deref()
+        .map(str::trim)
+        .filter(|a| !a.is_empty())
+        .map(|a| vec![a.to_string()]);
     GraphOptions {
         branches: query.branch.clone().map(|b| vec![b]),
-        authors: None,
+        authors,
         max_commits: query.max_commits.max(50),
         show_tags: query.show_tags,
         show_remote_branches: query.show_remote_branches,
@@ -757,11 +1065,7 @@ fn read_disk_file_bounded(path: &Path, max_bytes: usize) -> Result<BoundedRead, 
     Ok(BoundedRead::Bytes(fs::read(path)?))
 }
 
-fn convert_commit(
-    raw: GitCommit,
-    head_hash: Option<&str>,
-    head_branch: Option<&str>,
-) -> CommitRow {
+fn convert_commit(raw: GitCommit, head_hash: Option<&str>, head_branch: Option<&str>) -> CommitRow {
     let is_head = head_hash == Some(raw.hash.as_str());
     let mut refs = Vec::new();
 
@@ -834,7 +1138,12 @@ fn compute_child_prefixes(parent_root: &Path, child_repo_roots: &[PathBuf]) -> V
     child_repo_roots
         .iter()
         .filter_map(|child| child.strip_prefix(parent_root).ok())
-        .map(|rel| rel.to_string_lossy().replace('\\', "/").trim_matches('/').to_string())
+        .map(|rel| {
+            rel.to_string_lossy()
+                .replace('\\', "/")
+                .trim_matches('/')
+                .to_string()
+        })
         .filter(|s| !s.is_empty())
         .collect()
 }
@@ -853,11 +1162,11 @@ fn is_under_child_prefix(rel_path: &str, child_prefixes: &[String]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gitvein_config::ResolvedRoot;
+    use gitvein_workspace::discover_workspace_repos;
     use std::process::Command;
     use std::time::Instant;
     use tempfile::tempdir;
-    use gitvein_config::ResolvedRoot;
-    use gitvein_workspace::discover_workspace_repos;
 
     fn git(dir: &Path, args: &[&str]) {
         let out = Command::new("git")
@@ -1125,7 +1434,11 @@ mod tests {
         git(&repo_dir, &["init", "-b", "main"]);
 
         // Commit 1 (root): UTF-8, GBK, UTF-16LE BOM, and a file to delete later
-        fs::write(repo_dir.join("main.rs"), "fn main() {\n    println!(\"v1\");\n}\n").unwrap();
+        fs::write(
+            repo_dir.join("main.rs"),
+            "fn main() {\n    println!(\"v1\");\n}\n",
+        )
+        .unwrap();
         fs::write(repo_dir.join("obsolete.txt"), "bye1\nbye2\n").unwrap();
         let (gbk_v1, _, _) = encoding_rs::GB18030.encode("标题\n旧内容\n");
         fs::write(repo_dir.join("gbk.txt"), &*gbk_v1).unwrap();
@@ -1138,9 +1451,17 @@ mod tests {
         git(&repo_dir, &["commit", "-m", "root commit"]);
 
         // Commit 2: normal edit, delete, rename+edit, GBK edit, UTF-16LE edit
-        fs::write(repo_dir.join("main.rs"), "fn main() {\n    println!(\"v2\");\n}\n").unwrap();
+        fs::write(
+            repo_dir.join("main.rs"),
+            "fn main() {\n    println!(\"v2\");\n}\n",
+        )
+        .unwrap();
         fs::remove_file(repo_dir.join("obsolete.txt")).unwrap();
-        fs::write(repo_dir.join("renamed.rs"), "fn main() {\n    println!(\"v1\");\n    println!(\"extra\");\n}\n").unwrap();
+        fs::write(
+            repo_dir.join("renamed.rs"),
+            "fn main() {\n    println!(\"v1\");\n    println!(\"extra\");\n}\n",
+        )
+        .unwrap();
         let (gbk_v2, _, _) = encoding_rs::GB18030.encode("标题\n新内容\n");
         fs::write(repo_dir.join("gbk.txt"), &*gbk_v2).unwrap();
         let mut u16_v2 = vec![0xFF, 0xFE];
@@ -1270,6 +1591,390 @@ mod tests {
         assert_eq!(slice.total_loaded, 2);
         assert_eq!(slice.commits.len(), 1);
         assert_eq!(slice.commits[0].hash, *root);
+    }
+
+    fn git_as(dir: &Path, args: &[&str], author_name: &str, author_email: &str) {
+        let out = Command::new("git")
+            .current_dir(dir)
+            .args(args)
+            .env("GIT_AUTHOR_NAME", author_name)
+            .env("GIT_AUTHOR_EMAIL", author_email)
+            .env("GIT_COMMITTER_NAME", author_name)
+            .env("GIT_COMMITTER_EMAIL", author_email)
+            .output()
+            .expect("git must run");
+        assert!(
+            out.status.success(),
+            "git {:?} failed: {}",
+            args,
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+
+    #[test]
+    fn diff_context_lines_and_file_diff_with_context_expand_hunks() {
+        let dir = tempdir().unwrap();
+        let repo_dir = fs::canonicalize(dir.path()).unwrap().join("ctx_repo");
+        fs::create_dir_all(&repo_dir).unwrap();
+        git(&repo_dir, &["init", "-b", "main"]);
+
+        let v1_lines: Vec<String> = (1..=25).map(|i| format!("row_{i}")).collect();
+        let mut v2_lines = v1_lines.clone();
+        v2_lines[3] = "row_4_changed".to_string();
+        v2_lines[21] = "row_22_changed".to_string();
+
+        fs::write(
+            repo_dir.join("notes.txt"),
+            format!("{}\n", v1_lines.join("\n")),
+        )
+        .unwrap();
+        git(&repo_dir, &["add", "notes.txt"]);
+        git(&repo_dir, &["commit", "-m", "v1"]);
+
+        fs::write(
+            repo_dir.join("notes.txt"),
+            format!("{}\n", v2_lines.join("\n")),
+        )
+        .unwrap();
+        git(&repo_dir, &["add", "notes.txt"]);
+        git(&repo_dir, &["commit", "-m", "v2"]);
+
+        let disc = discover_workspace_repos(
+            &[ResolvedRoot {
+                path: repo_dir.clone(),
+                display_name: "ctx_repo".into(),
+            }],
+            2,
+            1000,
+            false,
+            &[],
+        );
+        let repo = disc.repo_by_root(&repo_dir).unwrap();
+        let service = GitService::default();
+        let page = service
+            .load_graph_page(repo, &GraphQuery::default(), &[])
+            .unwrap();
+        let head = &page.commits[0].hash;
+
+        // Default context: 2 separate hunks with total line counts = 25
+        let default_doc = service
+            .file_diff(repo, &DiffTarget::Commit(head.clone()), "notes.txt")
+            .unwrap();
+        match default_doc {
+            DiffDocument::Text {
+                hunks,
+                old_line_count,
+                new_line_count,
+                ..
+            } => {
+                assert_eq!(old_line_count, 25);
+                assert_eq!(new_line_count, 25);
+                assert_eq!(hunks.len(), 2);
+                assert_eq!(hunks[0].old_start, 1);
+                assert_eq!(hunks[0].old_count, 7);
+                assert_eq!(hunks[1].old_start, 19);
+                assert_eq!(hunks[1].old_count, 7);
+            }
+            other => panic!("expected text diff, got {other:?}"),
+        }
+
+        // Targeted context expansion between hunk 0 (ends at line 7) and hunk 1 (starts at line 19)
+        let expanded = service
+            .diff_context_lines(
+                repo,
+                &DiffTarget::Commit(head.clone()),
+                "notes.txt",
+                None,
+                8,
+                8,
+                11,
+            )
+            .unwrap();
+        assert_eq!(expanded.len(), 11);
+        assert_eq!(expanded[0].kind, DiffLineKind::Context);
+        assert_eq!(expanded[0].old_lineno, Some(8));
+        assert_eq!(expanded[0].new_lineno, Some(8));
+        assert_eq!(expanded[0].content, "row_8");
+        assert_eq!(expanded[10].old_lineno, Some(18));
+        assert_eq!(expanded[10].content, "row_18");
+
+        // Full-file context via file_diff_with_context(..., usize::MAX)
+        let full_doc = service
+            .file_diff_with_context(
+                repo,
+                &DiffTarget::Commit(head.clone()),
+                "notes.txt",
+                None,
+                usize::MAX,
+            )
+            .unwrap();
+        match full_doc {
+            DiffDocument::Text { hunks, .. } => {
+                assert_eq!(hunks.len(), 1);
+                assert_eq!(hunks[0].old_start, 1);
+                assert_eq!(hunks[0].old_count, 25);
+            }
+            other => panic!("expected text diff, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn search_history_file_at_revision_tag_details_authors_and_author_filter() {
+        let dir = tempdir().unwrap();
+        let repo_dir = fs::canonicalize(dir.path()).unwrap().join("rich_repo");
+        fs::create_dir_all(&repo_dir).unwrap();
+        git(&repo_dir, &["init", "-b", "main"]);
+
+        // Commit 1 by Alice: UTF-8, GB18030, and binary PNG
+        fs::write(
+            repo_dir.join("app.rs"),
+            "fn main() {\n    println!(\"v1\");\n}\n",
+        )
+        .unwrap();
+        let (gbk_bytes, _, _) = encoding_rs::GB18030.encode("中文第一行\n中文第二行\n");
+        fs::write(repo_dir.join("legacy.txt"), &*gbk_bytes).unwrap();
+        let png_bytes = vec![
+            0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0x01, 0x02,
+        ];
+        fs::write(repo_dir.join("logo.png"), &png_bytes).unwrap();
+        git_as(&repo_dir, &["add", "."], "Alice", "alice@example.com");
+        git_as(
+            &repo_dir,
+            &["commit", "-m", "feat(core): initial bootstrap"],
+            "Alice",
+            "alice@example.com",
+        );
+        git_as(
+            &repo_dir,
+            &["tag", "v0.1-light"],
+            "Alice",
+            "alice@example.com",
+        );
+
+        // Commit 2 by Bob: update app.rs + add large.txt
+        fs::write(
+            repo_dir.join("app.rs"),
+            "fn main() {\n    println!(\"v2\");\n}\n",
+        )
+        .unwrap();
+        fs::write(repo_dir.join("large.txt"), "Z".repeat(2048)).unwrap();
+        git_as(&repo_dir, &["add", "."], "Bob", "bob@example.com");
+        git_as(
+            &repo_dir,
+            &["commit", "-m", "fix(auth): resolve TOKEN refresh bug"],
+            "Bob",
+            "bob@example.com",
+        );
+
+        // Commit 3 by Alice: annotated tag on HEAD
+        fs::write(repo_dir.join("README.md"), "# Rich Repo\n").unwrap();
+        git_as(
+            &repo_dir,
+            &["add", "README.md"],
+            "Alice",
+            "alice@example.com",
+        );
+        git_as(
+            &repo_dir,
+            &["commit", "-m", "docs: mention token setup"],
+            "Alice",
+            "alice@example.com",
+        );
+        git_as(
+            &repo_dir,
+            &["tag", "-a", "v1.0.0", "-m", "Release 1.0.0 notes"],
+            "Release Bot",
+            "bot@example.com",
+        );
+
+        // Stage a change in index and write a different change to working tree
+        fs::write(repo_dir.join("app.rs"), "staged_line\n").unwrap();
+        git(&repo_dir, &["add", "app.rs"]);
+        fs::write(repo_dir.join("app.rs"), "working_tree_line\n").unwrap();
+
+        let disc = discover_workspace_repos(
+            &[ResolvedRoot {
+                path: repo_dir.clone(),
+                display_name: "rich_repo".into(),
+            }],
+            2,
+            1000,
+            false,
+            &[],
+        );
+        let repo = disc.repo_by_root(&repo_dir).unwrap();
+        let service = GitService::new(1024); // 1 KiB limit to test TooLarge
+
+        // 1. search_history: case-insensitive regex + limit + empty query guard
+        assert!(service.search_history(repo, "   ", 10).unwrap().is_empty());
+        assert!(service.search_history(repo, "token", 0).unwrap().is_empty());
+        let all_token_hits = service.search_history(repo, "token", 10).unwrap();
+        assert_eq!(all_token_hits.len(), 2);
+        assert!(all_token_hits.iter().any(|h| h.subject.contains("TOKEN")));
+        assert!(all_token_hits
+            .iter()
+            .any(|h| h.subject.contains("token setup")));
+        let limited_hits = service.search_history(repo, "token", 1).unwrap();
+        assert_eq!(limited_hits.len(), 1);
+        assert_eq!(limited_hits[0].short_hash.len(), 7);
+        assert!(service.search_history(repo, "[unclosed", 10).is_err());
+
+        // 2. file_at_revision: UTF-8, GB18030, Binary, TooLarge, INDEX, WORKING_TREE, path guard
+        let page = service
+            .load_graph_page(repo, &GraphQuery::default(), &[])
+            .unwrap();
+        assert_eq!(page.commits.len(), 3);
+        let first_commit = &page.commits[2].hash;
+        let head_commit = &page.commits[0].hash;
+
+        match service
+            .file_at_revision(repo, first_commit, "app.rs")
+            .unwrap()
+        {
+            RevisionFileContent::Text {
+                content,
+                encoding,
+                line_count,
+            } => {
+                assert_eq!(encoding, "UTF-8");
+                assert_eq!(line_count, 3);
+                assert!(content.contains("v1"));
+            }
+            other => panic!("expected UTF-8 text, got {other:?}"),
+        }
+
+        match service
+            .file_at_revision(repo, first_commit, "legacy.txt")
+            .unwrap()
+        {
+            RevisionFileContent::Text {
+                content,
+                encoding,
+                line_count,
+            } => {
+                assert_eq!(encoding, "GB18030");
+                assert_eq!(line_count, 2);
+                assert_eq!(content, "中文第一行\n中文第二行\n");
+            }
+            other => panic!("expected GB18030 text, got {other:?}"),
+        }
+
+        match service
+            .file_at_revision(repo, first_commit, "logo.png")
+            .unwrap()
+        {
+            RevisionFileContent::Binary { bytes } => assert_eq!(bytes, png_bytes),
+            other => panic!("expected Binary, got {other:?}"),
+        }
+
+        match service
+            .file_at_revision(repo, head_commit, "large.txt")
+            .unwrap()
+        {
+            RevisionFileContent::TooLarge { size_bytes } => assert_eq!(size_bytes, 2048),
+            other => panic!("expected TooLarge, got {other:?}"),
+        }
+
+        match service
+            .file_at_revision(repo, INDEX_REVISION, "app.rs")
+            .unwrap()
+        {
+            RevisionFileContent::Text { content, .. } => assert_eq!(content, "staged_line\n"),
+            other => panic!("expected indexed text, got {other:?}"),
+        }
+
+        match service
+            .file_at_revision(repo, WORKING_TREE_REVISION, "app.rs")
+            .unwrap()
+        {
+            RevisionFileContent::Text { content, .. } => {
+                assert_eq!(content, "working_tree_line\n");
+            }
+            other => panic!("expected working tree text, got {other:?}"),
+        }
+
+        assert!(service
+            .file_at_revision(repo, WORKING_TREE_REVISION, "../escape.txt")
+            .is_err());
+        assert!(service
+            .file_at_revision(repo, head_commit, "does_not_exist.rs")
+            .is_err());
+
+        // 3. tag_details: annotated vs lightweight vs missing
+        let annotated = service.tag_details(repo, "v1.0.0").unwrap();
+        assert_eq!(annotated.name, "v1.0.0");
+        assert!(annotated.is_annotated);
+        assert_eq!(annotated.tagger_name, "Release Bot");
+        assert_eq!(annotated.tagger_email, "bot@example.com");
+        assert!(annotated.tagger_date > 0);
+        assert_eq!(annotated.message, "Release 1.0.0 notes");
+
+        let lightweight = service.tag_details(repo, "v0.1-light").unwrap();
+        assert_eq!(lightweight.name, "v0.1-light");
+        assert!(!lightweight.is_annotated);
+        assert!(lightweight.tagger_name.is_empty());
+        assert!(lightweight.message.contains("initial bootstrap"));
+
+        assert!(service.tag_details(repo, "no-such-tag").is_err());
+
+        // 4. repo_authors: distinct sorted authors
+        let authors = service.repo_authors(repo).unwrap();
+        assert_eq!(
+            authors,
+            vec![
+                RepoAuthor {
+                    name: "Alice".to_string(),
+                    email: "alice@example.com".to_string(),
+                },
+                RepoAuthor {
+                    name: "Bob".to_string(),
+                    email: "bob@example.com".to_string(),
+                },
+            ]
+        );
+
+        // 5. Author-filtered GraphQuery (both load_graph_page and load_graph_commits_slice)
+        let bob_query = GraphQuery {
+            author: Some("Bob".to_string()),
+            ..Default::default()
+        };
+        let bob_page = service.load_graph_page(repo, &bob_query, &[]).unwrap();
+        assert_eq!(bob_page.commits.len(), 1);
+        assert_eq!(bob_page.commits[0].author, "Bob");
+        assert!(bob_page.uncommitted.is_none());
+
+        let alice_query = GraphQuery {
+            author: Some("Alice".to_string()),
+            ..Default::default()
+        };
+        let alice_slice = service
+            .load_graph_commits_slice(repo, &alice_query, 1)
+            .unwrap();
+        assert_eq!(alice_slice.total_loaded, 2);
+        assert_eq!(alice_slice.commits.len(), 1);
+        assert_eq!(alice_slice.commits[0].author, "Alice");
+    }
+
+    #[test]
+    fn repo_authors_returns_empty_for_unborn_repo() {
+        let dir = tempdir().unwrap();
+        let repo_dir = fs::canonicalize(dir.path()).unwrap().join("empty_repo");
+        fs::create_dir_all(&repo_dir).unwrap();
+        git(&repo_dir, &["init", "-b", "main"]);
+
+        let disc = discover_workspace_repos(
+            &[ResolvedRoot {
+                path: repo_dir.clone(),
+                display_name: "empty_repo".into(),
+            }],
+            2,
+            1000,
+            false,
+            &[],
+        );
+        let repo = disc.repo_by_root(&repo_dir).unwrap();
+        let service = GitService::default();
+        assert!(service.repo_authors(repo).unwrap().is_empty());
     }
 
     #[test]
