@@ -1,21 +1,248 @@
 //! GitVein desktop application entrypoint.
 
+mod ipc;
+
+use std::fmt;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use gitvein_config::{
+    load_or_init_config, load_session_state, resolve_config_path, resolve_state_path, AppConfig,
+    AppSessionState, WorkspaceConfig,
+};
+use gitvein_ui::WorkbenchWindow;
 use gpui::{
-    AppContext as _, Bounds, KeyBinding, Menu, MenuItem, TitlebarOptions, WindowBounds,
-    WindowDecorations, WindowOptions, actions, point, px, size,
+    actions, point, px, size, AppContext as _, Bounds, Entity, KeyBinding, Menu, MenuItem,
+    TitlebarOptions, WindowBounds, WindowDecorations, WindowOptions,
 };
 use gpui_component::Root;
 use tracing::{info, warn};
 use tracing_subscriber::EnvFilter;
-use gitvein_config::{
-    WorkspaceConfig, load_or_init_config, load_session_state, resolve_config_path,
-    resolve_state_path,
-};
-use gitvein_ui::WorkbenchWindow;
 
 actions!(gitvein_app, [Quit]);
 
+/// Parsed CLI options for launching GitVein.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) struct CliArgs {
+    /// Force launching a fresh window even if another GitVein instance is already running.
+    pub new_window: bool,
+    /// Positional target paths (workspace directories, `.code-workspace` files, or files).
+    pub paths: Vec<PathBuf>,
+}
+
+/// Top-level CLI dispatch action.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum CliAction {
+    Run(CliArgs),
+    PrintHelp,
+    PrintVersion,
+}
+
+/// CLI argument parsing error.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum CliParseError {
+    UnknownFlag(String),
+}
+
+impl fmt::Display for CliParseError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::UnknownFlag(flag) => write!(f, "unknown option: {flag}"),
+        }
+    }
+}
+
+impl std::error::Error for CliParseError {}
+
+/// Parses CLI arguments (excluding `argv[0]`).
+pub(crate) fn parse_cli_args<I, S>(args: I) -> Result<CliAction, CliParseError>
+where
+    I: IntoIterator<Item = S>,
+    S: AsRef<str>,
+{
+    let mut parsed = CliArgs::default();
+    let mut positional_only = false;
+
+    for raw in args {
+        let arg = raw.as_ref();
+        if !positional_only {
+            // macOS LaunchServices appends `-psn_*` when launched from Finder/Dock.
+            if arg.starts_with("-psn_") {
+                continue;
+            }
+            match arg {
+                "-h" | "--help" => return Ok(CliAction::PrintHelp),
+                "-V" | "--version" => return Ok(CliAction::PrintVersion),
+                "-n" | "--new-window" => {
+                    parsed.new_window = true;
+                    continue;
+                }
+                "--" => {
+                    positional_only = true;
+                    continue;
+                }
+                _ if arg.starts_with('-') && arg.len() > 1 => {
+                    return Err(CliParseError::UnknownFlag(arg.to_string()));
+                }
+                _ => {}
+            }
+        }
+
+        if !arg.is_empty() {
+            parsed.paths.push(PathBuf::from(arg));
+        }
+    }
+
+    Ok(CliAction::Run(parsed))
+}
+
+fn help_text() -> String {
+    format!(
+        concat!(
+            "GitVein {} — Fast, read-only multi-repo Git & workspace viewer\n",
+            "\n",
+            "USAGE:\n",
+            "    gitvein [OPTIONS] [PATHS]...\n",
+            "\n",
+            "ARGS:\n",
+            "    [PATHS]...    Workspace directory, .code-workspace file, or file path(s) to open\n",
+            "\n",
+            "OPTIONS:\n",
+            "    -n, --new-window    Launch a fresh instance instead of reusing an existing window\n",
+            "    -h, --help          Print help information\n",
+            "    -V, --version       Print version information"
+        ),
+        env!("CARGO_PKG_VERSION")
+    )
+}
+
+fn version_text() -> String {
+    format!("gitvein {}", env!("CARGO_PKG_VERSION"))
+}
+
+/// Expands `~`, absolutizes relative paths against the current working directory,
+/// and canonicalizes existing paths so forwarded IPC requests stay cwd-independent.
+fn resolve_cli_paths(raw_paths: &[PathBuf]) -> Vec<PathBuf> {
+    let cwd = std::env::current_dir().ok();
+    raw_paths
+        .iter()
+        .map(|raw| {
+            let expanded = gitvein_config::expand_tilde(&raw.to_string_lossy());
+            let abs = if expanded.is_relative() {
+                cwd.as_deref()
+                    .map(|dir| dir.join(&expanded))
+                    .unwrap_or(expanded)
+            } else {
+                expanded
+            };
+            std::fs::canonicalize(&abs).unwrap_or(abs)
+        })
+        .collect()
+}
+
+/// Maps cold-start CLI target path(s) onto an existing or ephemeral workspace so
+/// the initial window opens directly in the requested workspace.
+fn apply_cli_targets_to_startup(
+    resolved_paths: &[PathBuf],
+    config: &mut AppConfig,
+    session_state: &mut AppSessionState,
+) {
+    let Some(first) = resolved_paths.first() else {
+        return;
+    };
+
+    let is_code_ws = first
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e == "code-workspace");
+
+    let is_regular_file = !is_code_ws && first.is_file();
+
+    let matched_existing = config.workspaces.iter().find_map(|ws| {
+        if is_code_ws {
+            ws.code_workspace.as_deref().and_then(|cw| {
+                let cwp = gitvein_config::expand_tilde(cw);
+                let canon = std::fs::canonicalize(&cwp).unwrap_or(cwp);
+                (canon == *first).then(|| ws.id.clone())
+            })
+        } else {
+            ws.roots.iter().find_map(|r| {
+                let rp = gitvein_config::expand_tilde(r);
+                let canon = std::fs::canonicalize(&rp).unwrap_or(rp);
+                let matches = if is_regular_file {
+                    first.starts_with(&canon)
+                } else {
+                    canon == *first
+                };
+                matches.then(|| ws.id.clone())
+            })
+        }
+    });
+
+    let target_ws_id = if let Some(existing_id) = matched_existing {
+        existing_id
+    } else {
+        let workspace_target: &Path = if is_regular_file {
+            first.parent().unwrap_or(first.as_path())
+        } else {
+            first.as_path()
+        };
+
+        let name = workspace_target
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_else(|| "Workspace".to_string());
+        let mut id = format!("cli-{}", name.to_lowercase().replace(' ', "-"));
+        if config.workspaces.iter().any(|w| w.id == id) {
+            let path_hash = gitvein_workspace::RepoId::from_canonical_path(workspace_target);
+            id = format!("{id}-{}", &path_hash.0[..path_hash.0.len().min(12)]);
+        }
+
+        config.workspaces.insert(
+            0,
+            WorkspaceConfig {
+                id: id.clone(),
+                name,
+                short_label: None,
+                roots: if is_code_ws {
+                    Vec::new()
+                } else {
+                    vec![workspace_target.to_string_lossy().into_owned()]
+                },
+                code_workspace: if is_code_ws {
+                    Some(workspace_target.to_string_lossy().into_owned())
+                } else {
+                    None
+                },
+                max_depth: None,
+                exclude_dirs: Vec::new(),
+                ephemeral: true,
+            },
+        );
+        id
+    };
+
+    // Ensure CLI argument takes precedence over the last saved active workspace in state.json.
+    session_state.active_workspace_id = Some(target_ws_id);
+}
+
 fn main() {
+    let cli_args = match parse_cli_args(std::env::args().skip(1)) {
+        Ok(CliAction::PrintHelp) => {
+            println!("{}", help_text());
+            return;
+        }
+        Ok(CliAction::PrintVersion) => {
+            println!("{}", version_text());
+            return;
+        }
+        Ok(CliAction::Run(args)) => args,
+        Err(err) => {
+            eprintln!("error: {err}\n\n{}", help_text());
+            std::process::exit(2);
+        }
+    };
+
     tracing_subscriber::fmt()
         .with_env_filter(
             EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
@@ -24,87 +251,68 @@ fn main() {
 
     let config_path = resolve_config_path();
     let state_path = resolve_state_path();
+    let resolved_paths = resolve_cli_paths(&cli_args.paths);
+
+    // Single-instance local IPC: unless `--new-window` / `-n` is set, try forwarding
+    // target paths to an already-running primary instance before creating a new window.
+    let (ipc_guard, ipc_rx) = if cli_args.new_window {
+        info!("launching fresh GitVein window (--new-window)");
+        (None, None)
+    } else {
+        let endpoint = ipc::IpcEndpoint::default_for_state_path(&state_path);
+        let request = ipc::OpenRequest {
+            paths: resolved_paths.clone(),
+            focus: true,
+        };
+        match ipc::try_forward_or_start_server(&endpoint, &request, ipc::DEFAULT_IPC_TIMEOUT) {
+            Ok(ipc::SingleInstanceOutcome::Forwarded) => {
+                info!(
+                    endpoint = %endpoint.path.display(),
+                    paths = ?resolved_paths,
+                    "forwarded CLI request to running GitVein instance; exiting"
+                );
+                return;
+            }
+            Ok(ipc::SingleInstanceOutcome::Primary { guard, rx }) => {
+                info!(
+                    endpoint = %endpoint.path.display(),
+                    "bound local IPC server as primary GitVein instance"
+                );
+                (Some(guard), Some(rx))
+            }
+            Err(err) => {
+                warn!(
+                    endpoint = %endpoint.path.display(),
+                    "local IPC unavailable ({err}); continuing without single-instance IPC"
+                );
+                (None, None)
+            }
+        }
+    };
 
     let mut config = match load_or_init_config(&config_path) {
         Ok(cfg) => cfg,
         Err(err) => {
-            warn!("failed to load config at {}: {err}; falling back to default", config_path.display());
-            gitvein_config::AppConfig::default()
+            warn!(
+                "failed to load config at {}: {err}; falling back to default",
+                config_path.display()
+            );
+            AppConfig::default()
         }
     };
 
     let mut session_state = match load_session_state(&state_path) {
         Ok(st) => st,
         Err(err) => {
-            warn!("failed to load state.json at {}: {err}; starting fresh", state_path.display());
-            gitvein_config::AppSessionState::default()
+            warn!(
+                "failed to load state.json at {}: {err}; starting fresh",
+                state_path.display()
+            );
+            AppSessionState::default()
         }
     };
 
-    // Optional CLI argument: `gitvein <dir-or-.code-workspace>` opens that path immediately
-    if let Some(arg) = std::env::args().nth(1).filter(|a| !a.starts_with("-psn_")) {
-        let p = gitvein_config::expand_tilde(&arg);
-        let abs = std::fs::canonicalize(&p).unwrap_or(p);
-        let is_code_ws = abs
-            .extension()
-            .and_then(|e| e.to_str())
-            .is_some_and(|e| e == "code-workspace");
-
-        let matched_existing = config.workspaces.iter().find_map(|ws| {
-            if is_code_ws {
-                ws.code_workspace.as_deref().and_then(|cw| {
-                    let cwp = gitvein_config::expand_tilde(cw);
-                    let canon = std::fs::canonicalize(&cwp).unwrap_or(cwp);
-                    (canon == abs).then(|| ws.id.clone())
-                })
-            } else {
-                ws.roots.iter().find_map(|r| {
-                    let rp = gitvein_config::expand_tilde(r);
-                    let canon = std::fs::canonicalize(&rp).unwrap_or(rp);
-                    (canon == abs).then(|| ws.id.clone())
-                })
-            }
-        });
-
-        let target_ws_id = if let Some(existing_id) = matched_existing {
-            existing_id
-        } else {
-            let name = abs
-                .file_name()
-                .map(|n| n.to_string_lossy().into_owned())
-                .unwrap_or_else(|| "Workspace".to_string());
-            let mut id = format!("cli-{}", name.to_lowercase().replace(' ', "-"));
-            if config.workspaces.iter().any(|w| w.id == id) {
-                let path_hash = gitvein_workspace::RepoId::from_canonical_path(&abs);
-                id = format!("{id}-{}", &path_hash.0[..path_hash.0.len().min(12)]);
-            }
-            config.workspaces.insert(
-                0,
-                WorkspaceConfig {
-                    id: id.clone(),
-                    name,
-                    short_label: None,
-                    roots: if is_code_ws {
-                        Vec::new()
-                    } else {
-                        vec![abs.to_string_lossy().into_owned()]
-                    },
-                    code_workspace: if is_code_ws {
-                        Some(abs.to_string_lossy().into_owned())
-                    } else {
-                        None
-                    },
-                    max_depth: None,
-                    exclude_dirs: Vec::new(),
-                    ephemeral: true,
-                },
-            );
-            id
-        };
-
-        // Ensure CLI argument takes precedence over the last saved active workspace in state.json
-        session_state.active_workspace_id = Some(target_ws_id);
-    }
+    apply_cli_targets_to_startup(&resolved_paths, &mut config, &mut session_state);
 
     info!(
         config = %config_path.display(),
@@ -113,10 +321,23 @@ fn main() {
         "starting GitVein"
     );
 
+    let ipc_guard_slot = Arc::new(Mutex::new(ipc_guard));
+    let ipc_guard_for_quit = Arc::clone(&ipc_guard_slot);
+    let initial_targets = resolved_paths;
+
     let app = gpui_platform::application();
     app.run(move |cx| {
         gpui_component::init(cx);
         gitvein_ui::init(cx);
+
+        // Ensure the RAII IPC guard removes its socket/lockfile cleanly on GPUI shutdown.
+        cx.on_app_quit(move |_cx| {
+            if let Ok(mut guard) = ipc_guard_for_quit.lock() {
+                guard.take();
+            }
+            async {}
+        })
+        .detach();
 
         cx.on_action(|_: &Quit, cx| cx.quit());
         cx.bind_keys([KeyBinding::new("cmd-q", Quit, None)]);
@@ -179,20 +400,92 @@ fn main() {
         let st = session_state.clone();
 
         cx.spawn(async move |cx| {
-            let handle = cx.open_window(options, |window, cx| {
-                let workbench =
-                    cx.new(|cx| WorkbenchWindow::new(cfg_path, st_path, cfg, st, window, cx));
-                let wb_for_close = workbench.clone();
-                window.on_window_should_close(cx, move |window, cx| {
-                    gitvein_ui::workbench::handle_window_should_close(&wb_for_close, window, cx)
+            let workbench_slot: Arc<Mutex<Option<Entity<WorkbenchWindow>>>> =
+                Arc::new(Mutex::new(None));
+            let workbench_for_init = Arc::clone(&workbench_slot);
+            let handle = cx
+                .open_window(options, move |window, cx| {
+                    let workbench =
+                        cx.new(|cx| WorkbenchWindow::new(cfg_path, st_path, cfg, st, window, cx));
+                    if let Ok(mut slot) = workbench_for_init.lock() {
+                        *slot = Some(workbench.clone());
+                    }
+                    let wb_for_close = workbench.clone();
+                    window.on_window_should_close(cx, move |window, cx| {
+                        gitvein_ui::workbench::handle_window_should_close(
+                            &wb_for_close,
+                            window,
+                            cx,
+                        )
+                    });
+                    cx.new(|cx| Root::new(workbench, window, cx))
+                })
+                .await;
+
+            let window_handle = match handle {
+                Ok(h) => h,
+                Err(err) => {
+                    tracing::error!("failed to open main window: {err}");
+                    return;
+                }
+            };
+
+            let Some(workbench) = workbench_slot.lock().ok().and_then(|mut s| s.take()) else {
+                return;
+            };
+
+            if initial_targets.iter().any(|p| p.is_file()) || initial_targets.len() > 1 {
+                let _ = window_handle.update(cx, |_root, _window, _cx| {
+                    // Wave 2 hook: once `ui-refactor` merges and
+                    // `WorkbenchWindow::open_external_targets(paths, window, cx)` exists,
+                    // forward cold-start file/multi-target CLI paths here:
+                    // `workbench.update(cx, |wb, cx| wb.open_external_targets(initial_targets, window, cx));`
+                    let _ = &workbench;
+                    info!(
+                        paths = ?initial_targets,
+                        "cold-start CLI targets ready (Wave 2 hook pending WorkbenchWindow::open_external_targets)"
+                    );
                 });
-                cx.new(|cx| Root::new(workbench, window, cx))
-            })
-            .await;
-            if let Err(err) = handle {
-                tracing::error!("failed to open main window: {err}");
+            }
+
+            if let Some(rx) = ipc_rx {
+                while let Ok(request) = rx.recv().await {
+                    let update_res = window_handle.update(cx, |_root, window, cx| {
+                        if request.focus {
+                            cx.activate(true);
+                            window.activate_window();
+                        }
+
+                        // Wave 2 hook: once `ui-refactor` merges and
+                        // `WorkbenchWindow::open_external_targets(paths, window, cx)` exists,
+                        // invoke:
+                        // `workbench.update(cx, |wb, cx| wb.open_external_targets(request.paths.clone(), window, cx));`
+                        let _ = &workbench;
+                        info!(
+                            paths = ?request.paths,
+                            focus = request.focus,
+                            "received IPC open request (window activated; Wave 2 hook pending WorkbenchWindow::open_external_targets)"
+                        );
+                    });
+
+                    if let Err(err) = update_res {
+                        if request.focus {
+                            cx.update(|cx| cx.activate(true));
+                        }
+                        warn!(
+                            paths = ?request.paths,
+                            "could not deliver IPC open request to main window: {err}"
+                        );
+                        break;
+                    }
+                }
             }
         })
         .detach();
     });
+
+    // Fallback drop if `app.run` returns normally on platforms without `on_app_quit`.
+    if let Ok(mut guard) = ipc_guard_slot.lock() {
+        guard.take();
+    };
 }
