@@ -66,7 +66,7 @@ pub enum ConfigError {
     ParseToml {
         path: PathBuf,
         #[source]
-        source: toml::de::Error,
+        source: Box<toml::de::Error>,
     },
     #[error("failed to serialize config TOML: {0}")]
     SerializeToml(#[from] toml::ser::Error),
@@ -82,7 +82,7 @@ pub enum ConfigError {
     ParseCodeWorkspace {
         path: PathBuf,
         #[source]
-        source: json5::Error,
+        source: Box<json5::Error>,
     },
 }
 
@@ -570,7 +570,7 @@ pub fn parse_code_workspace(path: &Path) -> Result<Vec<ResolvedRoot>, ConfigErro
     let parsed: CodeWorkspaceFile =
         json5::from_str(&raw).map_err(|source| ConfigError::ParseCodeWorkspace {
             path: path.to_path_buf(),
-            source,
+            source: Box::new(source),
         })?;
     let base_dir = path.parent().unwrap_or_else(|| Path::new("."));
     let mut out = Vec::with_capacity(parsed.folders.len());
@@ -772,7 +772,7 @@ pub fn load_config(path: &Path) -> Result<AppConfig, ConfigError> {
     })?;
     let cfg: AppConfig = toml::from_str(&raw).map_err(|source| ConfigError::ParseToml {
         path: path.to_path_buf(),
-        source,
+        source: Box::new(source),
     })?;
     Ok(cfg)
 }

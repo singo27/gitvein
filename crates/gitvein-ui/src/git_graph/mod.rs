@@ -379,9 +379,9 @@ impl GitGraphView {
                             page.commits.first().map(|c| c.hash.clone())
                         };
                         let keep_selected =
-                            view.selected_hash.as_deref().is_some_and(&hash_in_page);
+                            view.selected_hash.as_deref().is_some_and(hash_in_page);
                         let keep_compare = keep_selected
-                            && view.compare_hash.as_deref().is_some_and(&hash_in_page);
+                            && view.compare_hash.as_deref().is_some_and(hash_in_page);
                         let target_hash = if keep_selected {
                             view.selected_hash.clone()
                         } else {
