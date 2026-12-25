@@ -5,7 +5,8 @@ pub mod graph_canvas;
 pub mod inspector;
 
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -13,21 +14,23 @@ use chrono::{Local, TimeZone};
 use gitvein_config::{DiffMode, InspectorPos, Locale};
 use gitvein_git::{
     CommitDetails, CommitRow, DiffDocument, DiffTarget, FileChangeItem, GitService, GraphPage,
-    GraphQuery, RefBadgeKind, RepoSummary, UNCOMMITTED_HASH,
+    GraphQuery, RefBadge, RefBadgeKind, RepoSummary, UNCOMMITTED_HASH,
 };
 use gitvein_graph::GraphLayout;
 use gitvein_workspace::{DiscoveredRepo, RepoId};
 use gpui::{
-    Anchor, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render, ScrollStrategy,
-    SharedString, StatefulInteractiveElement as _, Styled, Subscription, UniformListScrollHandle,
-    Window, anchored, deferred, div, point, prelude::FluentBuilder as _, px, rems, rgb,
-    uniform_list,
+    Anchor, App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, FocusHandle,
+    Focusable, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent,
+    ParentElement as _, Pixels, Point, Render, ScrollStrategy, SharedString,
+    StatefulInteractiveElement as _, Styled, Subscription, UniformListScrollHandle, Window,
+    anchored, deferred, div, point, prelude::FluentBuilder as _, px, rems, rgb, uniform_list,
 };
 use gpui_component::dock::{BasePanel, Panel, PanelEvent, PanelInfo, PanelState};
 use gpui_component::input::{Input, InputEvent, InputState};
+use gpui_component::menu::{PopupMenu, PopupMenuItem};
 use gpui_component::{Sizable, h_resizable, resizable_panel, v_resizable};
 
+use crate::context_menu::{ContextTarget, format_commit_summary};
 use crate::i18n::strings;
 use crate::theme::{AppearanceSettings, GitVeinColors};
 use diff_view::HighlightedDiff;
@@ -51,6 +54,46 @@ pub enum GitGraphEvent {
 /// route closure through workbench logic without breaking existing `GitGraphEvent` subscribers.
 #[derive(Debug, Clone)]
 pub struct GitGraphCloseRequest(pub RepoId);
+
+/// Shared popup-menu builder closure carried by [`GitGraphContextMenuRequest`].
+pub type GitGraphContextMenuBuilder =
+    Rc<dyn Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static>;
+
+/// Window-level context menu request emitted by `GitGraphView` (commit rows, uncommitted row,
+/// inspector files/metadata, diff rows) for `WorkbenchWindow`'s single-instance `ContextMenuHost`.
+pub struct GitGraphContextMenuRequest {
+    pub position: Point<Pixels>,
+    pub target: ContextTarget,
+    pub builder: GitGraphContextMenuBuilder,
+}
+
+/// Right-click request emitted from `GitGraphView::title` so `WorkbenchWindow` builds the
+/// Dock Graph Tab menu without adding middle-click close.
+#[derive(Debug, Clone)]
+pub struct GitGraphTabContextMenuRequest {
+    pub repo_id: RepoId,
+    pub position: Point<Pixels>,
+}
+
+/// Request to open a working-tree file in the opposite Dock split pane, optionally jumping to a
+/// 1-based line number.
+#[derive(Debug, Clone)]
+pub struct GitGraphOpenInOtherSplitRequest {
+    pub path: PathBuf,
+    pub line: Option<usize>,
+}
+
+/// Request to open a working-tree file in the primary editor pane and jump to a 1-based line
+/// number (e.g., from Diff view "Jump to Line in Editor").
+#[derive(Debug, Clone)]
+pub struct GitGraphOpenFileAtLineRequest {
+    pub path: PathBuf,
+    pub line: Option<usize>,
+}
+
+/// Localized toast feedback emitted by Git Graph context menu actions (clipboard copies, etc.).
+#[derive(Debug, Clone)]
+pub struct GitGraphToastRequest(pub String);
 
 pub struct GitGraphView {
     pub(super) repo: DiscoveredRepo,
@@ -82,6 +125,8 @@ pub struct GitGraphView {
     inspector_open: bool,
     repo_dropdown_open: bool,
     branch_dropdown_open: bool,
+    pub(super) context_highlight: Option<ContextTarget>,
+    pub(super) context_diff_row_idx: Option<usize>,
 
     filter_input: Entity<InputState>,
     list_scroll: UniformListScrollHandle,
@@ -97,6 +142,11 @@ pub struct GitGraphView {
 
 impl EventEmitter<GitGraphEvent> for GitGraphView {}
 impl EventEmitter<GitGraphCloseRequest> for GitGraphView {}
+impl EventEmitter<GitGraphContextMenuRequest> for GitGraphView {}
+impl EventEmitter<GitGraphTabContextMenuRequest> for GitGraphView {}
+impl EventEmitter<GitGraphOpenInOtherSplitRequest> for GitGraphView {}
+impl EventEmitter<GitGraphOpenFileAtLineRequest> for GitGraphView {}
+impl EventEmitter<GitGraphToastRequest> for GitGraphView {}
 impl EventEmitter<PanelEvent> for GitGraphView {}
 
 impl Focusable for GitGraphView {
@@ -145,12 +195,24 @@ impl Panel for GitGraphView {
     fn title(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = self.colors;
         let repo_id = self.repo.id.clone();
+        let repo_id_for_menu = repo_id.clone();
         let label = format!("⎇ {} Graph", self.repo.name);
         div()
+            .id(SharedString::from(format!("graph-tab-title-{}", repo_id.0)))
             .flex()
             .items_center()
             .gap_1p5()
             .min_w_0()
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |_, ev: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    cx.emit(GitGraphTabContextMenuRequest {
+                        repo_id: repo_id_for_menu.clone(),
+                        position: ev.position,
+                    });
+                }),
+            )
             .child(
                 div()
                     .min_w_0()
@@ -238,6 +300,8 @@ impl GitGraphView {
             inspector_open: true,
             repo_dropdown_open: false,
             branch_dropdown_open: false,
+            context_highlight: None,
+            context_diff_row_idx: None,
             filter_input,
             list_scroll: UniformListScrollHandle::new(),
             diff_scroll: UniformListScrollHandle::new(),
@@ -258,6 +322,215 @@ impl GitGraphView {
 
     pub fn repo_name(&self) -> &str {
         &self.repo.name
+    }
+
+    pub fn repo_root(&self) -> &Path {
+        &self.repo.root_path
+    }
+
+    pub fn inspector_pos(&self) -> InspectorPos {
+        self.inspector_pos
+    }
+
+    /// Updates the non-destructive right-click highlight target synced from `ContextMenuHost`
+    /// without mutating left-click selection or dual-commit comparison state.
+    pub fn set_context_highlight(
+        &mut self,
+        target: Option<ContextTarget>,
+        cx: &mut Context<Self>,
+    ) {
+        if !matches!(target, Some(ContextTarget::GitDiffLine { .. })) {
+            self.context_diff_row_idx = None;
+        }
+        if self.context_highlight != target {
+            self.context_highlight = target;
+            cx.notify();
+        }
+    }
+
+    /// Refreshes the commit graph from disk (invoked by the Graph Tab context menu).
+    pub fn refresh_graph(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.reload_graph(window, cx);
+    }
+
+    /// Toggles the commit inspector dock position between Bottom and Right.
+    pub fn toggle_inspector_pos(&mut self, cx: &mut Context<Self>) {
+        self.inspector_pos = match self.inspector_pos {
+            InspectorPos::Bottom => InspectorPos::Right,
+            InspectorPos::Right => InspectorPos::Bottom,
+        };
+        cx.notify();
+    }
+
+    /// Applies a repository-relative file path history filter and reloads the commit graph.
+    pub fn filter_file_history(
+        &mut self,
+        rel_path: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.query.path_filter = Some(rel_path);
+        self.reload_graph(window, cx);
+    }
+
+    pub(super) fn is_context_highlighted(&self, target: &ContextTarget) -> bool {
+        self.context_highlight.as_ref() == Some(target)
+    }
+
+    pub(super) fn is_diff_row_highlighted(&self, row_idx: usize, target: &ContextTarget) -> bool {
+        if self.context_highlight.as_ref() != Some(target) {
+            return false;
+        }
+        self.context_diff_row_idx.is_none() || self.context_diff_row_idx == Some(row_idx)
+    }
+
+    pub(super) fn has_active_filters(&self) -> bool {
+        self.query.branch.is_some()
+            || self.query.path_filter.is_some()
+            || !self.query.text_filter.trim().is_empty()
+    }
+
+    pub(super) fn clear_all_filters(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.query.branch = None;
+        self.query.path_filter = None;
+        self.query.text_filter.clear();
+        self.filter_input
+            .update(cx, |inp, cx| inp.set_value("", window, cx));
+        self.reload_graph(window, cx);
+    }
+
+    pub(super) fn filter_by_text(
+        &mut self,
+        text: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.query.text_filter = text.clone();
+        self.filter_input
+            .update(cx, |inp, cx| inp.set_value(text, window, cx));
+        self.reload_graph(window, cx);
+    }
+
+    pub(super) fn filter_by_ref(
+        &mut self,
+        ref_name: String,
+        kind: RefBadgeKind,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if kind == RefBadgeKind::Stash {
+            self.filter_by_text(ref_name, window, cx);
+        } else {
+            self.query.branch = Some(ref_name);
+            self.reload_graph(window, cx);
+        }
+    }
+
+    pub(super) fn clear_comparison(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.compare_hash = None;
+        self.compare_files = None;
+        if let Some(h) = self.selected_hash.clone() {
+            self.load_details(h, window, cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn jump_to_commit(
+        &mut self,
+        hash: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.scroll_to_commit_hash(&hash);
+        self.select_commit(hash, false, window, cx);
+    }
+
+    pub(super) fn review_working_tree(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.select_commit(UNCOMMITTED_HASH.to_string(), false, window, cx);
+        self.inspector_open = true;
+        window.focus(&self.focus_handle, cx);
+        cx.notify();
+    }
+
+    pub(super) fn copy_text_with_toast(
+        &self,
+        text: String,
+        toast: String,
+        cx: &mut Context<Self>,
+    ) {
+        cx.write_to_clipboard(ClipboardItem::new_string(text));
+        cx.emit(GitGraphToastRequest(toast));
+    }
+
+    pub(super) fn copy_full_commit_message(
+        &mut self,
+        hash: String,
+        fallback_subject: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let toast = strings(self.appearance.locale)
+            .context_menu
+            .toast_copied
+            .to_string();
+
+        if let Some(details) = self
+            .details
+            .as_ref()
+            .filter(|d| !d.is_uncommitted && d.hash == hash && !d.body.is_empty())
+        {
+            self.copy_text_with_toast(details.body.clone(), toast, cx);
+            return;
+        }
+
+        let repo = self.repo.clone();
+        let service = Arc::clone(&self.git_service);
+        cx.spawn_in(window, async move |this, cx| {
+            let full_message = cx
+                .background_executor()
+                .spawn(async move {
+                    service
+                        .commit_details(&repo, &hash)
+                        .ok()
+                        .map(|d| d.body)
+                        .filter(|b| !b.is_empty())
+                        .unwrap_or(fallback_subject)
+                })
+                .await;
+
+            let _ = this.update(cx, |view, cx| {
+                view.copy_text_with_toast(full_message, toast, cx);
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn format_parent_menu_items(&self, parents: &[String]) -> Vec<(String, String)> {
+        parents
+            .iter()
+            .enumerate()
+            .map(|(i, p)| {
+                let short = short_label(p);
+                let subject_hint = self
+                    .page
+                    .as_ref()
+                    .and_then(|page| page.commits.iter().find(|c| c.hash == *p))
+                    .map(|c| c.subject.trim())
+                    .filter(|s| !s.is_empty());
+                let label = match subject_hint {
+                    Some(subj) => {
+                        let truncated: String = subj.chars().take(48).collect();
+                        if subj.chars().count() > 48 {
+                            format!("#{} {short}  {truncated}…", i + 1)
+                        } else {
+                            format!("#{} {short}  {truncated}", i + 1)
+                        }
+                    }
+                    None => format!("#{} {short}", i + 1),
+                };
+                (p.clone(), label)
+            })
+            .collect()
     }
 
     pub fn set_appearance(&mut self, appearance: AppearanceSettings, cx: &mut Context<Self>) {
@@ -327,6 +600,8 @@ impl GitGraphView {
         self.selected_file_idx = 0;
         self.repo_dropdown_open = false;
         self.branch_dropdown_open = false;
+        self.context_highlight = None;
+        self.context_diff_row_idx = None;
         self.reload_graph(window, cx);
     }
 
@@ -738,6 +1013,7 @@ impl GitGraphView {
                     Ok((doc, highlighted)) => {
                         view.active_diff = Some(doc);
                         view.highlighted_diff = Some(highlighted);
+                        view.context_diff_row_idx = None;
                         view.diff_scroll.scroll_to_item(0, ScrollStrategy::Top);
                     }
                     Err(err) => {
@@ -756,6 +1032,312 @@ impl GitGraphView {
             });
         })
         .detach();
+    }
+
+    fn open_graph_row_context_menu(
+        &mut self,
+        row_idx: usize,
+        position: Point<Pixels>,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.dismiss_popups(cx);
+        let Some(entry) = self.row_commit_at(row_idx) else {
+            return;
+        };
+
+        let cm = strings(self.appearance.locale).context_menu;
+        let weak = cx.entity().downgrade();
+
+        match entry {
+            RowEntry::Uncommitted(_) => {
+                let target = ContextTarget::GitGraphUncommitted {
+                    repo_id: self.repo.id.clone(),
+                };
+                let repo_root = self.repo.root_path.clone();
+                let builder: GitGraphContextMenuBuilder = Rc::new(move |menu, _window, _cx| {
+                    let weak_review = weak.clone();
+                    let weak_refresh = weak.clone();
+                    let reveal_root = repo_root.clone();
+                    menu.item(PopupMenuItem::new(cm.review_working_tree).on_click(
+                        move |_, window, cx| {
+                            let _ = weak_review.update(cx, |this, cx| {
+                                this.review_working_tree(window, cx);
+                            });
+                        },
+                    ))
+                    .item(PopupMenuItem::new(cm.refresh_working_tree).on_click(
+                        move |_, window, cx| {
+                            let _ = weak_refresh.update(cx, |this, cx| {
+                                this.reload_graph(window, cx);
+                            });
+                        },
+                    ))
+                    .item(
+                        PopupMenuItem::new(cm.reveal_repo_in_file_manager).on_click(
+                            move |_, _, cx| {
+                                cx.reveal_path(&reveal_root);
+                            },
+                        ),
+                    )
+                });
+                cx.emit(GitGraphContextMenuRequest {
+                    position,
+                    target,
+                    builder,
+                });
+            }
+            RowEntry::Commit(commit) => {
+                let hash = commit.hash.clone();
+                let short_hash = commit.short_hash.clone();
+                let subject = commit.subject.clone();
+                let author = commit.author.clone();
+                let parents = commit.parents.clone();
+                let show_remotes = self.query.show_remote_branches;
+                let visible_refs: Vec<RefBadge> = commit
+                    .refs
+                    .iter()
+                    .filter(|r| show_remotes || r.kind != RefBadgeKind::RemoteBranch)
+                    .cloned()
+                    .collect();
+                let selected_other = self
+                    .selected_hash
+                    .as_deref()
+                    .filter(|sel| *sel != hash.as_str())
+                    .map(short_label);
+                let is_comparing = self.compare_hash.is_some();
+                let has_filters = self.has_active_filters();
+                let parent_items = self.format_parent_menu_items(&parents);
+
+                let target = ContextTarget::GitGraphCommit {
+                    repo_id: self.repo.id.clone(),
+                    commit_hash: hash.clone(),
+                };
+
+                let builder: GitGraphContextMenuBuilder = Rc::new(move |mut menu, window, cx| {
+                    let h_full = hash.clone();
+                    let w_full = weak.clone();
+                    let h_short = short_hash.clone();
+                    let w_short = weak.clone();
+                    let subj_copy = subject.clone();
+                    let w_subj = weak.clone();
+                    let h_msg = hash.clone();
+                    let subj_msg = subject.clone();
+                    let w_msg = weak.clone();
+                    let summary = format_commit_summary(&short_hash, &subject);
+                    let w_summary = weak.clone();
+
+                    menu = menu
+                        .item(PopupMenuItem::new(cm.copy_full_hash).on_click(move |_, _, cx| {
+                            let _ = w_full.update(cx, |this, cx| {
+                                this.copy_text_with_toast(
+                                    h_full.clone(),
+                                    cm.toast_copied_full_hash.to_string(),
+                                    cx,
+                                );
+                            });
+                        }))
+                        .item(PopupMenuItem::new(cm.copy_short_hash).on_click(move |_, _, cx| {
+                            let _ = w_short.update(cx, |this, cx| {
+                                this.copy_text_with_toast(
+                                    h_short.clone(),
+                                    cm.toast_copied_short_hash.to_string(),
+                                    cx,
+                                );
+                            });
+                        }))
+                        .item(
+                            PopupMenuItem::new(cm.copy_commit_subject).on_click(move |_, _, cx| {
+                                let _ = w_subj.update(cx, |this, cx| {
+                                    this.copy_text_with_toast(
+                                        subj_copy.clone(),
+                                        cm.toast_copied.to_string(),
+                                        cx,
+                                    );
+                                });
+                            }),
+                        )
+                        .item(PopupMenuItem::new(cm.copy_commit_message).on_click(
+                            move |_, window, cx| {
+                                let _ = w_msg.update(cx, |this, cx| {
+                                    this.copy_full_commit_message(
+                                        h_msg.clone(),
+                                        subj_msg.clone(),
+                                        window,
+                                        cx,
+                                    );
+                                });
+                            },
+                        ))
+                        .item(
+                            PopupMenuItem::new(cm.copy_commit_summary).on_click(move |_, _, cx| {
+                                let _ = w_summary.update(cx, |this, cx| {
+                                    this.copy_text_with_toast(
+                                        summary.clone(),
+                                        cm.toast_copied_summary.to_string(),
+                                        cx,
+                                    );
+                                });
+                            }),
+                        )
+                        .separator();
+
+                    let h_base = hash.clone();
+                    let w_base = weak.clone();
+                    menu = menu.item(PopupMenuItem::new(cm.set_as_compare_base).on_click(
+                        move |_, window, cx| {
+                            let _ = w_base.update(cx, |this, cx| {
+                                this.select_commit(h_base.clone(), false, window, cx);
+                            });
+                        },
+                    ));
+
+                    if let Some(sel_short) = &selected_other {
+                        let h_cmp = hash.clone();
+                        let w_cmp = weak.clone();
+                        let cmp_label = format!("{} ({sel_short})", cm.compare_with_selected);
+                        menu = menu.item(PopupMenuItem::new(cmp_label).on_click(
+                            move |_, window, cx| {
+                                let _ = w_cmp.update(cx, |this, cx| {
+                                    this.select_commit(h_cmp.clone(), true, window, cx);
+                                });
+                            },
+                        ));
+                    }
+
+                    if is_comparing {
+                        let w_clear_cmp = weak.clone();
+                        menu = menu.item(PopupMenuItem::new(cm.clear_compare).on_click(
+                            move |_, window, cx| {
+                                let _ = w_clear_cmp.update(cx, |this, cx| {
+                                    this.clear_comparison(window, cx);
+                                });
+                            },
+                        ));
+                    }
+
+                    menu = menu.separator();
+
+                    let author_filter = author.clone();
+                    let w_author = weak.clone();
+                    menu = menu.item(PopupMenuItem::new(cm.filter_by_author).on_click(
+                        move |_, window, cx| {
+                            let _ = w_author.update(cx, |this, cx| {
+                                this.filter_by_text(author_filter.clone(), window, cx);
+                            });
+                        },
+                    ));
+
+                    if !visible_refs.is_empty() {
+                        let refs_for_sub = visible_refs.clone();
+                        let w_refs = weak.clone();
+                        menu = menu.submenu(cm.refs_submenu, window, cx, move |mut sub, _, _| {
+                            for (i, badge) in refs_for_sub.iter().enumerate() {
+                                if i > 0 {
+                                    sub = sub.separator();
+                                }
+                                let ref_name_filter = badge.name.clone();
+                                let ref_kind = badge.kind;
+                                let w_filter = w_refs.clone();
+                                let ref_name_copy = badge.name.clone();
+                                let w_copy = w_refs.clone();
+                                sub = sub
+                                    .item(
+                                        PopupMenuItem::new(format!(
+                                            "{}: {}",
+                                            cm.filter_by_ref, badge.name
+                                        ))
+                                        .on_click(move |_, window, cx| {
+                                            let _ = w_filter.update(cx, |this, cx| {
+                                                this.filter_by_ref(
+                                                    ref_name_filter.clone(),
+                                                    ref_kind,
+                                                    window,
+                                                    cx,
+                                                );
+                                            });
+                                        }),
+                                    )
+                                    .item(
+                                        PopupMenuItem::new(format!(
+                                            "{}: {}",
+                                            cm.copy_ref_name, badge.name
+                                        ))
+                                        .on_click(move |_, _, cx| {
+                                            let _ = w_copy.update(cx, |this, cx| {
+                                                this.copy_text_with_toast(
+                                                    ref_name_copy.clone(),
+                                                    cm.toast_copied.to_string(),
+                                                    cx,
+                                                );
+                                            });
+                                        }),
+                                    );
+                            }
+                            sub
+                        });
+                    }
+
+                    if parent_items.len() == 1 {
+                        let (parent_hash, _) = parent_items[0].clone();
+                        let parent_short = short_label(&parent_hash);
+                        let w_parent = weak.clone();
+                        menu = menu.item(
+                            PopupMenuItem::new(format!(
+                                "{} ({parent_short})",
+                                cm.jump_to_parent
+                            ))
+                            .on_click(move |_, window, cx| {
+                                let _ = w_parent.update(cx, |this, cx| {
+                                    this.jump_to_commit(parent_hash.clone(), window, cx);
+                                });
+                            }),
+                        );
+                    } else if parent_items.len() > 1 {
+                        let parents_sub = parent_items.clone();
+                        let w_parents = weak.clone();
+                        menu = menu.submenu(
+                            cm.jump_to_parent,
+                            window,
+                            cx,
+                            move |mut sub, _, _| {
+                                for (parent_hash, label) in &parents_sub {
+                                    let p = parent_hash.clone();
+                                    let w_p = w_parents.clone();
+                                    sub = sub.item(PopupMenuItem::new(label.clone()).on_click(
+                                        move |_, window, cx| {
+                                            let _ = w_p.update(cx, |this, cx| {
+                                                this.jump_to_commit(p.clone(), window, cx);
+                                            });
+                                        },
+                                    ));
+                                }
+                                sub
+                            },
+                        );
+                    }
+
+                    if has_filters {
+                        let w_clear = weak.clone();
+                        menu = menu.item(PopupMenuItem::new(cm.clear_all_filters).on_click(
+                            move |_, window, cx| {
+                                let _ = w_clear.update(cx, |this, cx| {
+                                    this.clear_all_filters(window, cx);
+                                });
+                            },
+                        ));
+                    }
+
+                    menu
+                });
+
+                cx.emit(GitGraphContextMenuRequest {
+                    position,
+                    target,
+                    builder,
+                });
+            }
+        }
     }
 
     fn total_rows(&self) -> usize {
@@ -1427,14 +2009,28 @@ impl GitGraphView {
                                     };
                                     let is_sel = sel_hash == Some(hash_owned.as_str());
                                     let is_cmp = cmp_hash == Some(hash_owned.as_str());
+                                    let ctx_target = if is_uncommitted {
+                                        ContextTarget::GitGraphUncommitted {
+                                            repo_id: view.repo.id.clone(),
+                                        }
+                                    } else {
+                                        ContextTarget::GitGraphCommit {
+                                            repo_id: view.repo.id.clone(),
+                                            commit_hash: hash_owned.clone(),
+                                        }
+                                    };
+                                    let is_ctx = view.is_context_highlighted(&ctx_target);
                                     let row_bg = if is_sel {
                                         GitVeinColors::with_alpha(c.primary, 0.16)
                                     } else if is_cmp {
                                         GitVeinColors::with_alpha(c.warning, 0.18)
+                                    } else if is_ctx {
+                                        GitVeinColors::with_alpha(c.primary, 0.08)
                                     } else {
                                         gpui::transparent_black()
                                     };
                                     let ent_click = entity.clone();
+                                    let ent_ctx = entity.clone();
                                     let click_hash = hash_owned.clone();
 
                                     div()
@@ -1445,10 +2041,18 @@ impl GitGraphView {
                                         .flex()
                                         .items_center()
                                         .bg(row_bg)
-                                        .border_b_1()
-                                        .border_color(GitVeinColors::with_alpha(c.border, 0.35))
+                                        .when(is_ctx, |d| {
+                                            d.border_1().border_color(GitVeinColors::with_alpha(
+                                                c.primary, 0.55,
+                                            ))
+                                        })
+                                        .when(!is_ctx, |d| {
+                                            d.border_b_1().border_color(GitVeinColors::with_alpha(
+                                                c.border, 0.35,
+                                            ))
+                                        })
                                         .hover(move |st| {
-                                            if !is_sel && !is_cmp {
+                                            if !is_sel && !is_cmp && !is_ctx {
                                                 st.bg(GitVeinColors::with_alpha(
                                                     c.foreground,
                                                     0.05,
@@ -1459,6 +2063,18 @@ impl GitGraphView {
                                         })
                                         .text_xs()
                                         .cursor_pointer()
+                                        .on_mouse_down(
+                                            MouseButton::Right,
+                                            move |ev: &MouseDownEvent, window, cx| {
+                                                cx.stop_propagation();
+                                                let pos = ev.position;
+                                                ent_ctx.update(cx, |this, cx| {
+                                                    this.open_graph_row_context_menu(
+                                                        idx, pos, window, cx,
+                                                    );
+                                                });
+                                            },
+                                        )
                                         .on_click(move |ev, window, cx| {
                                             let shift = ev.modifiers().shift;
                                             let h = click_hash.clone();

@@ -7,20 +7,29 @@
 use std::collections::HashMap;
 use std::ops::Range;
 use std::path::Path;
+use std::rc::Rc;
 use std::sync::{Arc, LazyLock};
 
 use gitvein_config::{DiffMode, Locale};
 use gitvein_git::{DiffDocument, DiffLineKind, FileChangeItem};
 use gpui::{
-    Context, FontStyle, HighlightStyle, InteractiveElement as _, IntoElement, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled, StyledText, div,
+    Context, FontStyle, HighlightStyle, InteractiveElement as _, IntoElement, MouseButton,
+    MouseDownEvent, ParentElement as _, Pixels, Point, SharedString,
+    StatefulInteractiveElement as _, Styled, StyledText, Window, div,
     prelude::FluentBuilder as _, px, rgb, uniform_list,
 };
 use gpui_component::ActiveTheme as _;
 use gpui_component::highlighter::HighlightTheme;
+use gpui_component::menu::PopupMenuItem;
 use syntect::parsing::{ParseState, Scope, ScopeStack, SyntaxReference, SyntaxSet};
 
-use super::{GitGraphEvent, GitGraphView};
+use super::{
+    GitGraphContextMenuBuilder, GitGraphContextMenuRequest, GitGraphEvent,
+    GitGraphOpenFileAtLineRequest, GitGraphView,
+};
+use crate::context_menu::{
+    ContextTarget, format_unified_file_diff, format_unified_hunk, strip_diff_line_prefix,
+};
 use crate::i18n::strings;
 use crate::theme::GitVeinColors;
 
@@ -48,8 +57,12 @@ pub struct HighlightedCell {
 /// One uniform-height row in the virtualized diff list.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FlatDiffRow {
-    HunkHeader(SharedString),
+    HunkHeader {
+        hunk_index: usize,
+        header: SharedString,
+    },
     InlineLine {
+        hunk_index: usize,
         kind: DiffLineKind,
         old_lineno: Option<u32>,
         new_lineno: Option<u32>,
@@ -57,9 +70,30 @@ pub enum FlatDiffRow {
         spans: LineHighlightSpans,
     },
     SplitLine {
+        hunk_index: usize,
         left: Option<HighlightedCell>,
         right: Option<HighlightedCell>,
     },
+}
+
+/// Formats a unified diff line (`+`/`-`/` ` + `content`) and strips its single leading
+/// diff marker via [`strip_diff_line_prefix`], preserving all real code indentation verbatim.
+pub(super) fn extract_diff_code_line(kind: DiffLineKind, content: &str) -> String {
+    let prefix = match kind {
+        DiffLineKind::Context => ' ',
+        DiffLineKind::Added => '+',
+        DiffLineKind::Deleted => '-',
+    };
+    let mut raw = String::with_capacity(content.len() + 1);
+    raw.push(prefix);
+    raw.push_str(content);
+    strip_diff_line_prefix(&raw).to_string()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SplitClickSide {
+    Left,
+    Right,
 }
 
 /// Pre-computed, flattened, syntax-highlighted rows for both `Inline` and `SideBySide` views.
@@ -92,10 +126,13 @@ impl HighlightedDiff {
         let mut scope_cache = HashMap::<Scope, Option<&'static str>>::new();
         let mut highlighted_lines = 0usize;
 
-        for hunk in hunks {
+        for (hunk_index, hunk) in hunks.iter().enumerate() {
             let header = SharedString::from(hunk.header.clone());
-            inline_rows.push(FlatDiffRow::HunkHeader(header.clone()));
-            split_rows.push(FlatDiffRow::HunkHeader(header));
+            inline_rows.push(FlatDiffRow::HunkHeader {
+                hunk_index,
+                header: header.clone(),
+            });
+            split_rows.push(FlatDiffRow::HunkHeader { hunk_index, header });
 
             // Maintain separate old/new parse states per hunk so multi-line constructs
             // (block comments, raw strings) track accurately on each side of the diff.
@@ -129,6 +166,7 @@ impl HighlightedDiff {
                 };
 
                 inline_rows.push(FlatDiffRow::InlineLine {
+                    hunk_index,
                     kind: line.kind,
                     old_lineno: line.old_lineno,
                     new_lineno: line.new_lineno,
@@ -177,7 +215,11 @@ impl HighlightedDiff {
                     }
                 });
 
-                split_rows.push(FlatDiffRow::SplitLine { left, right });
+                split_rows.push(FlatDiffRow::SplitLine {
+                    hunk_index,
+                    left,
+                    right,
+                });
             }
         }
 
@@ -624,6 +666,10 @@ pub(super) fn render_diff_pane(
                     let Some(hl) = view.highlighted_diff.as_ref() else {
                         return Vec::new();
                     };
+                    let doc_rel_path = match view.active_diff.as_ref() {
+                        Some(DiffDocument::Text { path, .. }) => path.clone(),
+                        _ => String::new(),
+                    };
                     let rows = hl.rows(mode);
 
                     range
@@ -632,25 +678,63 @@ pub(super) fn render_diff_pane(
                                 return div().h(px(line_h)).into_any_element();
                             };
                             match row {
-                                FlatDiffRow::HunkHeader(header) => div()
-                                    .id(("diff-hunk", idx))
-                                    .h(px(line_h))
-                                    .w_full()
-                                    .px_2()
-                                    .flex()
-                                    .items_center()
-                                    .bg(GitVeinColors::with_alpha(c.primary, 0.1))
-                                    .text_color(rgb(c.muted_foreground))
-                                    .truncate()
-                                    .child(header.clone())
-                                    .into_any_element(),
+                                FlatDiffRow::HunkHeader { hunk_index, header } => {
+                                    let ctx_target = ContextTarget::GitDiffLine {
+                                        repo_id: view.repo.id.clone(),
+                                        repo_root: view.repo.root_path.clone(),
+                                        rel_path: doc_rel_path.clone(),
+                                        new_lineno: None,
+                                        hunk_index: *hunk_index,
+                                    };
+                                    let is_ctx = view.is_diff_row_highlighted(idx, &ctx_target);
+                                    let ent_ctx = entity.clone();
+                                    div()
+                                        .id(("diff-hunk", idx))
+                                        .h(px(line_h))
+                                        .w_full()
+                                        .px_2()
+                                        .flex()
+                                        .items_center()
+                                        .bg(GitVeinColors::with_alpha(c.primary, 0.1))
+                                        .when(is_ctx, |d| {
+                                            d.border_1().border_color(GitVeinColors::with_alpha(
+                                                c.primary, 0.55,
+                                            ))
+                                        })
+                                        .text_color(rgb(c.muted_foreground))
+                                        .truncate()
+                                        .on_mouse_down(
+                                            MouseButton::Right,
+                                            move |ev: &MouseDownEvent, window, cx| {
+                                                cx.stop_propagation();
+                                                let pos = ev.position;
+                                                ent_ctx.update(cx, |this, cx| {
+                                                    open_diff_row_context_menu(
+                                                        this, idx, None, pos, window, cx,
+                                                    );
+                                                });
+                                            },
+                                        )
+                                        .child(header.clone())
+                                        .into_any_element()
+                                }
                                 FlatDiffRow::InlineLine {
+                                    hunk_index,
                                     kind,
                                     old_lineno,
                                     new_lineno,
                                     content,
                                     spans,
                                 } => {
+                                    let ctx_target = ContextTarget::GitDiffLine {
+                                        repo_id: view.repo.id.clone(),
+                                        repo_root: view.repo.root_path.clone(),
+                                        rel_path: doc_rel_path.clone(),
+                                        new_lineno: new_lineno.map(|n| n as usize),
+                                        hunk_index: *hunk_index,
+                                    };
+                                    let is_ctx = view.is_diff_row_highlighted(idx, &ctx_target);
+                                    let ent_ctx = entity.clone();
                                     let (bg, sign, sign_color) = match kind {
                                         DiffLineKind::Added => (
                                             GitVeinColors::with_alpha(c.success, 0.14),
@@ -662,9 +746,15 @@ pub(super) fn render_diff_pane(
                                             "-",
                                             c.error,
                                         ),
-                                        DiffLineKind::Context => {
-                                            (gpui::transparent_black(), " ", c.muted_foreground)
-                                        }
+                                        DiffLineKind::Context => (
+                                            if is_ctx {
+                                                GitVeinColors::with_alpha(c.primary, 0.08)
+                                            } else {
+                                                gpui::transparent_black()
+                                            },
+                                            " ",
+                                            c.muted_foreground,
+                                        ),
                                     };
                                     div()
                                         .id(("diff-inline", idx))
@@ -673,7 +763,24 @@ pub(super) fn render_diff_pane(
                                         .flex()
                                         .items_center()
                                         .bg(bg)
+                                        .when(is_ctx, |d| {
+                                            d.border_1().border_color(GitVeinColors::with_alpha(
+                                                c.primary, 0.55,
+                                            ))
+                                        })
                                         .line_height(px(line_h))
+                                        .on_mouse_down(
+                                            MouseButton::Right,
+                                            move |ev: &MouseDownEvent, window, cx| {
+                                                cx.stop_propagation();
+                                                let pos = ev.position;
+                                                ent_ctx.update(cx, |this, cx| {
+                                                    open_diff_row_context_menu(
+                                                        this, idx, None, pos, window, cx,
+                                                    );
+                                                });
+                                            },
+                                        )
                                         .child(
                                             div()
                                                 .w(px(gutter_w))
@@ -733,12 +840,29 @@ pub(super) fn render_diff_pane(
                                         )
                                         .into_any_element()
                                 }
-                                FlatDiffRow::SplitLine { left, right } => {
+                                FlatDiffRow::SplitLine {
+                                    hunk_index,
+                                    left,
+                                    right,
+                                } => {
+                                    let ctx_target = ContextTarget::GitDiffLine {
+                                        repo_id: view.repo.id.clone(),
+                                        repo_root: view.repo.root_path.clone(),
+                                        rel_path: doc_rel_path.clone(),
+                                        new_lineno: right.as_ref().map(|cell| cell.lineno as usize),
+                                        hunk_index: *hunk_index,
+                                    };
+                                    let is_ctx = view.is_diff_row_highlighted(idx, &ctx_target);
+                                    let ent_left = entity.clone();
+                                    let ent_right = entity.clone();
                                     let left_bg = left.as_ref().map_or(
                                         GitVeinColors::with_alpha(c.sidebar, 0.35),
                                         |cell| match cell.kind {
                                             DiffLineKind::Deleted => {
                                                 GitVeinColors::with_alpha(c.error, 0.14)
+                                            }
+                                            _ if is_ctx => {
+                                                GitVeinColors::with_alpha(c.primary, 0.08)
                                             }
                                             _ => gpui::transparent_black(),
                                         },
@@ -748,6 +872,9 @@ pub(super) fn render_diff_pane(
                                         |cell| match cell.kind {
                                             DiffLineKind::Added => {
                                                 GitVeinColors::with_alpha(c.success, 0.14)
+                                            }
+                                            _ if is_ctx => {
+                                                GitVeinColors::with_alpha(c.primary, 0.08)
                                             }
                                             _ => gpui::transparent_black(),
                                         },
@@ -759,10 +886,19 @@ pub(super) fn render_diff_pane(
                                         .flex()
                                         .items_center()
                                         .line_height(px(line_h))
-                                        .border_b_1()
-                                        .border_color(GitVeinColors::with_alpha(c.border, 0.18))
+                                        .when(is_ctx, |d| {
+                                            d.border_1().border_color(GitVeinColors::with_alpha(
+                                                c.primary, 0.55,
+                                            ))
+                                        })
+                                        .when(!is_ctx, |d| {
+                                            d.border_b_1().border_color(GitVeinColors::with_alpha(
+                                                c.border, 0.18,
+                                            ))
+                                        })
                                         .child(
                                             div()
+                                                .id(("diff-split-left", idx))
                                                 .w_1_2()
                                                 .h_full()
                                                 .min_w_0()
@@ -773,6 +909,23 @@ pub(super) fn render_diff_pane(
                                                 .border_color(GitVeinColors::with_alpha(
                                                     c.border, 0.6,
                                                 ))
+                                                .on_mouse_down(
+                                                    MouseButton::Right,
+                                                    move |ev: &MouseDownEvent, window, cx| {
+                                                        cx.stop_propagation();
+                                                        let pos = ev.position;
+                                                        ent_left.update(cx, |this, cx| {
+                                                            open_diff_row_context_menu(
+                                                                this,
+                                                                idx,
+                                                                Some(SplitClickSide::Left),
+                                                                pos,
+                                                                window,
+                                                                cx,
+                                                            );
+                                                        });
+                                                    },
+                                                )
                                                 .child(
                                                     div()
                                                         .w(px(split_gutter_w))
@@ -806,12 +959,30 @@ pub(super) fn render_diff_pane(
                                         )
                                         .child(
                                             div()
+                                                .id(("diff-split-right", idx))
                                                 .w_1_2()
                                                 .h_full()
                                                 .min_w_0()
                                                 .flex()
                                                 .items_center()
                                                 .bg(right_bg)
+                                                .on_mouse_down(
+                                                    MouseButton::Right,
+                                                    move |ev: &MouseDownEvent, window, cx| {
+                                                        cx.stop_propagation();
+                                                        let pos = ev.position;
+                                                        ent_right.update(cx, |this, cx| {
+                                                            open_diff_row_context_menu(
+                                                                this,
+                                                                idx,
+                                                                Some(SplitClickSide::Right),
+                                                                pos,
+                                                                window,
+                                                                cx,
+                                                            );
+                                                        });
+                                                    },
+                                                )
                                                 .child(
                                                     div()
                                                         .w(px(split_gutter_w))
@@ -966,6 +1137,165 @@ pub(super) fn render_diff_pane(
         )
 }
 
+fn open_diff_row_context_menu(
+    view: &mut GitGraphView,
+    row_idx: usize,
+    split_side: Option<SplitClickSide>,
+    position: Point<Pixels>,
+    _window: &mut Window,
+    cx: &mut Context<GitGraphView>,
+) {
+    view.dismiss_popups(cx);
+    let Some(doc) = view.active_diff.as_ref() else {
+        return;
+    };
+    let DiffDocument::Text { path, hunks, .. } = doc else {
+        return;
+    };
+    let Some(hl) = view.highlighted_diff.as_ref() else {
+        return;
+    };
+    let Some(row) = hl.rows(view.diff_mode).get(row_idx) else {
+        return;
+    };
+
+    let (hunk_index, new_lineno, line_code) = match row {
+        FlatDiffRow::HunkHeader { hunk_index, .. } => (*hunk_index, None, None),
+        FlatDiffRow::InlineLine {
+            hunk_index,
+            kind,
+            new_lineno,
+            content,
+            ..
+        } => (
+            *hunk_index,
+            new_lineno.map(|n| n as usize),
+            Some(extract_diff_code_line(*kind, content.as_ref())),
+        ),
+        FlatDiffRow::SplitLine {
+            hunk_index,
+            left,
+            right,
+        } => {
+            let preferred_cell = match split_side {
+                Some(SplitClickSide::Left) => left.as_ref().or(right.as_ref()),
+                Some(SplitClickSide::Right) | None => right.as_ref().or(left.as_ref()),
+            };
+            let code = preferred_cell
+                .map(|cell| extract_diff_code_line(cell.kind, cell.content.as_ref()));
+            let new_ln = right.as_ref().map(|cell| cell.lineno as usize);
+            (*hunk_index, new_ln, code)
+        }
+    };
+
+    let rel_path = path.clone();
+    let full_disk_path = view.repo.root_path.join(&rel_path);
+    let disk_exists = view.existing_disk_files.contains(&rel_path);
+    let hunk_text = hunks.get(hunk_index).map(format_unified_hunk);
+    let file_diff_text = format_unified_file_diff(doc);
+    let current_mode = view.diff_mode;
+
+    view.context_diff_row_idx = Some(row_idx);
+
+    let target = ContextTarget::GitDiffLine {
+        repo_id: view.repo.id.clone(),
+        repo_root: view.repo.root_path.clone(),
+        rel_path,
+        new_lineno,
+        hunk_index,
+    };
+
+    let cm = strings(view.appearance.locale).context_menu;
+    let weak = cx.entity().downgrade();
+
+    let builder: GitGraphContextMenuBuilder = Rc::new(move |menu, _window, _cx| {
+        let code_opt = line_code.clone();
+        let w_line = weak.clone();
+        let hunk_opt = hunk_text.clone();
+        let w_hunk = weak.clone();
+        let file_opt = file_diff_text.clone();
+        let w_file = weak.clone();
+
+        let jump_enabled = new_lineno.is_some() && disk_exists;
+        let jump_label = match new_lineno {
+            Some(n) => format!("{} (:{n})", cm.jump_to_editor_line),
+            None => cm.jump_to_editor_line.to_string(),
+        };
+        let jump_path = full_disk_path.clone();
+        let w_jump = weak.clone();
+
+        let (toggle_label, next_mode) = match current_mode {
+            DiffMode::Inline => (cm.switch_diff_side_by_side, DiffMode::SideBySide),
+            DiffMode::SideBySide => (cm.switch_diff_inline, DiffMode::Inline),
+        };
+        let w_toggle = weak.clone();
+
+        menu.item(
+            PopupMenuItem::new(cm.copy_diff_line)
+                .disabled(code_opt.is_none())
+                .on_click(move |_, _, cx| {
+                    if let Some(text) = code_opt.clone() {
+                        let _ = w_line.update(cx, |this, cx| {
+                            this.copy_text_with_toast(text, cm.toast_copied.to_string(), cx);
+                        });
+                    }
+                }),
+        )
+        .item(
+            PopupMenuItem::new(cm.copy_diff_hunk)
+                .disabled(hunk_opt.is_none())
+                .on_click(move |_, _, cx| {
+                    if let Some(text) = hunk_opt.clone() {
+                        let _ = w_hunk.update(cx, |this, cx| {
+                            this.copy_text_with_toast(text, cm.toast_copied_hunk.to_string(), cx);
+                        });
+                    }
+                }),
+        )
+        .item(
+            PopupMenuItem::new(cm.copy_file_diff)
+                .disabled(file_opt.is_none())
+                .on_click(move |_, _, cx| {
+                    if let Some(text) = file_opt.clone() {
+                        let _ = w_file.update(cx, |this, cx| {
+                            this.copy_text_with_toast(
+                                text,
+                                cm.toast_copied_file_diff.to_string(),
+                                cx,
+                            );
+                        });
+                    }
+                }),
+        )
+        .separator()
+        .item(
+            PopupMenuItem::new(jump_label)
+                .disabled(!jump_enabled)
+                .on_click(move |_, _, cx| {
+                    let _ = w_jump.update(cx, |_, cx| {
+                        cx.emit(GitGraphOpenFileAtLineRequest {
+                            path: jump_path.clone(),
+                            line: new_lineno,
+                        });
+                    });
+                }),
+        )
+        .item(PopupMenuItem::new(toggle_label).on_click(move |_, _, cx| {
+            let _ = w_toggle.update(cx, |this, cx| {
+                this.diff_mode = next_mode;
+                this.context_diff_row_idx = None;
+                cx.notify();
+            });
+        }))
+    });
+
+    cx.emit(GitGraphContextMenuRequest {
+        position,
+        target,
+        builder,
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -981,8 +1311,14 @@ mod tests {
         let hl = HighlightedDiff::from_document(&doc);
 
         // Inline: 1 HunkHeader + context + deleted + 2 added + context lines
-        assert!(matches!(hl.inline_rows.first(), Some(FlatDiffRow::HunkHeader(_))));
-        assert!(matches!(hl.split_rows.first(), Some(FlatDiffRow::HunkHeader(_))));
+        assert!(matches!(
+            hl.inline_rows.first(),
+            Some(FlatDiffRow::HunkHeader { hunk_index: 0, .. })
+        ));
+        assert!(matches!(
+            hl.split_rows.first(),
+            Some(FlatDiffRow::HunkHeader { hunk_index: 0, .. })
+        ));
 
         let inline_added = hl
             .inline_rows
@@ -991,6 +1327,7 @@ mod tests {
                 matches!(
                     r,
                     FlatDiffRow::InlineLine {
+                        hunk_index: 0,
                         kind: DiffLineKind::Added,
                         ..
                     }
@@ -1004,6 +1341,7 @@ mod tests {
                 matches!(
                     r,
                     FlatDiffRow::InlineLine {
+                        hunk_index: 0,
                         kind: DiffLineKind::Deleted,
                         ..
                     }
@@ -1018,7 +1356,11 @@ mod tests {
             .split_rows
             .iter()
             .filter_map(|r| match r {
-                FlatDiffRow::SplitLine { left, right } => Some((left, right)),
+                FlatDiffRow::SplitLine {
+                    hunk_index: 0,
+                    left,
+                    right,
+                } => Some((left, right)),
                 _ => None,
             })
             .collect();
@@ -1046,6 +1388,70 @@ mod tests {
             }),
             "expected Rust numeric literal span in highlighted split diff"
         );
+    }
+
+    #[test]
+    fn extract_diff_code_line_preserves_indentation_across_kinds() {
+        assert_eq!(
+            extract_diff_code_line(DiffLineKind::Added, "    let x = 1;"),
+            "    let x = 1;"
+        );
+        assert_eq!(
+            extract_diff_code_line(DiffLineKind::Deleted, "  old_call();"),
+            "  old_call();"
+        );
+        assert_eq!(
+            extract_diff_code_line(DiffLineKind::Context, "        nested();"),
+            "        nested();"
+        );
+        assert_eq!(
+            extract_diff_code_line(DiffLineKind::Added, "+leading_plus"),
+            "+leading_plus"
+        );
+        assert_eq!(extract_diff_code_line(DiffLineKind::Context, ""), "");
+    }
+
+    #[test]
+    fn multi_hunk_diff_tracks_distinct_hunk_indices() {
+        let mut old_lines: Vec<String> = (1..=30).map(|i| format!("let line_{i} = {i};")).collect();
+        let mut new_lines = old_lines.clone();
+        new_lines[1] = "let line_2 = 200;".to_string();
+        new_lines[27] = "let line_28 = 2800;".to_string();
+        old_lines.push(String::new());
+        new_lines.push(String::new());
+
+        let doc = compute_text_diff("src/multi.rs", &old_lines.join("\n"), &new_lines.join("\n"));
+        let hl = HighlightedDiff::from_document(&doc);
+
+        let inline_hunks: Vec<usize> = hl
+            .inline_rows
+            .iter()
+            .filter_map(|r| match r {
+                FlatDiffRow::HunkHeader { hunk_index, .. } => Some(*hunk_index),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(inline_hunks, vec![0, 1]);
+
+        let split_hunks: Vec<usize> = hl
+            .split_rows
+            .iter()
+            .filter_map(|r| match r {
+                FlatDiffRow::HunkHeader { hunk_index, .. } => Some(*hunk_index),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(split_hunks, vec![0, 1]);
+
+        assert!(hl.inline_rows.iter().any(|r| matches!(
+            r,
+            FlatDiffRow::InlineLine {
+                hunk_index: 1,
+                kind: DiffLineKind::Added,
+                new_lineno: Some(28),
+                ..
+            }
+        )));
     }
 
     #[test]
