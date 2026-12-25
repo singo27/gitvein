@@ -11,9 +11,13 @@
 //! `async_channel` delivery into GPUI).
 
 use std::fmt;
-use std::io::{self, BufRead, Read, Write};
+use std::fs::{self, OpenOptions};
+use std::io::{self, BufRead, ErrorKind, Read, Write};
+#[cfg(unix)]
+use std::os::unix::fs::{MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::thread;
+use std::time::{Duration, Instant, SystemTime};
 
 #[cfg(any(windows, test))]
 use std::collections::hash_map::RandomState;
@@ -22,7 +26,7 @@ use std::hash::{BuildHasher, Hasher};
 #[cfg(any(windows, test))]
 use std::sync::atomic::{AtomicU64, Ordering};
 #[cfg(any(windows, test))]
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::UNIX_EPOCH;
 
 use serde::{Deserialize, Serialize};
 
@@ -34,6 +38,101 @@ const MAX_IPC_LINE_BYTES: u64 = 64 * 1024;
 
 /// Capacity of the `async_channel` delivering incoming IPC requests to GPUI.
 const IPC_CHANNEL_CAPACITY: usize = 64;
+
+/// Age after which a `.bind.lock` file is considered abandoned by a crashed starter.
+const BIND_LOCK_STALE_AGE: Duration = Duration::from_secs(5);
+
+/// Maximum time to wait for another starter to release `.bind.lock` before forcing recovery.
+const BIND_LOCK_ACQUIRE_TIMEOUT: Duration = Duration::from_secs(6);
+
+/// Polling interval while waiting for `.bind.lock` to be released.
+const BIND_LOCK_RETRY_DELAY: Duration = Duration::from_millis(5);
+
+/// Exclusive filesystem lock serializing primary bind and stale-endpoint recovery
+/// across concurrent starter processes/threads.
+struct BindLockGuard {
+    path: PathBuf,
+    #[cfg(unix)]
+    owner: Option<(u64, u64)>,
+}
+
+impl BindLockGuard {
+    fn acquire(endpoint_path: &Path) -> io::Result<Self> {
+        let lock_path = bind_lock_path(endpoint_path);
+        let deadline = Instant::now() + BIND_LOCK_ACQUIRE_TIMEOUT;
+
+        loop {
+            match create_bind_lock_file(&lock_path) {
+                Ok(guard) => return Ok(guard),
+                Err(err) if err.kind() == ErrorKind::AlreadyExists => {
+                    if is_stale_lockfile(&lock_path) {
+                        let _ = fs::remove_file(&lock_path);
+                        continue;
+                    }
+                    if Instant::now() >= deadline {
+                        // Timed out waiting on a non-stale lockfile; clear once and retry.
+                        let _ = fs::remove_file(&lock_path);
+                        return create_bind_lock_file(&lock_path);
+                    }
+                    thread::sleep(BIND_LOCK_RETRY_DELAY);
+                }
+                Err(err) => return Err(err),
+            }
+        }
+    }
+}
+
+impl Drop for BindLockGuard {
+    fn drop(&mut self) {
+        #[cfg(unix)]
+        if let Some((expected_dev, expected_ino)) = self.owner {
+            let matches = fs::symlink_metadata(&self.path)
+                .map(|m| m.dev() == expected_dev && m.ino() == expected_ino)
+                .unwrap_or(false);
+            if !matches {
+                return;
+            }
+        }
+        let _ = fs::remove_file(&self.path);
+    }
+}
+
+fn create_bind_lock_file(lock_path: &Path) -> io::Result<BindLockGuard> {
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    opts.mode(0o600);
+
+    let file = opts.open(lock_path)?;
+    #[cfg(unix)]
+    let owner = file.metadata().ok().map(|m| (m.dev(), m.ino()));
+    drop(file);
+
+    Ok(BindLockGuard {
+        path: lock_path.to_path_buf(),
+        #[cfg(unix)]
+        owner,
+    })
+}
+
+fn bind_lock_path(endpoint_path: &Path) -> PathBuf {
+    let mut os = endpoint_path.as_os_str().to_os_string();
+    os.push(".bind.lock");
+    PathBuf::from(os)
+}
+
+fn is_stale_lockfile(path: &Path) -> bool {
+    let Ok(meta) = fs::symlink_metadata(path) else {
+        return false;
+    };
+    let Ok(modified) = meta.modified() else {
+        return false;
+    };
+    SystemTime::now()
+        .duration_since(modified)
+        .map(|age| age >= BIND_LOCK_STALE_AGE)
+        .unwrap_or(false)
+}
 
 /// Request sent by a secondary CLI invocation to the primary running instance.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -340,7 +439,7 @@ fn generate_token_hex_128() -> String {
 
 #[cfg(unix)]
 mod unix_ipc {
-    use std::fs::{self, OpenOptions, Permissions};
+    use std::fs::{self, Permissions};
     use std::io::{self, BufReader, ErrorKind};
     use std::os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt};
     use std::os::unix::net::{UnixListener, UnixStream};
@@ -348,18 +447,16 @@ mod unix_ipc {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::Arc;
     use std::thread::{self, JoinHandle};
-    use std::time::{Duration, SystemTime};
+    use std::time::Duration;
 
     use tracing::{debug, warn};
 
     use super::{
-        deliver_request, read_bounded_line, write_json_line, GuardInner, IpcError, IpcServerGuard,
-        OpenRequest, OpenResponse, SingleInstanceOutcome, IPC_CHANNEL_CAPACITY,
+        deliver_request, read_bounded_line, write_json_line, BindLockGuard, GuardInner, IpcError,
+        IpcServerGuard, OpenRequest, OpenResponse, SingleInstanceOutcome, IPC_CHANNEL_CAPACITY,
     };
 
-    const BIND_LOCK_STALE_AGE: Duration = Duration::from_secs(5);
-    const BIND_LOCK_MAX_RETRIES: usize = 20;
-    const BIND_LOCK_RETRY_DELAY: Duration = Duration::from_millis(25);
+    const MAX_BIND_ATTEMPTS: usize = 8;
 
     pub(super) struct UnixServerGuard {
         socket_path: PathBuf,
@@ -404,65 +501,6 @@ mod unix_ipc {
                 }
             }
         }
-    }
-
-    struct BindLockGuard {
-        path: PathBuf,
-    }
-
-    impl BindLockGuard {
-        fn acquire(socket_path: &Path) -> io::Result<Self> {
-            let lock_path = bind_lock_path(socket_path);
-            for _ in 0..BIND_LOCK_MAX_RETRIES {
-                match OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .open(&lock_path)
-                {
-                    Ok(_) => return Ok(Self { path: lock_path }),
-                    Err(err) if err.kind() == ErrorKind::AlreadyExists => {
-                        if is_stale_lockfile(&lock_path) {
-                            let _ = fs::remove_file(&lock_path);
-                            continue;
-                        }
-                        thread::sleep(BIND_LOCK_RETRY_DELAY);
-                    }
-                    Err(err) => return Err(err),
-                }
-            }
-            // Fallback: clear lock if still stuck after retries and try once more.
-            let _ = fs::remove_file(&lock_path);
-            OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&lock_path)?;
-            Ok(Self { path: lock_path })
-        }
-    }
-
-    impl Drop for BindLockGuard {
-        fn drop(&mut self) {
-            let _ = fs::remove_file(&self.path);
-        }
-    }
-
-    fn bind_lock_path(socket_path: &Path) -> PathBuf {
-        let mut os = socket_path.as_os_str().to_os_string();
-        os.push(".bind.lock");
-        PathBuf::from(os)
-    }
-
-    fn is_stale_lockfile(path: &Path) -> bool {
-        let Ok(meta) = fs::symlink_metadata(path) else {
-            return false;
-        };
-        let Ok(modified) = meta.modified() else {
-            return false;
-        };
-        SystemTime::now()
-            .duration_since(modified)
-            .map(|age| age >= BIND_LOCK_STALE_AGE)
-            .unwrap_or(false)
     }
 
     fn socket_matches_owner(path: &Path, expected_dev: u64, expected_ino: u64) -> bool {
@@ -527,57 +565,65 @@ mod unix_ipc {
     fn bind_or_connect(socket_path: &Path) -> Result<BindOrConnected, IpcError> {
         ensure_socket_parent_dir(socket_path)?;
 
-        // Fast path: bind directly if no socket exists yet.
-        match UnixListener::bind(socket_path) {
-            Ok(listener) => {
-                fs::set_permissions(socket_path, Permissions::from_mode(0o600))?;
-                let meta = fs::symlink_metadata(socket_path)?;
-                return Ok(BindOrConnected::Bound {
-                    listener,
-                    dev: meta.dev(),
-                    ino: meta.ino(),
-                });
-            }
-            Err(err) if err.kind() == ErrorKind::AddrInUse => {}
-            Err(err) => return Err(IpcError::Io(err)),
-        }
-
-        // Serialized stale-socket check & recovery so concurrent starters cannot unlink
-        // each other's freshly bound sockets.
+        // Serialize ALL bind and stale-socket recovery attempts under `BindLockGuard`
+        // so no concurrent starter can bind between stale-socket unlink and bind.
         let _bind_lock = BindLockGuard::acquire(socket_path)?;
 
-        match UnixStream::connect(socket_path) {
-            Ok(stream) => return Ok(BindOrConnected::Connected(stream)),
-            Err(err) if err.kind() == ErrorKind::ConnectionRefused => {
-                let meta = fs::symlink_metadata(socket_path)?;
-                if !meta.file_type().is_socket() {
-                    return Err(IpcError::Protocol(format!(
-                        "refusing to remove non-socket path at {}",
-                        socket_path.display()
-                    )));
+        for attempt in 0..MAX_BIND_ATTEMPTS {
+            match UnixListener::bind(socket_path) {
+                Ok(listener) => {
+                    fs::set_permissions(socket_path, Permissions::from_mode(0o600))?;
+                    let meta = fs::symlink_metadata(socket_path)?;
+                    return Ok(BindOrConnected::Bound {
+                        listener,
+                        dev: meta.dev(),
+                        ino: meta.ino(),
+                    });
                 }
-                debug!(
-                    path = %socket_path.display(),
-                    "removing stale Unix IPC socket after ConnectionRefused"
-                );
-                if let Err(rm_err) = fs::remove_file(socket_path) {
-                    if rm_err.kind() != ErrorKind::NotFound {
-                        return Err(IpcError::Io(rm_err));
+                Err(err) if err.kind() == ErrorKind::AddrInUse => {}
+                Err(err) => return Err(IpcError::Io(err)),
+            }
+
+            // An entry already exists at `socket_path`: either a live primary is
+            // listening or a crashed primary left a stale socket behind.
+            match UnixStream::connect(socket_path) {
+                Ok(stream) => return Ok(BindOrConnected::Connected(stream)),
+                Err(err) if err.kind() == ErrorKind::NotFound => {
+                    // Socket vanished between bind and connect; retry bind.
+                    continue;
+                }
+                Err(err) if err.kind() == ErrorKind::ConnectionRefused => {
+                    let meta = match fs::symlink_metadata(socket_path) {
+                        Ok(meta) => meta,
+                        Err(meta_err) if meta_err.kind() == ErrorKind::NotFound => continue,
+                        Err(meta_err) => return Err(IpcError::Io(meta_err)),
+                    };
+                    if !meta.file_type().is_socket() {
+                        return Err(IpcError::Protocol(format!(
+                            "refusing to remove non-socket path at {}",
+                            socket_path.display()
+                        )));
+                    }
+                    debug!(
+                        path = %socket_path.display(),
+                        attempt,
+                        "removing stale Unix IPC socket after ConnectionRefused"
+                    );
+                    if let Err(rm_err) = fs::remove_file(socket_path) {
+                        if rm_err.kind() != ErrorKind::NotFound {
+                            return Err(IpcError::Io(rm_err));
+                        }
                     }
                 }
+                Err(err) => return Err(IpcError::Io(err)),
             }
-            Err(err) if err.kind() == ErrorKind::NotFound => {}
-            Err(err) => return Err(IpcError::Io(err)),
         }
 
-        let listener = UnixListener::bind(socket_path)?;
-        fs::set_permissions(socket_path, Permissions::from_mode(0o600))?;
-        let meta = fs::symlink_metadata(socket_path)?;
-        Ok(BindOrConnected::Bound {
-            listener,
-            dev: meta.dev(),
-            ino: meta.ino(),
-        })
+        // Final fallback: if another instance won on the last iteration, connect to it.
+        match UnixStream::connect(socket_path) {
+            Ok(stream) => Ok(BindOrConnected::Connected(stream)),
+            Err(err) => Err(IpcError::Io(err)),
+        }
     }
 
     fn spawn_unix_server(
@@ -745,8 +791,8 @@ mod tcp_ipc {
 
     use super::{
         constant_time_eq, deliver_request, generate_token_hex_128, read_bounded_line,
-        write_json_line, GuardInner, IpcError, IpcServerGuard, OpenRequest, OpenResponse,
-        SingleInstanceOutcome, IPC_CHANNEL_CAPACITY,
+        write_json_line, BindLockGuard, GuardInner, IpcError, IpcServerGuard, OpenRequest,
+        OpenResponse, SingleInstanceOutcome, IPC_CHANNEL_CAPACITY,
     };
 
     const AUTH_PREFIX: &str = "AUTH ";
@@ -874,6 +920,7 @@ mod tcp_ipc {
             .map_err(|err| IpcError::Protocol(format!("invalid JSON response: {err}")))
     }
 
+    #[cfg(test)]
     fn ping_primary(lock: &LockFileData, timeout: Duration) -> bool {
         let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), lock.port);
         let Ok(mut stream) = TcpStream::connect_timeout(&addr, timeout) else {
@@ -903,23 +950,19 @@ mod tcp_ipc {
         send_with_lock(&lock, request, timeout)
     }
 
-    pub(super) fn start_server(
+    fn ensure_lockfile_parent_dir(lockfile_path: &Path) -> io::Result<()> {
+        if let Some(parent) = lockfile_path.parent() {
+            if !parent.as_os_str().is_empty() {
+                fs::create_dir_all(parent)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn bind_and_write_lockfile_locked(
         lockfile_path: &Path,
         io_timeout: Duration,
     ) -> Result<(IpcServerGuard, async_channel::Receiver<OpenRequest>), IpcError> {
-        if let Ok(existing) = read_lockfile(lockfile_path) {
-            if ping_primary(&existing, io_timeout.min(Duration::from_millis(250))) {
-                return Err(IpcError::Io(io::Error::new(
-                    ErrorKind::AddrInUse,
-                    "another GitVein primary instance is already listening",
-                )));
-            }
-            debug!(
-                path = %lockfile_path.display(),
-                "recovering stale TCP IPC lockfile"
-            );
-        }
-
         let listener = TcpListener::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0))?;
         let port = listener.local_addr()?.port();
         let token = generate_token_hex_128();
@@ -927,7 +970,6 @@ mod tcp_ipc {
             port,
             token: token.clone(),
         };
-        write_lockfile_atomic(lockfile_path, &lock)?;
 
         let (tx, rx) = async_channel::bounded::<OpenRequest>(IPC_CHANNEL_CAPACITY);
         let shutdown = Arc::new(AtomicBool::new(false));
@@ -968,7 +1010,35 @@ mod tcp_ipc {
             })),
         };
 
+        // Publish lockfile only after the accept thread is spawned; if writing fails,
+        // `guard` drops cleanly and stops the background listener thread.
+        write_lockfile_atomic(lockfile_path, &lock)?;
+
         Ok((guard, rx))
+    }
+
+    #[cfg(test)]
+    pub(super) fn start_server(
+        lockfile_path: &Path,
+        io_timeout: Duration,
+    ) -> Result<(IpcServerGuard, async_channel::Receiver<OpenRequest>), IpcError> {
+        ensure_lockfile_parent_dir(lockfile_path)?;
+        let _bind_lock = BindLockGuard::acquire(lockfile_path)?;
+
+        if let Ok(existing) = read_lockfile(lockfile_path) {
+            if ping_primary(&existing, io_timeout.min(Duration::from_millis(250))) {
+                return Err(IpcError::Io(io::Error::new(
+                    ErrorKind::AddrInUse,
+                    "another GitVein primary instance is already listening",
+                )));
+            }
+            debug!(
+                path = %lockfile_path.display(),
+                "recovering stale TCP IPC lockfile"
+            );
+        }
+
+        bind_and_write_lockfile_locked(lockfile_path, io_timeout)
     }
 
     fn handle_tcp_client(
@@ -1043,6 +1113,7 @@ mod tcp_ipc {
         request: &OpenRequest,
         timeout: Duration,
     ) -> Result<SingleInstanceOutcome, IpcError> {
+        // Lock-free fast path when an active primary is already listening.
         if let Ok(existing) = read_lockfile(lockfile_path) {
             match send_with_lock(&existing, request, timeout) {
                 Ok(response) if response.ok => return Ok(SingleInstanceOutcome::Forwarded),
@@ -1055,7 +1126,7 @@ mod tcp_ipc {
                                 .unwrap_or_else(|| "unknown error".to_string()),
                         ));
                     }
-                    // Unauthorized means port was likely recycled or token stale; fall through to rebind.
+                    // Unauthorized means port was likely recycled or token stale; fall through to serialized recovery.
                 }
                 Err(_) => {
                     // Connection refused / timed out / invalid protocol: stale lockfile.
@@ -1063,7 +1134,31 @@ mod tcp_ipc {
             }
         }
 
-        let (guard, rx) = start_server(lockfile_path, timeout)?;
+        // Serialize stale-lockfile recovery, primary bind, and lockfile publication so
+        // concurrent starters elect a single primary and losers forward cleanly to it.
+        ensure_lockfile_parent_dir(lockfile_path)?;
+        let _bind_lock = BindLockGuard::acquire(lockfile_path)?;
+
+        if let Ok(existing) = read_lockfile(lockfile_path) {
+            match send_with_lock(&existing, request, timeout) {
+                Ok(response) if response.ok => return Ok(SingleInstanceOutcome::Forwarded),
+                Ok(response) if response.error.as_deref() != Some("unauthorized") => {
+                    return Err(IpcError::Rejected(
+                        response
+                            .error
+                            .unwrap_or_else(|| "unknown error".to_string()),
+                    ));
+                }
+                Ok(_) | Err(_) => {
+                    debug!(
+                        path = %lockfile_path.display(),
+                        "recovering stale TCP IPC lockfile"
+                    );
+                }
+            }
+        }
+
+        let (guard, rx) = bind_and_write_lockfile_locked(lockfile_path, timeout)?;
         Ok(SingleInstanceOutcome::Primary { guard, rx })
     }
 }
@@ -1441,61 +1536,147 @@ mod tests {
         use std::os::unix::net::UnixListener;
         use std::sync::{Arc, Barrier};
 
-        let dir = TestTempDir::new("race");
-        let sock_path = dir.path().join("ipc.sock");
+        const ROUNDS: usize = 10;
+        const WORKERS: usize = 6;
 
-        // Plant a stale socket.
-        {
-            let _stale = UnixListener::bind(&sock_path).expect("plant stale socket");
-        }
+        for round in 0..ROUNDS {
+            let dir = TestTempDir::new("race");
+            let sock_path = dir.path().join("ipc.sock");
 
-        const WORKERS: usize = 4;
-        let barrier = Arc::new(Barrier::new(WORKERS));
-        let mut handles = Vec::with_capacity(WORKERS);
-
-        for idx in 0..WORKERS {
-            let barrier = Arc::clone(&barrier);
-            let ep = IpcEndpoint::at(sock_path.clone());
-            handles.push(std::thread::spawn(move || {
-                let req = OpenRequest {
-                    paths: vec![PathBuf::from(format!("/tmp/worker-{idx}"))],
-                    focus: true,
-                };
-                barrier.wait();
-                try_forward_or_start_server(&ep, &req, Duration::from_secs(2))
-                    .expect("concurrent negotiation must succeed")
-            }));
-        }
-
-        let mut primaries = Vec::new();
-        let mut forwarded_count = 0usize;
-        for handle in handles {
-            match handle.join().expect("join worker") {
-                SingleInstanceOutcome::Primary { guard, rx } => primaries.push((guard, rx)),
-                SingleInstanceOutcome::Forwarded => forwarded_count += 1,
+            // Alternate stale-socket recovery rounds with cold-start rounds (no socket yet).
+            if round % 2 == 0 {
+                let _stale = UnixListener::bind(&sock_path).expect("plant stale socket");
             }
+
+            let barrier = Arc::new(Barrier::new(WORKERS));
+            let mut handles = Vec::with_capacity(WORKERS);
+
+            for idx in 0..WORKERS {
+                let barrier = Arc::clone(&barrier);
+                let ep = IpcEndpoint::at(sock_path.clone());
+                handles.push(std::thread::spawn(move || {
+                    let req = OpenRequest {
+                        paths: vec![PathBuf::from(format!("/tmp/round-{round}-worker-{idx}"))],
+                        focus: true,
+                    };
+                    barrier.wait();
+                    try_forward_or_start_server(&ep, &req, Duration::from_secs(2))
+                        .expect("concurrent negotiation must succeed")
+                }));
+            }
+
+            let mut primaries = Vec::new();
+            let mut forwarded_count = 0usize;
+            for handle in handles {
+                match handle.join().expect("join worker") {
+                    SingleInstanceOutcome::Primary { guard, rx } => primaries.push((guard, rx)),
+                    SingleInstanceOutcome::Forwarded => forwarded_count += 1,
+                }
+            }
+
+            assert_eq!(
+                primaries.len(),
+                1,
+                "round {round}: exactly one instance must become primary"
+            );
+            assert_eq!(
+                forwarded_count,
+                WORKERS - 1,
+                "round {round}: all other concurrent starters must forward cleanly"
+            );
+
+            let (guard, rx) = primaries.pop().expect("single primary");
+            let mut received = Vec::new();
+            for _ in 0..forwarded_count {
+                received.push(rx.recv_blocking().expect("receive forwarded request"));
+            }
+            assert_eq!(received.len(), WORKERS - 1);
+
+            drop(guard);
+            assert!(!sock_path.exists());
         }
+    }
 
-        assert_eq!(
-            primaries.len(),
-            1,
-            "exactly one instance must become primary"
-        );
-        assert_eq!(
-            forwarded_count,
-            WORKERS - 1,
-            "all other concurrent starters must forward cleanly"
-        );
+    #[test]
+    fn tcp_concurrent_startup_stale_lockfile_race_has_single_winner() {
+        use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener};
+        use std::sync::{Arc, Barrier};
 
-        let (guard, rx) = primaries.pop().expect("single primary");
-        let mut received = Vec::new();
-        for _ in 0..forwarded_count {
-            received.push(rx.recv_blocking().expect("receive forwarded request"));
+        const ROUNDS: usize = 10;
+        const WORKERS: usize = 6;
+
+        for round in 0..ROUNDS {
+            let dir = TestTempDir::new("tcp-race");
+            let lock_path = dir.path().join("ipc.lock");
+
+            // Alternate stale-lockfile recovery rounds with cold-start rounds.
+            if round % 2 == 0 {
+                let closed_port = {
+                    let listener =
+                        TcpListener::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0))
+                            .expect("bind ephemeral port");
+                    listener.local_addr().expect("local addr").port()
+                };
+                let stale_lock = tcp_ipc::LockFileData {
+                    port: closed_port,
+                    token: "fedcba9876543210fedcba9876543210".to_string(),
+                };
+                fs::write(
+                    &lock_path,
+                    serde_json::to_string(&stale_lock).expect("serialize stale lock"),
+                )
+                .expect("write stale lock");
+            }
+
+            let barrier = Arc::new(Barrier::new(WORKERS));
+            let mut handles = Vec::with_capacity(WORKERS);
+
+            for idx in 0..WORKERS {
+                let barrier = Arc::clone(&barrier);
+                let lock_path = lock_path.clone();
+                handles.push(std::thread::spawn(move || {
+                    let req = OpenRequest {
+                        paths: vec![PathBuf::from(format!(
+                            "/tmp/tcp-round-{round}-worker-{idx}"
+                        ))],
+                        focus: true,
+                    };
+                    barrier.wait();
+                    tcp_ipc::try_forward_or_start_server(&lock_path, &req, Duration::from_secs(2))
+                        .expect("concurrent TCP negotiation must succeed")
+                }));
+            }
+
+            let mut primaries = Vec::new();
+            let mut forwarded_count = 0usize;
+            for handle in handles {
+                match handle.join().expect("join TCP worker") {
+                    SingleInstanceOutcome::Primary { guard, rx } => primaries.push((guard, rx)),
+                    SingleInstanceOutcome::Forwarded => forwarded_count += 1,
+                }
+            }
+
+            assert_eq!(
+                primaries.len(),
+                1,
+                "round {round}: exactly one TCP instance must become primary"
+            );
+            assert_eq!(
+                forwarded_count,
+                WORKERS - 1,
+                "round {round}: all other concurrent TCP starters must forward cleanly"
+            );
+
+            let (guard, rx) = primaries.pop().expect("single TCP primary");
+            let mut received = Vec::new();
+            for _ in 0..forwarded_count {
+                received.push(rx.recv_blocking().expect("receive forwarded TCP request"));
+            }
+            assert_eq!(received.len(), WORKERS - 1);
+
+            drop(guard);
+            assert!(!lock_path.exists());
         }
-        assert_eq!(received.len(), WORKERS - 1);
-
-        drop(guard);
-        assert!(!sock_path.exists());
     }
 
     #[test]
