@@ -2,6 +2,7 @@
 //! lazy pure file tree, and debounced filesystem/.git watcher.
 
 pub mod discovery;
+pub mod fs_ops;
 pub mod tree;
 pub mod watcher;
 
@@ -12,6 +13,10 @@ use serde::{Deserialize, Serialize};
 pub use discovery::{
     discover_workspace_repos, parse_git_pointer, resolve_repo_for_path, DiscoveredRepo, RepoKind,
     WorkspaceDiscovery,
+};
+pub use fs_ops::{
+    create_dir_safe, create_file_safe, delete_entry_safe, ensure_within_roots, rename_entry_safe,
+    validate_entry_name, DeleteMode, FsOpError,
 };
 pub use tree::{
     build_workspace_tree, load_children, FileTreeNode, MAX_DIR_CHILDREN,

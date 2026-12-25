@@ -11,6 +11,7 @@ notify-debouncer-mini.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 tracing.workspace = true
+trash.workspace = true
 gitvein-config.workspace = true
 
 [dev-dependencies]
