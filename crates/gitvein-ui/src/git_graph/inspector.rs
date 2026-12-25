@@ -7,16 +7,16 @@ use std::rc::Rc;
 use gitvein_config::{DiffMode, InspectorPos, Locale};
 use gitvein_git::FileChangeKind;
 use gpui::{
-    Context, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent,
-    ParentElement as _, Pixels, Point, SharedString, StatefulInteractiveElement as _, Styled,
-    Window, div, prelude::FluentBuilder as _, px, rgb, uniform_list,
+    div, prelude::FluentBuilder as _, px, rgb, uniform_list, Context, InteractiveElement as _,
+    IntoElement, MouseButton, MouseDownEvent, ParentElement as _, Pixels, Point, SharedString,
+    StatefulInteractiveElement as _, Styled, Window,
 };
 use gpui_component::menu::PopupMenuItem;
 
 use super::diff_view::render_diff_pane;
 use super::{
-    GitGraphContextMenuBuilder, GitGraphContextMenuRequest, GitGraphEvent,
-    GitGraphOpenInOtherSplitRequest, GitGraphView, format_timestamp, short_label,
+    format_timestamp, short_label, GitGraphContextMenuBuilder, GitGraphContextMenuRequest,
+    GitGraphEvent, GitGraphOpenInOtherSplitRequest, GitGraphView,
 };
 use crate::context_menu::ContextTarget;
 use crate::i18n::strings;
@@ -70,8 +70,8 @@ pub(super) fn render_inspector(
 
     let side_by_side_label = if is_en { "Side-by-Side" } else { "并排" };
 
-    let has_commit_meta = view.compare_hash.is_none()
-        && view.details.as_ref().is_some_and(|d| !d.is_uncommitted);
+    let has_commit_meta =
+        view.compare_hash.is_none() && view.details.as_ref().is_some_and(|d| !d.is_uncommitted);
 
     container
         .child(
@@ -153,7 +153,11 @@ fn render_diff_mode_btn(
         .py_0p5()
         .rounded(px(4.0))
         .border_1()
-        .border_color(if active { rgb(c.primary) } else { rgb(c.border) })
+        .border_color(if active {
+            rgb(c.primary)
+        } else {
+            rgb(c.border)
+        })
         .bg(if active {
             rgb(c.primary)
         } else {
@@ -315,159 +319,138 @@ fn render_inspector_left(
             .flex()
             .flex_col()
             .child(
-                uniform_list("inspector-files-list", file_count, move |range, _window, cx| {
-                    let view = entity.read(cx);
-                    let c = view.colors;
-                    let row_h = view.appearance.tree_row_height();
-                    let is_en = view.appearance.locale == Locale::EnUs;
-                    let hist_btn_label: SharedString = if is_en { "H".into() } else { "史".into() };
-                    let edit_btn_label: SharedString = if is_en { "E".into() } else { "编".into() };
-                    let selected_idx = view.selected_file_idx;
-                    let files = view.active_files();
+                uniform_list(
+                    "inspector-files-list",
+                    file_count,
+                    move |range, _window, cx| {
+                        let view = entity.read(cx);
+                        let c = view.colors;
+                        let row_h = view.appearance.tree_row_height();
+                        let is_en = view.appearance.locale == Locale::EnUs;
+                        let hist_btn_label: SharedString =
+                            if is_en { "H".into() } else { "史".into() };
+                        let edit_btn_label: SharedString =
+                            if is_en { "E".into() } else { "编".into() };
+                        let selected_idx = view.selected_file_idx;
+                        let files = view.active_files();
 
-                    range
-                        .map(|idx| {
-                            let Some(file) = files.get(idx) else {
-                                return div().h(px(row_h)).into_any_element();
-                            };
-                            let is_sel = idx == selected_idx;
-                            let status_color = match file.kind {
-                                FileChangeKind::Added | FileChangeKind::Untracked => c.success,
-                                FileChangeKind::Deleted => c.error,
-                                FileChangeKind::Modified => c.warning,
-                                FileChangeKind::Renamed => c.primary,
-                            };
-                            let path_for_select = file.path.clone();
-                            let old_path_for_select = file.old_path.clone();
-                            let path_for_history = file.path.clone();
-                            let full_disk_path = view.repo.root_path.join(&file.path);
-                            let disk_exists = view.existing_disk_files.contains(&file.path);
-                            let is_deleted = file.kind == FileChangeKind::Deleted || !disk_exists;
-                            let ctx_target = ContextTarget::GitInspectorFile {
-                                repo_id: view.repo.id.clone(),
-                                repo_root: view.repo.root_path.clone(),
-                                rel_path: file.path.clone(),
-                                is_deleted,
-                            };
-                            let is_ctx = view.is_context_highlighted(&ctx_target);
-                            let ent_row = entity.clone();
-                            let ent_ctx = entity.clone();
-                            let ent_hist = entity.clone();
-                            let ent_edit = entity.clone();
+                        range
+                            .map(|idx| {
+                                let Some(file) = files.get(idx) else {
+                                    return div().h(px(row_h)).into_any_element();
+                                };
+                                let is_sel = idx == selected_idx;
+                                let status_color = match file.kind {
+                                    FileChangeKind::Added | FileChangeKind::Untracked => c.success,
+                                    FileChangeKind::Deleted => c.error,
+                                    FileChangeKind::Modified => c.warning,
+                                    FileChangeKind::Renamed => c.primary,
+                                };
+                                let path_for_select = file.path.clone();
+                                let old_path_for_select = file.old_path.clone();
+                                let path_for_history = file.path.clone();
+                                let full_disk_path = view.repo.root_path.join(&file.path);
+                                let disk_exists = view.existing_disk_files.contains(&file.path);
+                                let is_deleted =
+                                    file.kind == FileChangeKind::Deleted || !disk_exists;
+                                let ctx_target = ContextTarget::GitInspectorFile {
+                                    repo_id: view.repo.id.clone(),
+                                    repo_root: view.repo.root_path.clone(),
+                                    rel_path: file.path.clone(),
+                                    is_deleted,
+                                };
+                                let is_ctx = view.is_context_highlighted(&ctx_target);
+                                let ent_row = entity.clone();
+                                let ent_ctx = entity.clone();
+                                let ent_hist = entity.clone();
+                                let ent_edit = entity.clone();
 
-                            div()
-                                .id(("changed-file", idx))
-                                .h(px(row_h))
-                                .w_full()
-                                .px_1p5()
-                                .rounded(px(4.0))
-                                .flex()
-                                .items_center()
-                                .gap_1p5()
-                                .text_xs()
-                                .bg(if is_sel {
-                                    GitVeinColors::with_alpha(c.primary, 0.16)
-                                } else if is_ctx {
-                                    GitVeinColors::with_alpha(c.primary, 0.08)
-                                } else {
-                                    gpui::transparent_black()
-                                })
-                                .when(is_ctx, |d| {
-                                    d.border_1()
-                                        .border_color(GitVeinColors::with_alpha(c.primary, 0.55))
-                                })
-                                .hover(move |st| {
-                                    if !is_sel && !is_ctx {
-                                        st.bg(GitVeinColors::with_alpha(c.foreground, 0.06))
+                                div()
+                                    .id(("changed-file", idx))
+                                    .h(px(row_h))
+                                    .w_full()
+                                    .px_1p5()
+                                    .rounded(px(4.0))
+                                    .flex()
+                                    .items_center()
+                                    .gap_1p5()
+                                    .text_xs()
+                                    .bg(if is_sel {
+                                        GitVeinColors::with_alpha(c.primary, 0.16)
+                                    } else if is_ctx {
+                                        GitVeinColors::with_alpha(c.primary, 0.08)
                                     } else {
-                                        st
-                                    }
-                                })
-                                .cursor_pointer()
-                                .on_mouse_down(
-                                    MouseButton::Right,
-                                    move |ev: &MouseDownEvent, window, cx| {
-                                        cx.stop_propagation();
-                                        let pos = ev.position;
-                                        ent_ctx.update(cx, |this, cx| {
-                                            open_inspector_file_context_menu(
-                                                this, idx, pos, window, cx,
-                                            );
-                                        });
-                                    },
-                                )
-                                .on_click(move |_, window, cx| {
-                                    let p = path_for_select.clone();
-                                    let op = old_path_for_select.clone();
-                                    ent_row.update(cx, |this, cx| {
-                                        this.selected_file_idx = idx;
-                                        this.load_active_file_diff(p, Some(op), window, cx);
-                                        cx.notify();
-                                    });
-                                })
-                                .child(
-                                    div()
-                                        .w(px(14.0))
-                                        .flex_shrink_0()
-                                        .font_weight(gpui::FontWeight::BOLD)
-                                        .text_color(rgb(status_color))
-                                        .child(file.kind.short_code()),
-                                )
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .truncate()
-                                        .text_color(rgb(c.foreground))
-                                        .child(file.path.clone()),
-                                )
-                                .when_some(file.additions, |d, a| {
-                                    d.child(
-                                        div()
-                                            .flex_shrink_0()
-                                            .text_color(rgb(c.success))
-                                            .child(format!("+{a}")),
-                                    )
-                                })
-                                .when_some(file.deletions, |d, del| {
-                                    d.child(
-                                        div()
-                                            .flex_shrink_0()
-                                            .text_color(rgb(c.error))
-                                            .child(format!("-{del}")),
-                                    )
-                                })
-                                .child(
-                                    div()
-                                        .id(("file-hist-btn", idx))
-                                        .px_1()
-                                        .rounded(px(3.0))
-                                        .bg(rgb(c.background))
-                                        .border_1()
-                                        .border_color(rgb(c.border))
-                                        .text_color(rgb(c.muted_foreground))
-                                        .hover(move |st| {
-                                            st.border_color(rgb(c.primary))
-                                                .text_color(rgb(c.foreground))
-                                        })
-                                        .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                            cx.stop_propagation()
-                                        })
-                                        .on_click(move |_, window, cx| {
-                                            let p = path_for_history.clone();
-                                            ent_hist.update(cx, |this, cx| {
-                                                this.query.path_filter = Some(p);
-                                                this.reload_graph(window, cx);
+                                        gpui::transparent_black()
+                                    })
+                                    .when(is_ctx, |d| {
+                                        d.border_1().border_color(GitVeinColors::with_alpha(
+                                            c.primary, 0.55,
+                                        ))
+                                    })
+                                    .hover(move |st| {
+                                        if !is_sel && !is_ctx {
+                                            st.bg(GitVeinColors::with_alpha(c.foreground, 0.06))
+                                        } else {
+                                            st
+                                        }
+                                    })
+                                    .cursor_pointer()
+                                    .on_mouse_down(
+                                        MouseButton::Right,
+                                        move |ev: &MouseDownEvent, window, cx| {
+                                            cx.stop_propagation();
+                                            let pos = ev.position;
+                                            ent_ctx.update(cx, |this, cx| {
+                                                open_inspector_file_context_menu(
+                                                    this, idx, pos, window, cx,
+                                                );
                                             });
-                                        })
-                                        .child(hist_btn_label.clone()),
-                                )
-                                .when(disk_exists, |d| {
-                                    let edit_path = full_disk_path.clone();
-                                    let label = edit_btn_label.clone();
-                                    d.child(
+                                        },
+                                    )
+                                    .on_click(move |_, window, cx| {
+                                        let p = path_for_select.clone();
+                                        let op = old_path_for_select.clone();
+                                        ent_row.update(cx, |this, cx| {
+                                            this.selected_file_idx = idx;
+                                            this.load_active_file_diff(p, Some(op), window, cx);
+                                            cx.notify();
+                                        });
+                                    })
+                                    .child(
                                         div()
-                                            .id(("file-edit-btn", idx))
+                                            .w(px(14.0))
+                                            .flex_shrink_0()
+                                            .font_weight(gpui::FontWeight::BOLD)
+                                            .text_color(rgb(status_color))
+                                            .child(file.kind.short_code()),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .truncate()
+                                            .text_color(rgb(c.foreground))
+                                            .child(file.path.clone()),
+                                    )
+                                    .when_some(file.additions, |d, a| {
+                                        d.child(
+                                            div()
+                                                .flex_shrink_0()
+                                                .text_color(rgb(c.success))
+                                                .child(format!("+{a}")),
+                                        )
+                                    })
+                                    .when_some(file.deletions, |d, del| {
+                                        d.child(
+                                            div()
+                                                .flex_shrink_0()
+                                                .text_color(rgb(c.error))
+                                                .child(format!("-{del}")),
+                                        )
+                                    })
+                                    .child(
+                                        div()
+                                            .id(("file-hist-btn", idx))
                                             .px_1()
                                             .rounded(px(3.0))
                                             .bg(rgb(c.background))
@@ -481,21 +464,50 @@ fn render_inspector_left(
                                             .on_mouse_down(MouseButton::Left, |_, _, cx| {
                                                 cx.stop_propagation()
                                             })
-                                            .on_click(move |_, _, cx| {
-                                                let p = edit_path.clone();
-                                                ent_edit.update(cx, |_, cx| {
-                                                    cx.emit(GitGraphEvent::OpenFileForEdit {
-                                                        path: p,
-                                                    });
+                                            .on_click(move |_, window, cx| {
+                                                let p = path_for_history.clone();
+                                                ent_hist.update(cx, |this, cx| {
+                                                    this.query.path_filter = Some(p);
+                                                    this.reload_graph(window, cx);
                                                 });
                                             })
-                                            .child(label),
+                                            .child(hist_btn_label.clone()),
                                     )
-                                })
-                                .into_any_element()
-                        })
-                        .collect()
-                })
+                                    .when(disk_exists, |d| {
+                                        let edit_path = full_disk_path.clone();
+                                        let label = edit_btn_label.clone();
+                                        d.child(
+                                            div()
+                                                .id(("file-edit-btn", idx))
+                                                .px_1()
+                                                .rounded(px(3.0))
+                                                .bg(rgb(c.background))
+                                                .border_1()
+                                                .border_color(rgb(c.border))
+                                                .text_color(rgb(c.muted_foreground))
+                                                .hover(move |st| {
+                                                    st.border_color(rgb(c.primary))
+                                                        .text_color(rgb(c.foreground))
+                                                })
+                                                .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                                    cx.stop_propagation()
+                                                })
+                                                .on_click(move |_, _, cx| {
+                                                    let p = edit_path.clone();
+                                                    ent_edit.update(cx, |_, cx| {
+                                                        cx.emit(GitGraphEvent::OpenFileForEdit {
+                                                            path: p,
+                                                        });
+                                                    });
+                                                })
+                                                .child(label),
+                                        )
+                                    })
+                                    .into_any_element()
+                            })
+                            .collect()
+                    },
+                )
                 .track_scroll(&view.files_scroll)
                 .flex_1()
                 .min_h_0(),
@@ -663,23 +675,21 @@ fn open_commit_meta_context_menu(
         let w_author = weak.clone();
 
         menu = menu
-            .item(PopupMenuItem::new(cm.copy_full_hash).on_click(move |_, _, cx| {
-                let _ = w_hash.update(cx, |this, cx| {
-                    this.copy_text_with_toast(
-                        h_copy.clone(),
-                        cm.toast_copied_full_hash.to_string(),
-                        cx,
-                    );
-                });
-            }))
+            .item(
+                PopupMenuItem::new(cm.copy_full_hash).on_click(move |_, _, cx| {
+                    let _ = w_hash.update(cx, |this, cx| {
+                        this.copy_text_with_toast(
+                            h_copy.clone(),
+                            cm.toast_copied_full_hash.to_string(),
+                            cx,
+                        );
+                    });
+                }),
+            )
             .item(
                 PopupMenuItem::new(cm.copy_author_and_email).on_click(move |_, _, cx| {
                     let _ = w_author.update(cx, |this, cx| {
-                        this.copy_text_with_toast(
-                            ae_copy.clone(),
-                            cm.toast_copied.to_string(),
-                            cx,
-                        );
+                        this.copy_text_with_toast(ae_copy.clone(), cm.toast_copied.to_string(), cx);
                     });
                 }),
             );

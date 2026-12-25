@@ -1,6 +1,9 @@
 //! Minimal document viewer & code editor (`gpui-component` `Editor` + `syntect`)
 //! and basic read-only Markdown preview (`TextView::markdown`).
 
+mod context_menus;
+mod preview;
+
 use std::collections::hash_map::DefaultHasher;
 use std::fs;
 use std::hash::{Hash, Hasher};
@@ -12,22 +15,21 @@ use gitvein_config::write_file_atomic_preserving_symlink;
 use gitvein_git::decode_text_bytes;
 use gitvein_workspace::RepoId;
 use gpui::{
-    App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, ParentElement as _, Pixels,
-    Point, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled,
-    Subscription, Window, div, prelude::FluentBuilder as _, px, rgb,
+    div, prelude::FluentBuilder as _, px, rgb, App, AppContext as _, Context, Entity, EventEmitter,
+    FocusHandle, Focusable, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent,
+    ParentElement as _, Pixels, Point, Render, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, Styled, Subscription, Window,
 };
 use gpui_component::dock::{BasePanel, Panel, PanelEvent, PanelInfo, PanelState};
 use gpui_component::input::{
-    Copy, Cut, Editor, EditorState, InputEvent, LineDecoration, LineDecorationCollection,
-    LineDecorationProvider, Paste, Position, SelectAll,
+    Editor, EditorState, InputEvent, LineDecoration, LineDecorationCollection,
+    LineDecorationProvider, Position,
 };
-use gpui_component::menu::{PopupMenu, PopupMenuItem};
+use gpui_component::menu::PopupMenu;
 use gpui_component::native_menu::NativeMenu;
-use gpui_component::text::TextView;
 
-use crate::context_menu::{ContextTarget, format_path_line};
-use crate::i18n::{UiLocale, fmt_shortcut, strings};
+use crate::context_menu::ContextTarget;
+use crate::i18n::{fmt_shortcut, strings, UiLocale};
 use crate::theme::{AppearanceSettings, GitVeinColors};
 
 struct HighlightLineProvider {
@@ -38,10 +40,8 @@ struct HighlightLineProvider {
 impl LineDecorationProvider for HighlightLineProvider {
     fn line_decorations(&self, rows: Range<usize>, _cx: &App) -> Vec<LineDecoration> {
         if rows.contains(&self.row_zero_based) {
-            vec![
-                LineDecoration::new(self.row_zero_based)
-                    .with_background(GitVeinColors::with_alpha(self.primary_hex, 0.22)),
-            ]
+            vec![LineDecoration::new(self.row_zero_based)
+                .with_background(GitVeinColors::with_alpha(self.primary_hex, 0.22))]
         } else {
             Vec::new()
         }
@@ -751,39 +751,6 @@ impl DocumentView {
         .detach();
     }
 
-    fn load_truncated_preview(&mut self, cx: &mut Context<Self>) {
-        if self.loading_preview {
-            return;
-        }
-        self.loading_preview = true;
-        let path = self.path.clone();
-        let gen = self.load_generation;
-        let locale = self.appearance.locale;
-        cx.notify();
-
-        cx.spawn(async move |this, cx| {
-            let snippet = cx
-                .background_executor()
-                .spawn(async move { read_truncated_prefix(&path, TRUNCATED_PREVIEW_BYTES, locale) })
-                .await;
-
-            let _ = this.update(cx, |doc, cx| {
-                doc.loading_preview = false;
-                if doc.load_generation != gen {
-                    return;
-                }
-                if let DocLoadState::TooLarge {
-                    truncated_preview, ..
-                } = &mut doc.load_state
-                {
-                    *truncated_preview = Some(snippet);
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
     fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let c = self.colors;
         let locale = self.appearance.locale;
@@ -871,7 +838,8 @@ impl DocumentView {
                                 .border_color(rgb(c.border))
                                 .text_color(rgb(c.muted_foreground))
                                 .hover(move |st| {
-                                    st.border_color(rgb(c.primary)).text_color(rgb(c.foreground))
+                                    st.border_color(rgb(c.primary))
+                                        .text_color(rgb(c.foreground))
                                 })
                                 .flex_shrink_0()
                                 .cursor_pointer()
@@ -981,11 +949,7 @@ impl DocumentView {
                                         rgb(c.background).into()
                                     })
                                     .border_1()
-                                    .border_color(if wrap {
-                                        rgb(c.primary)
-                                    } else {
-                                        rgb(c.border)
-                                    })
+                                    .border_color(if wrap { rgb(c.primary) } else { rgb(c.border) })
                                     .text_color(if wrap {
                                         rgb(c.foreground)
                                     } else {
@@ -1068,317 +1032,6 @@ impl DocumentView {
             )
     }
 
-    /// Opens the appropriate themed context menu (Markdown Preview or Code Editor) at `position`
-    /// for keyboard (`Shift+F10`) or programmatic invocation.
-    pub fn open_context_menu(
-        &mut self,
-        position: Point<Pixels>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !matches!(self.load_state, DocLoadState::Loaded) {
-            return;
-        }
-        if self.is_markdown && self.view_mode == DocViewMode::Preview {
-            self.open_markdown_preview_context_menu(position, window, cx);
-        } else {
-            self.open_editor_context_menu(position, cx);
-        }
-    }
-
-    fn open_editor_context_menu(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
-        if !matches!(self.load_state, DocLoadState::Loaded) {
-            return;
-        }
-
-        let (capabilities, hit, editor_focus) = {
-            let state = self.editor_state.read(cx);
-            let hit = state.hit_test(position).or_else(|| state.context_menu_hit());
-            (
-                state.context_menu_capabilities(),
-                hit,
-                state.focus_handle(cx),
-            )
-        };
-        let line = hit.and_then(|h| h.row).map(|r| r + 1);
-
-        let target = ContextTarget::EditorText {
-            path: self.path.clone(),
-            line,
-            is_markdown: self.is_markdown,
-            is_dirty: self.is_dirty,
-        };
-
-        let locale = self.appearance.locale;
-        let is_dirty = self.is_dirty;
-        let is_saving = self.saving;
-        let is_markdown = self.is_markdown;
-        let path = self.path.clone();
-        let rel_path = self.rel_path.clone();
-        let repo_id = self.repo_id.clone();
-        let doc = cx.weak_entity();
-        let editor_state = self.editor_state.clone();
-
-        let builder = Rc::new(
-            move |menu: PopupMenu, _window: &mut Window, cx: &mut Context<PopupMenu>| {
-                let s = strings(locale);
-                let cm = s.context_menu;
-
-                // Keep the editor's selection visibly highlighted while our themed PopupMenu is focused.
-                let menu_focus = menu.focus_handle(cx);
-                editor_state.update(cx, |state, cx| {
-                    state.set_selection_focus(Some(menu_focus), cx);
-                });
-
-                let editable = capabilities.is_editable();
-                let copyable = capabilities.is_copyable();
-                let disabled = capabilities.is_disabled();
-
-                let mut menu = menu
-                    .action_context(editor_focus.clone())
-                    .menu_with_disabled(cm.cut, Box::new(Cut), !(editable && copyable))
-                    .menu_with_disabled(cm.copy, Box::new(Copy), !copyable)
-                    .menu_with_disabled(cm.paste, Box::new(Paste), !editable)
-                    .menu_with_disabled(cm.select_all, Box::new(SelectAll), disabled)
-                    .separator();
-
-                // Save
-                let doc_save = doc.clone();
-                menu = menu.item(
-                    PopupMenuItem::new(cm.save)
-                        .disabled(!is_dirty || is_saving)
-                        .on_click(move |_, _, cx| {
-                            let _ = doc_save.update(cx, |this, cx| this.save(cx));
-                        }),
-                );
-
-                // Find
-                let doc_find = doc.clone();
-                menu = menu.item(PopupMenuItem::new(cm.find).on_click(move |_, window, cx| {
-                    let _ = doc_find.update(cx, |this, cx| {
-                        this.open_find_bar(false, window, cx);
-                    });
-                }));
-
-                // Replace
-                let doc_replace = doc.clone();
-                menu = menu.item(
-                    PopupMenuItem::new(cm.replace).on_click(move |_, window, cx| {
-                        let _ = doc_replace.update(cx, |this, cx| {
-                            this.open_find_bar(true, window, cx);
-                        });
-                    }),
-                );
-
-                // Markdown: Switch to Preview Mode
-                if is_markdown {
-                    let doc_preview = doc.clone();
-                    menu = menu.item(PopupMenuItem::new(cm.switch_to_preview).on_click(
-                        move |_, _, cx| {
-                            let _ = doc_preview.update(cx, |this, cx| {
-                                this.view_mode = DocViewMode::Preview;
-                                cx.notify();
-                            });
-                        },
-                    ));
-                }
-
-                menu = menu.separator();
-
-                // Copy path:line reference when cursor/click hit a line
-                if let Some(line_no) = line {
-                    let ref_text = format_path_line(&rel_path, line_no);
-                    let doc_toast = doc.clone();
-                    menu = menu.item(PopupMenuItem::new(cm.copy_path_line).on_click(
-                        move |_, _, cx| {
-                            cx.write_to_clipboard(ClipboardItem::new_string(ref_text.clone()));
-                            let _ = doc_toast.update(cx, |_, cx| {
-                                cx.emit(DocumentToastRequest(cm.toast_copied_path_line.to_string()));
-                            });
-                        },
-                    ));
-                }
-
-                // View File Git History (when document belongs to a Git repository)
-                if let Some(rid) = repo_id.clone() {
-                    let history_rel = rel_path.clone();
-                    let doc_hist = doc.clone();
-                    menu = menu.item(PopupMenuItem::new(cm.view_file_git_history).on_click(
-                        move |_, _, cx| {
-                            let _ = doc_hist.update(cx, |_, cx| {
-                                cx.emit(DocumentOpenFileHistoryRequest {
-                                    repo_id: rid.clone(),
-                                    rel_path: history_rel.clone(),
-                                });
-                            });
-                        },
-                    ));
-                }
-
-                // Copy Relative Path
-                let rel_copy = rel_path.clone();
-                let doc_rel = doc.clone();
-                menu = menu.item(PopupMenuItem::new(cm.copy_relative_path).on_click(
-                    move |_, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(rel_copy.clone()));
-                        let _ = doc_rel.update(cx, |_, cx| {
-                            cx.emit(DocumentToastRequest(cm.toast_copied_path.to_string()));
-                        });
-                    },
-                ));
-
-                // Copy Absolute Path
-                let abs_copy = path.to_string_lossy().into_owned();
-                let doc_abs = doc.clone();
-                menu = menu.item(PopupMenuItem::new(cm.copy_absolute_path).on_click(
-                    move |_, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(abs_copy.clone()));
-                        let _ = doc_abs.update(cx, |_, cx| {
-                            cx.emit(DocumentToastRequest(cm.toast_copied_path.to_string()));
-                        });
-                    },
-                ));
-
-                // Reveal in System
-                let reveal_path = path.clone();
-                menu = menu.item(PopupMenuItem::new(cm.reveal_in_file_manager).on_click(
-                    move |_, _, cx| {
-                        cx.reveal_path(&reveal_path);
-                    },
-                ));
-
-                menu
-            },
-        );
-
-        cx.emit(DocumentContextMenuRequest {
-            position,
-            target,
-            builder,
-        });
-    }
-
-    fn open_markdown_preview_context_menu(
-        &mut self,
-        position: Point<Pixels>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !matches!(self.load_state, DocLoadState::Loaded) {
-            return;
-        }
-
-        let target = ContextTarget::MarkdownPreview {
-            path: self.path.clone(),
-        };
-
-        // Preserve focus on TextView (when inside this DocumentView) so dispatching `Copy`
-        // copies the user's current Markdown preview selection without leaking to another pane.
-        let copy_action_target = window
-            .focused(cx)
-            .filter(|_| self.focus_handle.contains_focused(window, cx))
-            .unwrap_or_else(|| self.focus_handle.clone());
-
-        let locale = self.appearance.locale;
-        let path = self.path.clone();
-        let rel_path = self.rel_path.clone();
-        let repo_id = self.repo_id.clone();
-        let doc = cx.weak_entity();
-        let editor_state = self.editor_state.clone();
-
-        let builder = Rc::new(
-            move |menu: PopupMenu, _window: &mut Window, _cx: &mut Context<PopupMenu>| {
-                let s = strings(locale);
-                let cm = s.context_menu;
-
-                let mut menu = menu
-                    .action_context(copy_action_target.clone())
-                    .menu(cm.copy_selected_text, Box::new(Copy));
-
-                // Copy All Markdown Source
-                let ed_copy = editor_state.clone();
-                let doc_copy = doc.clone();
-                menu = menu
-                    .item(PopupMenuItem::new(cm.copy_all_markdown).on_click(move |_, _, cx| {
-                        let source = ed_copy.read(cx).value().to_string();
-                        cx.write_to_clipboard(ClipboardItem::new_string(source));
-                        let _ = doc_copy.update(cx, |_, cx| {
-                            cx.emit(DocumentToastRequest(cm.toast_copied.to_string()));
-                        });
-                    }))
-                    .separator();
-
-                // Switch to Source Editor
-                let doc_edit = doc.clone();
-                menu = menu.item(PopupMenuItem::new(cm.switch_to_source).on_click(
-                    move |_, window, cx| {
-                        let _ = doc_edit.update(cx, |this, cx| {
-                            this.view_mode = DocViewMode::Edit;
-                            this.editor_state.update(cx, |st, cx| st.focus(window, cx));
-                            cx.notify();
-                        });
-                    },
-                ));
-
-                // View File Git History (when document belongs to a Git repository)
-                if let Some(rid) = repo_id.clone() {
-                    let history_rel = rel_path.clone();
-                    let doc_hist = doc.clone();
-                    menu = menu.item(PopupMenuItem::new(cm.view_file_git_history).on_click(
-                        move |_, _, cx| {
-                            let _ = doc_hist.update(cx, |_, cx| {
-                                cx.emit(DocumentOpenFileHistoryRequest {
-                                    repo_id: rid.clone(),
-                                    rel_path: history_rel.clone(),
-                                });
-                            });
-                        },
-                    ));
-                }
-
-                // Copy Relative Path
-                let rel_copy = rel_path.clone();
-                let doc_rel = doc.clone();
-                menu = menu.item(PopupMenuItem::new(cm.copy_relative_path).on_click(
-                    move |_, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(rel_copy.clone()));
-                        let _ = doc_rel.update(cx, |_, cx| {
-                            cx.emit(DocumentToastRequest(cm.toast_copied_path.to_string()));
-                        });
-                    },
-                ));
-
-                // Copy Absolute Path
-                let abs_copy = path.to_string_lossy().into_owned();
-                let doc_abs = doc.clone();
-                menu = menu.item(PopupMenuItem::new(cm.copy_absolute_path).on_click(
-                    move |_, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(abs_copy.clone()));
-                        let _ = doc_abs.update(cx, |_, cx| {
-                            cx.emit(DocumentToastRequest(cm.toast_copied_path.to_string()));
-                        });
-                    },
-                ));
-
-                // Reveal in System
-                let reveal_path = path.clone();
-                menu = menu.item(PopupMenuItem::new(cm.reveal_in_file_manager).on_click(
-                    move |_, _, cx| {
-                        cx.reveal_path(&reveal_path);
-                    },
-                ));
-
-                menu
-            },
-        );
-
-        cx.emit(DocumentContextMenuRequest {
-            position,
-            target,
-            builder,
-        });
-    }
-
     fn render_conflict_banner(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let c = self.colors;
         let s = strings(self.appearance.locale);
@@ -1443,8 +1096,6 @@ impl DocumentView {
 impl Render for DocumentView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = self.colors;
-        let locale = self.appearance.locale;
-        let s = strings(locale);
         let current_text = self.editor_state.read(cx).value();
 
         div()
@@ -1460,166 +1111,16 @@ impl Render for DocumentView {
                 this.child(self.render_conflict_banner(cx))
             })
             .child(match &self.load_state {
-                DocLoadState::Loading => div()
-                    .flex_1()
-                    .p_8()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_xs()
-                    .text_color(rgb(c.muted_foreground))
-                    .child(match locale {
-                        UiLocale::ZhCn => format!("正在读取 {}...", self.title),
-                        UiLocale::EnUs => format!("Loading {}...", self.title),
-                    })
-                    .into_any_element(),
-                DocLoadState::Binary { size_bytes } => {
-                    let msg = match locale {
-                        UiLocale::ZhCn => format!(
-                            "检测到二进制文件（{} KB），不支持在文本编辑器中打开。",
-                            size_bytes / 1024
-                        ),
-                        UiLocale::EnUs => format!(
-                            "Binary file detected ({} KB); cannot be opened in the text editor.",
-                            size_bytes / 1024
-                        ),
-                    };
-                    let path_line = match locale {
-                        UiLocale::ZhCn => format!("路径: {}", self.path.display()),
-                        UiLocale::EnUs => format!("Path: {}", self.path.display()),
-                    };
-                    div()
-                        .flex_1()
-                        .p_8()
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .text_xs()
-                        .text_color(rgb(c.muted_foreground))
-                        .child(msg)
-                        .child(path_line)
-                        .into_any_element()
-                }
+                DocLoadState::Loading => self.render_loading_state(),
+                DocLoadState::Binary { size_bytes } => self.render_binary_state(*size_bytes),
                 DocLoadState::TooLarge {
                     size_bytes,
                     truncated_preview,
-                } => {
-                    let preview_clone = truncated_preview.clone();
-                    let loading_preview = self.loading_preview;
-                    let mib = *size_bytes as f64 / (1024.0 * 1024.0);
-                    let banner_msg = match locale {
-                        UiLocale::ZhCn => {
-                            format!("超大文件保护：文件大小 {mib:.2} MiB 超过 5 MiB 上限")
-                        }
-                        UiLocale::EnUs => {
-                            format!("Large file guard: {mib:.2} MiB exceeds the 5 MiB limit")
-                        }
-                    };
-                    let preview_btn_label = if loading_preview {
-                        match locale {
-                            UiLocale::ZhCn => "正在读取前 64KB...",
-                            UiLocale::EnUs => "Loading first 64KB...",
-                        }
-                    } else {
-                        s.editor.truncated_readonly_preview
-                    };
-                    div()
-                        .flex_1()
-                        .min_h_0()
-                        .flex()
-                        .flex_col()
-                        .overflow_hidden()
-                        .child(
-                            div()
-                                .p_4()
-                                .bg(rgb(c.card))
-                                .border_b_1()
-                                .border_color(rgb(c.border))
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .text_xs()
-                                .child(div().text_color(rgb(c.warning)).child(banner_msg))
-                                .when(preview_clone.is_none(), |d| {
-                                    d.child(
-                                        div()
-                                            .id("doc-load-truncated")
-                                            .px_2()
-                                            .py_1()
-                                            .rounded(px(4.0))
-                                            .bg(rgb(c.background))
-                                            .border_1()
-                                            .border_color(rgb(c.border))
-                                            .hover(move |st| st.border_color(rgb(c.primary)))
-                                            .text_color(rgb(c.foreground))
-                                            .cursor_pointer()
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.load_truncated_preview(cx);
-                                            }))
-                                            .child(preview_btn_label),
-                                    )
-                                }),
-                        )
-                        .when_some(preview_clone, |this, snippet| {
-                            this.child(
-                                div()
-                                    .id("doc-truncated-scroll")
-                                    .flex_1()
-                                    .min_h_0()
-                                    .overflow_scroll()
-                                    .p_4()
-                                    .text_size(px(self.appearance.effective_code_px))
-                                    .line_height(px(self.appearance.code_line_height_px))
-                                    .when_some(self.appearance.mono_font_family.clone(), |d, f| {
-                                        d.font_family(f)
-                                    })
-                                    .text_color(rgb(c.foreground))
-                                    .child(SharedString::from(snippet)),
-                            )
-                        })
-                        .into_any_element()
-                }
-                DocLoadState::Error(msg) => {
-                    let err_line = match locale {
-                        UiLocale::ZhCn => format!("无法打开文件: {msg}"),
-                        UiLocale::EnUs => format!("Unable to open file: {msg}"),
-                    };
-                    div()
-                        .flex_1()
-                        .p_6()
-                        .text_xs()
-                        .text_color(rgb(c.error))
-                        .child(err_line)
-                        .into_any_element()
-                }
+                } => self.render_too_large_preview(*size_bytes, truncated_preview, cx),
+                DocLoadState::Error(msg) => self.render_error_state(msg),
                 DocLoadState::Loaded => {
                     if self.is_markdown && self.view_mode == DocViewMode::Preview {
-                        let md_id = SharedString::from(format!("md-preview-{}", self.path.display()));
-                        div()
-                            .id("markdown-preview-scroll")
-                            .track_scroll(&self.preview_scroll)
-                            .flex_1()
-                            .min_h_0()
-                            .overflow_y_scroll()
-                            .p_6()
-                            .text_size(px(self.appearance.effective_code_px))
-                            .on_mouse_down(
-                                MouseButton::Right,
-                                cx.listener(|this, ev: &MouseDownEvent, window, cx| {
-                                    cx.stop_propagation();
-                                    this.open_markdown_preview_context_menu(
-                                        ev.position,
-                                        window,
-                                        cx,
-                                    );
-                                }),
-                            )
-                            .child(
-                                div().max_w(px(self.appearance.scale(820.0))).child(
-                                    TextView::markdown(md_id, current_text).selectable(true),
-                                ),
-                            )
-                            .into_any_element()
+                        self.render_markdown_preview(current_text, cx)
                     } else {
                         div()
                             .id("code-editor-container")
@@ -1673,28 +1174,6 @@ fn read_document_safely(path: &Path) -> (String, DocLoadState, u64) {
             (text, DocLoadState::Loaded, h)
         }
         None => (String::new(), DocLoadState::Binary { size_bytes: size }, 0),
-    }
-}
-
-fn read_truncated_prefix(path: &Path, limit: usize, locale: UiLocale) -> String {
-    use std::io::Read;
-    let Ok(mut file) = fs::File::open(path) else {
-        return match locale {
-            UiLocale::ZhCn => "无法读取文件".to_string(),
-            UiLocale::EnUs => "Unable to read file".to_string(),
-        };
-    };
-    let mut buf = vec![0u8; limit];
-    let n = file.read(&mut buf).unwrap_or(0);
-    buf.truncate(n);
-    // Align to even byte boundary if UTF-16 BOM is present before decoding.
-    if (buf.starts_with(&[0xFF, 0xFE]) || buf.starts_with(&[0xFE, 0xFF])) && !buf.len().is_multiple_of(2) {
-        buf.pop();
-    }
-    if let Some(decoded) = decode_text_bytes(&buf) {
-        decoded
-    } else {
-        String::from_utf8_lossy(&buf).into_owned()
     }
 }
 

@@ -2,16 +2,16 @@
 
 use gitvein_config::WorkspaceConfig;
 use gpui::{
-    App, Context, Div, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
-    StatefulInteractiveElement as _, Styled, Window, WindowButton, WindowButtonLayout, div, img,
-    prelude::FluentBuilder as _, px, rgb,
+    div, img, prelude::FluentBuilder as _, px, rgb, App, Context, Div, InteractiveElement as _,
+    IntoElement, MouseButton, ParentElement as _, StatefulInteractiveElement as _, Styled, Window,
+    WindowButton, WindowButtonLayout,
 };
 
-use crate::i18n::{UiLocale, strings};
+use crate::i18n::{strings, UiLocale};
 use crate::theme::GitVeinColors;
 
-use super::WorkbenchWindow;
 use super::dock_manager::PanelEntry;
+use super::WorkbenchWindow;
 
 const CSD_BUTTON_SIZE: f32 = 22.0;
 const CSD_BUTTON_GAP: f32 = 5.0;
@@ -211,11 +211,7 @@ impl WorkbenchWindow {
 
     /// Renders Linux/CSD window controls where the Close button routes through
     /// `request_close_window` so dirty documents trigger the save confirmation dialog.
-    fn render_guarded_csd_controls(
-        &self,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> Option<Div> {
+    fn render_guarded_csd_controls(&self, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
         if !self.window_frame.has_client_decorations() || window.is_fullscreen() {
             return None;
         }
@@ -286,9 +282,8 @@ impl WorkbenchWindow {
                             WindowButton::Minimize => window.minimize_window(),
                             WindowButton::Maximize => window.zoom_window(),
                             WindowButton::Close => {
-                                let should_close = wb_close.update(cx, |wb, cx| {
-                                    wb.request_close_window(window, cx)
-                                });
+                                let should_close = wb_close
+                                    .update(cx, |wb, cx| wb.request_close_window(window, cx));
                                 if should_close {
                                     window.remove_window();
                                 }

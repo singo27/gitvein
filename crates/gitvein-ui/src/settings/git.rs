@@ -1,8 +1,8 @@
 //! Git & performance settings section (batch size, pagination, debounce, diff file limit).
 
-use gpui::{Context, IntoElement, div, prelude::*, px, rgb};
+use gpui::{div, prelude::*, px, rgb, Context, IntoElement};
 
-use super::{SettingsModal, section_block, setting_row, stepper_btn};
+use super::{section_block, setting_row, stepper_btn, SettingsModal};
 
 impl SettingsModal {
     pub(super) fn render_git_section(&self, cx: &mut Context<Self>) -> impl IntoElement {

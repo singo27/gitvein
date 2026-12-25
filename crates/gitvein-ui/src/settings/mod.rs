@@ -11,9 +11,8 @@ use std::path::PathBuf;
 
 use gitvein_config::AppConfig;
 use gpui::{
-    App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable, IntoElement,
-    MouseButton, Pixels, Point, Render, ScrollHandle, Subscription, Window, div, prelude::*, px,
-    rems, rgb,
+    div, prelude::*, px, rems, rgb, App, Context, Entity, EventEmitter, FocusHandle, Focusable,
+    IntoElement, MouseButton, Pixels, Point, Render, ScrollHandle, Subscription, Window,
 };
 use gpui_component::input::{InputEvent, InputState};
 
@@ -542,13 +541,11 @@ impl Render for SettingsModal {
                                     .truncate()
                                     .child(format!("配置文件：{}", self.config_path.display())),
                             )
-                            .child(
-                                primary_btn("settings-done-btn", "完成", c).on_click(cx.listener(
-                                    |_, _, _, cx| {
-                                        cx.emit(SettingsEvent::Close);
-                                    },
-                                )),
-                            ),
+                            .child(primary_btn("settings-done-btn", "完成", c).on_click(
+                                cx.listener(|_, _, _, cx| {
+                                    cx.emit(SettingsEvent::Close);
+                                }),
+                            )),
                     ),
             )
     }
@@ -589,11 +586,7 @@ pub(super) fn section_block(
         )
 }
 
-pub(super) fn setting_row(
-    title: &'static str,
-    desc: &'static str,
-    c: GitVeinColors,
-) -> gpui::Div {
+pub(super) fn setting_row(title: &'static str, desc: &'static str, c: GitVeinColors) -> gpui::Div {
     div()
         .py_1p5()
         .flex()

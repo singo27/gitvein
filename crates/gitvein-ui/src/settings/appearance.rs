@@ -1,16 +1,16 @@
 //! Appearance & theme settings section (theme mode, presets, scale, fonts, density, layout).
 
 use gitvein_config::{
-    DEFAULT_UI_SCALE, DiffMode, InspectorPos, Locale, MAX_UI_SCALE, MIN_UI_SCALE, ThemeMode,
-    ThemePreset, UI_SCALE_STEP, UiDensity,
+    DiffMode, InspectorPos, Locale, ThemeMode, ThemePreset, UiDensity, DEFAULT_UI_SCALE,
+    MAX_UI_SCALE, MIN_UI_SCALE, UI_SCALE_STEP,
 };
-use gpui::{Context, IntoElement, div, prelude::*, px, rgb};
-use gpui_component::Sizable as _;
+use gpui::{div, prelude::*, px, rgb, Context, IntoElement};
 use gpui_component::input::Input;
+use gpui_component::Sizable as _;
 
 use crate::theme::GitVeinColors;
 
-use super::{SettingsModal, action_btn, section_block, seg_button, setting_row, stepper_btn};
+use super::{action_btn, section_block, seg_button, setting_row, stepper_btn, SettingsModal};
 
 impl SettingsModal {
     pub(super) fn commit_font_inputs(&mut self, cx: &mut Context<Self>) {

@@ -14,12 +14,12 @@ use std::future::Future;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use gpui::{
-    App, Asset, Bounds, Corners, DevicePixels, Global, Hsla, IntoElement, Path, PathBuilder,
-    Pixels, Point, RenderImage, Size, Styled, SvgRenderer, SvgSize, Window, canvas, fill, point,
-    px, rgb, size,
-};
 use gitvein_graph::{GraphLayout, GraphNodeKind};
+use gpui::{
+    canvas, fill, point, px, rgb, size, App, Asset, Bounds, Corners, DevicePixels, Global, Hsla,
+    IntoElement, Path, PathBuilder, Pixels, Point, RenderImage, Size, Styled, SvgRenderer, SvgSize,
+    Window,
+};
 
 use crate::theme::GitVeinColors;
 
@@ -347,10 +347,12 @@ pub fn render_graph_cell(
 
             let lane_spacing = LANE_SPACING * ui_scale;
             let lane_inset = LANE_INSET * ui_scale;
-            let natural_span = ((layout.max_lanes.saturating_sub(1)) as f32 * lane_spacing).max(1.0);
+            let natural_span =
+                ((layout.max_lanes.saturating_sub(1)) as f32 * lane_spacing).max(1.0);
             let avail_span = (width - lane_inset * 2.0 - 8.0 * ui_scale).max(1.0);
             let spacing = px(lane_spacing * (avail_span / natural_span).min(1.0));
-            let at = |lane: usize| stroke.center(bounds.left() + px(lane_inset) + spacing * lane as f32);
+            let at =
+                |lane: usize| stroke.center(bounds.left() + px(lane_inset) + spacing * lane as f32);
 
             let row_color = palette[row.color_idx % palette.len()];
             let x = at(row.lane);
@@ -417,13 +419,28 @@ pub fn render_graph_cell(
                     );
                 }
                 GraphNodeKind::Head => {
-                    paint_dot(window, point(x, mid), px(10.5 * ui_scale), rgb(row_color).into());
+                    paint_dot(
+                        window,
+                        point(x, mid),
+                        px(10.5 * ui_scale),
+                        rgb(row_color).into(),
+                    );
                     paint_dot(window, point(x, mid), px(6.8 * ui_scale), bg);
-                    paint_dot(window, point(x, mid), px(3.8 * ui_scale), rgb(row_color).into());
+                    paint_dot(
+                        window,
+                        point(x, mid),
+                        px(3.8 * ui_scale),
+                        rgb(row_color).into(),
+                    );
                 }
                 GraphNodeKind::Normal => {
                     paint_dot(window, point(x, mid), px(9.0 * ui_scale), bg);
-                    paint_dot(window, point(x, mid), px(6.6 * ui_scale), rgb(row_color).into());
+                    paint_dot(
+                        window,
+                        point(x, mid),
+                        px(6.6 * ui_scale),
+                        rgb(row_color).into(),
+                    );
                 }
             }
         },

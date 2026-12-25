@@ -3,18 +3,18 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::sync::Arc;
 use std::time::Duration;
 
 use gitvein_config::{
-    AppConfig, WindowBoundsState, WorkspaceConfig, WorkspaceSessionState, load_config, save_config,
-    save_session_state,
+    load_config, save_config, save_session_state, AppConfig, WindowBoundsState, WorkspaceConfig,
+    WorkspaceSessionState,
 };
 use gitvein_search::{build_file_index, build_replace_regex, replace_in_files_within_roots};
 use gitvein_workspace::{
-    RepoId, WatchSignal, WorkspaceWatcher, build_workspace_tree, discover_workspace_repos,
-    tree::refresh_dir_node,
+    build_workspace_tree, discover_workspace_repos, tree::refresh_dir_node, RepoId, WatchSignal,
+    WorkspaceWatcher,
 };
 use gpui::{App, Context, Window};
 use tracing::warn;
@@ -22,7 +22,7 @@ use tracing::warn;
 use crate::i18n::UiLocale;
 
 use super::dock_manager::{
-    PanelEntry, collect_persisted_doc_paths, legacy_tabs_to_layout, parse_dock_area_state,
+    collect_persisted_doc_paths, legacy_tabs_to_layout, parse_dock_area_state, PanelEntry,
 };
 use super::file_tree::{flatten_tree_rows, merge_refreshed_tree_preserving_live_state};
 use super::{WorkbenchWindow, WorkspaceRuntime};
@@ -165,7 +165,8 @@ impl WorkbenchWindow {
                     if let Some(ws_st) = &saved_ws_state_for_bg {
                         for raw in collect_persisted_doc_paths(ws_st) {
                             if raw.is_file() {
-                                let canon = std::fs::canonicalize(&raw).unwrap_or_else(|_| raw.clone());
+                                let canon =
+                                    std::fs::canonicalize(&raw).unwrap_or_else(|_| raw.clone());
                                 valid_persisted_docs.insert(raw, canon);
                             }
                         }
@@ -332,16 +333,18 @@ impl WorkbenchWindow {
 
             let _ = this.update(cx, |wb, cx| {
                 for (ws_id, roots, excludes, disc, summaries) in results {
-                    wb.runtimes.entry(ws_id).or_insert_with(|| WorkspaceRuntime {
-                        roots,
-                        exclude_dirs: excludes,
-                        discovery: disc,
-                        repo_summaries: summaries,
-                        file_tree: Vec::new(),
-                        visible_rows: Vec::new(),
-                        file_index: Arc::new(Vec::new()),
-                        last_repo_id: None,
-                    });
+                    wb.runtimes
+                        .entry(ws_id)
+                        .or_insert_with(|| WorkspaceRuntime {
+                            roots,
+                            exclude_dirs: excludes,
+                            discovery: disc,
+                            repo_summaries: summaries,
+                            file_tree: Vec::new(),
+                            visible_rows: Vec::new(),
+                            file_index: Arc::new(Vec::new()),
+                            last_repo_id: None,
+                        });
                 }
                 cx.notify();
             });
@@ -517,12 +520,12 @@ impl WorkbenchWindow {
         let gen_counter = Arc::clone(&self.index_gen);
 
         cx.spawn_in(window, async move |this, cx| {
-            let file_index = cx
-                .background_executor()
-                .spawn(async move {
-                    Arc::new(build_file_index(&root_paths, &repos, &excludes, 50_000))
-                })
-                .await;
+            let file_index =
+                cx.background_executor()
+                    .spawn(async move {
+                        Arc::new(build_file_index(&root_paths, &repos, &excludes, 50_000))
+                    })
+                    .await;
 
             if gen_counter.load(Ordering::Relaxed) != gen {
                 return;

@@ -4,18 +4,18 @@
 
 use gitvein_workspace::{RepoId, WatchMode};
 use gpui::{
-    ClipboardItem, Context, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent,
-    ParentElement as _, Pixels, Point, StatefulInteractiveElement as _, Styled, Window, div,
-    prelude::FluentBuilder as _, px, rgb,
+    div, prelude::FluentBuilder as _, px, rgb, ClipboardItem, Context, InteractiveElement as _,
+    IntoElement, MouseButton, MouseDownEvent, ParentElement as _, Pixels, Point,
+    StatefulInteractiveElement as _, Styled, Window,
 };
 use gpui_component::menu::PopupMenuItem;
 
 use crate::context_menu::ContextTarget;
-use crate::i18n::{UiLocale, fmt_shortcut, strings};
+use crate::i18n::{fmt_shortcut, strings, UiLocale};
 use crate::theme::GitVeinColors;
 
-use super::WorkbenchWindow;
 use super::dock_manager::PanelEntry;
+use super::WorkbenchWindow;
 
 impl WorkbenchWindow {
     pub(super) fn open_statusbar_repo_menu(
@@ -57,22 +57,22 @@ impl WorkbenchWindow {
                             });
                         }),
                 )
-                .item(PopupMenuItem::new(s.open_git_graph).on_click(
-                    move |_, window, cx| {
+                .item(
+                    PopupMenuItem::new(s.open_git_graph).on_click(move |_, window, cx| {
                         let rid = rid_graph.clone();
                         wb_graph.update(cx, |this, cx| {
                             this.open_repo_graph(rid, false, window, cx);
                         });
-                    },
-                ))
-                .item(PopupMenuItem::new(s.refresh_repo).on_click(
-                    move |_, window, cx| {
+                    }),
+                )
+                .item(
+                    PopupMenuItem::new(s.refresh_repo).on_click(move |_, window, cx| {
                         let rid = rid_refresh.clone();
                         wb_refresh.update(cx, |this, cx| {
                             this.refresh_repo_summaries(vec![rid], true, window, cx);
                         });
-                    },
-                ))
+                    }),
+                )
             },
             window,
             cx,
@@ -163,11 +163,10 @@ impl WorkbenchWindow {
                             .child(s.statusbar.readonly_engine),
                     )
                     .when_some(ctx_repo, |this, (rid, repo_name, branch, dirty)| {
-                        let is_ctx_target = self.context_menu.is_target(
-                            &ContextTarget::StatusBarRepo {
+                        let is_ctx_target =
+                            self.context_menu.is_target(&ContextTarget::StatusBarRepo {
                                 repo_id: rid.clone(),
-                            },
-                        );
+                            });
                         let rid_click = rid.clone();
                         let rid_ctx = rid;
                         this.child(

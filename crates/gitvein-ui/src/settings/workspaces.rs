@@ -3,16 +3,16 @@
 use std::collections::HashSet;
 use std::path::PathBuf;
 
-use gitvein_config::{WorkspaceConfig, shorten_home_path};
+use gitvein_config::{shorten_home_path, WorkspaceConfig};
 use gpui::{
-    Context, IntoElement, MouseButton, PathPromptOptions, Window, div, prelude::*, px, rems, rgb,
+    div, prelude::*, px, rems, rgb, Context, IntoElement, MouseButton, PathPromptOptions, Window,
 };
-use gpui_component::Sizable as _;
 use gpui_component::input::Input;
+use gpui_component::Sizable as _;
 
 use crate::theme::GitVeinColors;
 
-use super::{SettingsModal, action_btn, chip_tag, primary_btn, section_block, stepper_btn};
+use super::{action_btn, chip_tag, primary_btn, section_block, stepper_btn, SettingsModal};
 
 impl SettingsModal {
     pub(super) fn commit_selected_workspace_meta(&mut self, cx: &mut Context<Self>) {
