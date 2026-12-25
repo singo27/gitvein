@@ -67,6 +67,16 @@ impl BindLockGuard {
                     }
                     thread::sleep(BIND_LOCK_RETRY_DELAY);
                 }
+                #[cfg(windows)]
+                Err(err) if err.kind() == ErrorKind::PermissionDenied => {
+                    // On Windows, `CreateFileW(CREATE_NEW)` returns `ERROR_ACCESS_DENIED`
+                    // when `.bind.lock` was just unlinked by another thread/process and is
+                    // momentarily in NTFS delete-pending state.
+                    if Instant::now() >= deadline {
+                        return Err(err);
+                    }
+                    thread::sleep(BIND_LOCK_RETRY_DELAY);
+                }
                 Err(err) => return Err(err),
             }
         }
@@ -865,18 +875,24 @@ mod tcp_ipc {
             .map_err(|err| io::Error::new(io::ErrorKind::InvalidData, err))?;
         fs::write(&tmp_path, format!("{payload}\n"))?;
 
-        match fs::rename(&tmp_path, lockfile_path) {
-            Ok(()) => Ok(()),
-            Err(_) => {
-                // On Windows, `rename` fails if destination already exists; remove stale file first.
-                let _ = fs::remove_file(lockfile_path);
-                let res = fs::rename(&tmp_path, lockfile_path);
-                if res.is_err() {
-                    let _ = fs::remove_file(&tmp_path);
+        let mut last_err = None;
+        for attempt in 0..40 {
+            match fs::rename(&tmp_path, lockfile_path) {
+                Ok(()) => return Ok(()),
+                Err(err) => {
+                    last_err = Some(err);
+                    // On Windows, `rename` can fail with `PermissionDenied` or `AlreadyExists`
+                    // if another starter is concurrently reading the old lockfile on the
+                    // lock-free fast path or the destination is briefly delete-pending.
+                    let _ = fs::remove_file(lockfile_path);
+                    if attempt < 39 {
+                        thread::sleep(Duration::from_millis(5));
+                    }
                 }
-                res
             }
         }
+        let _ = fs::remove_file(&tmp_path);
+        Err(last_err.unwrap_or_else(|| io::Error::other("failed to replace IPC lockfile")))
     }
 
     fn send_with_lock(
