@@ -117,6 +117,7 @@ pub trait ContextMenuOwner: Sized + 'static {
 #[derive(Default)]
 pub struct ContextMenuHost {
     menu: Option<Entity<PopupMenu>>,
+    menu_focus: Option<FocusHandle>,
     position: Point<Pixels>,
     target: Option<ContextTarget>,
     previous_focus: Option<FocusHandle>,
@@ -163,6 +164,7 @@ impl ContextMenuHost {
     pub fn dismiss<V: 'static>(&mut self, cx: &mut Context<V>) -> bool {
         let was_open = self.menu.is_some() || self.target.is_some();
         self.menu = None;
+        self.menu_focus = None;
         self.target = None;
         self.previous_focus = None;
         self._dismiss_sub = None;
@@ -174,10 +176,13 @@ impl ContextMenuHost {
 
     /// Closes any currently open menu and restores `previous_focus` when window focus is
     /// still on or inside the menu (or absent), avoiding stealing focus from newly opened dialogs.
+    ///
+    /// Uses the cached `menu_focus` handle instead of calling `menu.focus_handle(cx)` (which
+    /// calls `Entity::read(cx)`), so calling `dismiss_in` synchronously from inside a
+    /// `PopupMenuItem::on_click` callback never triggers a GPUI double-lease panic.
     pub fn dismiss_in<V: 'static>(&mut self, window: &mut Window, cx: &mut Context<V>) -> bool {
-        let focus_still_on_menu = match self.menu.as_ref() {
-            Some(menu) => {
-                let menu_focus = menu.focus_handle(cx);
+        let focus_still_on_menu = match self.menu_focus.as_ref() {
+            Some(menu_focus) => {
                 window.focused(cx).is_none()
                     || menu_focus.is_focused(window)
                     || menu_focus.contains_focused(window, cx)
@@ -250,6 +255,7 @@ impl ContextMenuHost {
         );
 
         self.menu = Some(menu);
+        self.menu_focus = Some(focus_handle);
         self.position = position;
         self.target = Some(target);
         self.previous_focus = prev_focus;
