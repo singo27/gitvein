@@ -341,24 +341,30 @@ impl WorkbenchWindow {
         self.request_apply_config_from_settings(new_cfg, true, None, window, cx);
     }
 
-    pub(super) fn render_workspace_rail(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn render_workspaces_section(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let c = self.colors;
-        let rail_w = px(self.appearance.rail_width());
-        let btn_sz = px(self.appearance.scale(34.0));
+        let locale = self.appearance.locale;
+        let collapsed = self.session_state.sidebar_workspaces_collapsed;
+        let header_h = px(self.appearance.scale(30.0));
+        let badge_sz = px(self.appearance.scale(24.0));
+        let ws_count = self.config.workspaces.len();
+        let section_title = match locale {
+            UiLocale::ZhCn => "工作区",
+            UiLocale::EnUs => "Workspaces",
+        };
+        let empty_hint = match locale {
+            UiLocale::ZhCn => "暂无工作区，点击 + 添加",
+            UiLocale::EnUs => "No workspaces — click + to add",
+        };
 
         div()
-            .id("workspace-rail")
-            .w(rail_w)
-            .flex_shrink_0()
-            .h_full()
+            .id("sidebar-workspaces-section")
+            .size_full()
             .bg(rgb(c.sidebar))
-            .border_r_1()
-            .border_color(rgb(c.border))
-            .py_2()
             .flex()
             .flex_col()
-            .items_center()
-            .justify_between()
+            .overflow_hidden()
+            .text_xs()
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(|this, ev: &MouseDownEvent, window, cx| {
@@ -367,169 +373,266 @@ impl WorkbenchWindow {
                 }),
             )
             .child(
+                // Section header (collapsible + count badge + quick add)
                 div()
+                    .id("sidebar-workspaces-header")
+                    .h(header_h)
+                    .flex_shrink_0()
+                    .px_2p5()
+                    .bg(rgb(c.card))
+                    .border_b_1()
+                    .border_color(rgb(c.border))
                     .flex()
-                    .flex_col()
                     .items_center()
-                    .gap_2()
-                    .w_full()
-                    .children(self.config.workspaces.iter().enumerate().map(|(i, ws)| {
-                        let is_active = ws.id == self.active_workspace_id;
-                        let short = ws.effective_short_label();
-                        let ws_id = ws.id.clone();
-                        let ws_id_ctx = ws.id.clone();
-                        let is_ctx_target =
-                            self.context_menu
-                                .is_target(&ContextTarget::WorkspaceRailItem {
-                                    workspace_id: ws.id.clone(),
-                                });
-                        let has_dirty = self.runtimes.get(&ws.id).is_some_and(|rt| {
-                            rt.repo_summaries.values().any(|s| s.dirty_count > 0)
-                        });
+                    .justify_between()
+                    .gap_1()
+                    .child(
                         div()
-                            .id(("ws-rail", i))
-                            .relative()
-                            .size(btn_sz)
-                            .rounded(px(8.0))
-                            .border_1()
-                            .border_color(if is_active {
-                                rgb(c.primary).into()
-                            } else if is_ctx_target {
-                                GitVeinColors::with_alpha(c.primary, 0.72)
-                            } else {
-                                rgb(c.border).into()
-                            })
-                            .bg(if is_active {
-                                rgb(c.primary).into()
-                            } else if is_ctx_target {
-                                GitVeinColors::with_alpha(c.primary, 0.14)
-                            } else {
-                                rgb(c.card).into()
-                            })
-                            .text_color(if is_active {
-                                rgb(c.primary_foreground)
-                            } else {
-                                rgb(c.muted_foreground)
-                            })
-                            .hover(move |s| {
-                                if !is_active {
-                                    s.border_color(rgb(c.primary)).text_color(rgb(c.foreground))
-                                } else {
-                                    s
-                                }
-                            })
-                            .text_xs()
+                            .id("sidebar-workspaces-toggle")
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap_1p5()
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.session_state.sidebar_workspaces_collapsed =
+                                    !this.session_state.sidebar_workspaces_collapsed;
+                                cx.notify();
+                            }))
+                            .child(
+                                div()
+                                    .w(px(10.0))
+                                    .flex_shrink_0()
+                                    .text_color(rgb(c.muted_foreground))
+                                    .child(if collapsed { "▸" } else { "▾" }),
+                            )
+                            .child(
+                                div()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(rgb(c.foreground))
+                                    .truncate()
+                                    .child(section_title),
+                            )
+                            .child(
+                                div()
+                                    .px_1p5()
+                                    .rounded(px(999.0))
+                                    .bg(rgb(c.secondary))
+                                    .text_color(rgb(c.muted_foreground))
+                                    .flex_shrink_0()
+                                    .child(ws_count.to_string()),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("rail-add-workspace")
+                            .size(px(22.0))
+                            .rounded(px(4.0))
+                            .text_color(rgb(c.muted_foreground))
+                            .hover(move |s| s.bg(rgb(c.accent)).text_color(rgb(c.foreground)))
+                            .text_sm()
                             .font_weight(gpui::FontWeight::SEMIBOLD)
                             .flex()
                             .items_center()
                             .justify_center()
                             .cursor_pointer()
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.request_switch_workspace(ws_id.clone(), window, cx);
-                            }))
-                            .on_mouse_down(
-                                MouseButton::Right,
-                                cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
-                                    cx.stop_propagation();
-                                    this.open_workspace_rail_item_menu(
-                                        ws_id_ctx.clone(),
-                                        ev.position,
-                                        window,
-                                        cx,
-                                    );
-                                }),
-                            )
-                            .child(short)
-                            .when(has_dirty, |d| {
-                                d.child(
-                                    div()
-                                        .absolute()
-                                        .top(px(-2.0))
-                                        .right(px(-2.0))
-                                        .size(px(8.0))
-                                        .rounded_full()
-                                        .bg(rgb(c.warning))
-                                        .border_1()
-                                        .border_color(rgb(c.sidebar)),
-                                )
-                            })
-                    }))
-                    .child(
-                        div()
-                            .id("rail-add-workspace")
-                            .size(btn_sz)
-                            .rounded(px(8.0))
-                            .border_1()
-                            .border_color(rgb(c.border))
-                            .bg(gpui::transparent_black())
-                            .text_color(rgb(c.muted_foreground))
-                            .hover(move |s| {
-                                s.border_color(rgb(c.primary))
-                                    .bg(rgb(c.card))
-                                    .text_color(rgb(c.foreground))
-                            })
-                            .text_sm()
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.prompt_quick_add_workspace(window, cx);
                             }))
                             .child("+"),
                     ),
             )
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap_1p5()
-                    .child(
-                        div()
-                            .id("rail-toggle-theme")
-                            .size(btn_sz)
-                            .rounded(px(8.0))
-                            .border_1()
-                            .border_color(gpui::transparent_black())
-                            .hover(move |s| {
-                                s.border_color(rgb(c.border))
-                                    .bg(rgb(c.card))
-                                    .text_color(rgb(c.foreground))
-                            })
-                            .text_color(rgb(c.muted_foreground))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.toggle_theme(window, cx);
-                            }))
-                            .child("◐"),
-                    )
-                    .child(
-                        div()
-                            .id("rail-open-config")
-                            .size(btn_sz)
-                            .rounded(px(8.0))
-                            .border_1()
-                            .border_color(gpui::transparent_black())
-                            .hover(move |s| {
-                                s.border_color(rgb(c.border))
-                                    .bg(rgb(c.card))
-                                    .text_color(rgb(c.foreground))
-                            })
-                            .text_color(rgb(c.muted_foreground))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.open_settings(SettingsSection::Appearance, window, cx);
-                            }))
-                            .child("⚙"),
-                    ),
-            )
+            .when(!collapsed, |this| {
+                this.child(
+                    div()
+                        .id("sidebar-workspaces-list")
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .px_1p5()
+                        .py_1()
+                        .flex()
+                        .flex_col()
+                        .gap_1()
+                        .when(ws_count == 0, |d| {
+                            d.child(
+                                div()
+                                    .px_2()
+                                    .py_2()
+                                    .text_color(rgb(c.muted_foreground))
+                                    .child(empty_hint),
+                            )
+                        })
+                        .children(self.config.workspaces.iter().enumerate().map(|(i, ws)| {
+                            let is_active = ws.id == self.active_workspace_id;
+                            let short = ws.effective_short_label();
+                            let ws_name = ws.name.clone();
+                            let ws_path = ws.display_path();
+                            let ws_id = ws.id.clone();
+                            let ws_id_ctx = ws.id.clone();
+                            let is_ctx_target =
+                                self.context_menu
+                                    .is_target(&ContextTarget::WorkspaceRailItem {
+                                        workspace_id: ws.id.clone(),
+                                    });
+                            let (repo_count, total_dirty) = self
+                                .runtimes
+                                .get(&ws.id)
+                                .map(|rt| {
+                                    let dirty: usize =
+                                        rt.repo_summaries.values().map(|s| s.dirty_count).sum();
+                                    (rt.discovery.repos.len(), dirty)
+                                })
+                                .unwrap_or((0, 0));
+                            let repo_label = match locale {
+                                UiLocale::ZhCn => format!("{repo_count}仓"),
+                                UiLocale::EnUs => format!("{repo_count}r"),
+                            };
+
+                            div()
+                                .id(("ws-rail", i))
+                                .relative()
+                                .w_full()
+                                .px_1p5()
+                                .py_1()
+                                .rounded(px(6.0))
+                                .border_1()
+                                .border_color(if is_active {
+                                    GitVeinColors::with_alpha(c.primary, 0.42)
+                                } else if is_ctx_target {
+                                    GitVeinColors::with_alpha(c.primary, 0.65)
+                                } else {
+                                    gpui::transparent_black()
+                                })
+                                .bg(if is_active {
+                                    GitVeinColors::with_alpha(c.primary, 0.12)
+                                } else if is_ctx_target {
+                                    GitVeinColors::with_alpha(c.primary, 0.08)
+                                } else {
+                                    gpui::transparent_black()
+                                })
+                                .hover(move |s| {
+                                    if !is_active && !is_ctx_target {
+                                        s.bg(GitVeinColors::with_alpha(c.foreground, 0.06))
+                                    } else {
+                                        s
+                                    }
+                                })
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .cursor_pointer()
+                                .on_click(cx.listener(move |this, _, window, cx| {
+                                    this.request_switch_workspace(ws_id.clone(), window, cx);
+                                }))
+                                .on_mouse_down(
+                                    MouseButton::Right,
+                                    cx.listener(move |this, ev: &MouseDownEvent, window, cx| {
+                                        cx.stop_propagation();
+                                        this.open_workspace_rail_item_menu(
+                                            ws_id_ctx.clone(),
+                                            ev.position,
+                                            window,
+                                            cx,
+                                        );
+                                    }),
+                                )
+                                .when(is_active, |d| {
+                                    d.child(
+                                        div()
+                                            .absolute()
+                                            .left_0()
+                                            .top(px(5.0))
+                                            .bottom(px(5.0))
+                                            .w(px(3.0))
+                                            .rounded_r(px(2.0))
+                                            .bg(rgb(c.primary)),
+                                    )
+                                })
+                                .child(
+                                    div()
+                                        .size(badge_sz)
+                                        .flex_shrink_0()
+                                        .rounded(px(5.0))
+                                        .border_1()
+                                        .border_color(if is_active {
+                                            rgb(c.primary)
+                                        } else {
+                                            rgb(c.border)
+                                        })
+                                        .bg(if is_active {
+                                            rgb(c.primary)
+                                        } else {
+                                            rgb(c.card)
+                                        })
+                                        .text_color(if is_active {
+                                            rgb(c.primary_foreground)
+                                        } else {
+                                            rgb(c.muted_foreground)
+                                        })
+                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .child(short),
+                                )
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .flex()
+                                        .flex_col()
+                                        .child(
+                                            div()
+                                                .truncate()
+                                                .font_weight(if is_active {
+                                                    gpui::FontWeight::SEMIBOLD
+                                                } else {
+                                                    gpui::FontWeight::MEDIUM
+                                                })
+                                                .text_color(rgb(c.foreground))
+                                                .child(ws_name),
+                                        )
+                                        .when(!ws_path.is_empty(), |d| {
+                                            d.child(
+                                                div()
+                                                    .truncate()
+                                                    .text_color(rgb(c.muted_foreground))
+                                                    .child(ws_path),
+                                            )
+                                        }),
+                                )
+                                .child(if total_dirty > 0 {
+                                    div()
+                                        .flex_shrink_0()
+                                        .px_1p5()
+                                        .py_0p5()
+                                        .rounded(px(999.0))
+                                        .bg(rgb(c.card))
+                                        .border_1()
+                                        .border_color(rgb(c.border))
+                                        .flex()
+                                        .items_center()
+                                        .gap_1()
+                                        .text_color(rgb(c.warning))
+                                        .child(
+                                            div().size(px(6.0)).rounded_full().bg(rgb(c.warning)),
+                                        )
+                                        .child(format!("~{total_dirty}"))
+                                        .into_any_element()
+                                } else if repo_count > 0 {
+                                    div()
+                                        .flex_shrink_0()
+                                        .text_color(rgb(c.placeholder))
+                                        .child(repo_label)
+                                        .into_any_element()
+                                } else {
+                                    div().into_any_element()
+                                })
+                        })),
+                )
+            })
     }
 }

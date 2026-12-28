@@ -37,7 +37,7 @@ use gpui::{
     Styled, Subscription, Task, UniformListScrollHandle, Window,
 };
 use gpui_component::dock::{DockEvent, PanelId};
-use gpui_component::{h_resizable, resizable_panel};
+use gpui_component::{h_resizable, resizable_panel, v_resizable};
 use tracing::info;
 
 use crate::context_menu::{ContextMenuHost, ContextMenuOwner};
@@ -451,6 +451,72 @@ impl WorkbenchWindow {
             .clone()
             .or_else(|| rt.discovery.repos.first().map(|r| r.id.clone()))
     }
+
+    fn render_left_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let c = self.colors;
+        let ws_collapsed = self.session_state.sidebar_workspaces_collapsed;
+        let files_collapsed = self.session_state.sidebar_files_collapsed;
+        let ws_height = px(self
+            .session_state
+            .sidebar_workspaces_height
+            .unwrap_or(200.0)
+            .clamp(96.0, 480.0));
+
+        if !ws_collapsed && !files_collapsed {
+            let wb_resize = cx.entity().clone();
+            return v_resizable("workbench-sidebar-v-split")
+                .on_resize(move |state, _, cx| {
+                    if let Some(first_h) = state.read(cx).sizes().first() {
+                        let h = f32::from(*first_h).clamp(96.0, 480.0);
+                        wb_resize.update(cx, |wb, _| {
+                            wb.session_state.sidebar_workspaces_height = Some(h);
+                        });
+                    }
+                })
+                .child(
+                    resizable_panel()
+                        .size(ws_height)
+                        .size_range(px(96.0)..px(480.0))
+                        .child(
+                            div()
+                                .size_full()
+                                .border_b_1()
+                                .border_color(rgb(c.border))
+                                .overflow_hidden()
+                                .child(self.render_workspaces_section(cx)),
+                        ),
+                )
+                .child(resizable_panel().child(self.render_file_tree_sidebar(cx)))
+                .into_any_element();
+        }
+
+        let ws_header_h = px(self.appearance.scale(30.0));
+        let dir_header_h = px(self.appearance.scale(32.0));
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .child(
+                div()
+                    .w_full()
+                    .when(ws_collapsed, |d| d.h(ws_header_h).flex_shrink_0())
+                    .when(!ws_collapsed, |d| d.flex_1().min_h_0())
+                    .border_b_1()
+                    .border_color(rgb(c.border))
+                    .overflow_hidden()
+                    .child(self.render_workspaces_section(cx)),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .when(files_collapsed, |d| d.h(dir_header_h).flex_shrink_0())
+                    .when(!files_collapsed, |d| d.flex_1().min_h_0())
+                    .overflow_hidden()
+                    .child(self.render_file_tree_sidebar(cx)),
+            )
+            .into_any_element()
+    }
 }
 
 impl Render for WorkbenchWindow {
@@ -503,7 +569,6 @@ impl Render for WorkbenchWindow {
                     .w_full()
                     .flex()
                     .overflow_hidden()
-                    .child(self.render_workspace_rail(cx))
                     .child(
                         div()
                             .flex_1()
@@ -514,7 +579,7 @@ impl Render for WorkbenchWindow {
                             .child(if self.sidebar_open {
                                 let sidebar_content = match self.sidebar_mode {
                                     SidebarMode::Files => {
-                                        self.render_file_tree_sidebar(cx).into_any_element()
+                                        self.render_left_sidebar(cx).into_any_element()
                                     }
                                     SidebarMode::ContentSearch => {
                                         self.search_view.clone().into_any_element()

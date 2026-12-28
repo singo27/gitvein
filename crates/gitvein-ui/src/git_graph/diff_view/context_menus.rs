@@ -15,12 +15,14 @@ use crate::git_graph::{
 };
 use crate::i18n::strings;
 
+#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum SplitClickSide {
     Left,
     Right,
 }
 
+#[allow(dead_code)]
 pub(super) fn open_diff_row_context_menu(
     view: &mut GitGraphView,
     row_idx: usize,

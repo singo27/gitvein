@@ -472,6 +472,20 @@ impl WorkbenchWindow {
             rel_path: rel_path.clone(),
         };
         if let Some(existing_id) = self.dock.panel_id_for_revision(&key) {
+            if split_right {
+                let active_group = self
+                    .dock
+                    .resolve_active_panel(window, cx)
+                    .and_then(|aid| self.dock.panel_group_info(aid, cx))
+                    .map(|(nid, _, _)| nid);
+                let snap_group = self
+                    .dock
+                    .panel_group_info(existing_id, cx)
+                    .map(|(nid, _, _)| nid);
+                if active_group.is_some() && active_group == snap_group {
+                    self.dock.move_panel_to_other_split(existing_id, window, cx);
+                }
+            }
             self.dock.select_panel(existing_id, window, cx);
             cx.notify();
             return;

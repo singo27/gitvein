@@ -34,6 +34,7 @@ use crate::context_menu::ContextTarget;
 use crate::i18n::strings;
 use crate::theme::GitVeinColors;
 
+#[allow(dead_code)]
 fn render_highlighted_text(
     content: &SharedString,
     spans: &[(Range<usize>, &'static str)],
@@ -69,6 +70,7 @@ fn render_highlighted_text(
 
 /// Renders the right/bottom Diff pane inside the commit inspector using a virtualized
 /// `uniform_list` backed by pre-computed `HighlightedDiff` rows.
+#[allow(dead_code)]
 pub(super) fn render_diff_pane(
     view: &GitGraphView,
     active_file: Option<&FileChangeItem>,

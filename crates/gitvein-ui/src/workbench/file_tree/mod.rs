@@ -436,12 +436,17 @@ impl WorkbenchWindow {
             .active_runtime()
             .and_then(|rt| rt.roots.first())
             .map(|r| r.path.clone());
+        let collapsed = self.session_state.sidebar_files_collapsed;
+        let dir_section_title = match locale {
+            UiLocale::ZhCn => "当前目录",
+            UiLocale::EnUs => "Current Directory",
+        };
         let ws_root_label = self
             .active_runtime()
             .and_then(|rt| rt.roots.first())
-            .map(|r| format!("{}/", r.display_name))
+            .map(|r| r.display_name.clone())
             .or_else(|| self.active_ws_config().map(|w| w.name.clone()))
-            .unwrap_or_else(|| s.sidebar.explorer.to_string());
+            .unwrap_or_else(|| dir_section_title.to_string());
         let root_repo_id = self
             .active_runtime()
             .and_then(|rt| rt.discovery.root_repo_id.clone());
@@ -491,10 +496,10 @@ impl WorkbenchWindow {
             .overflow_hidden()
             .text_xs()
             .child(
-                // Tree Header (Workspace Root header right-click surface)
+                // Tree Header (Current Directory collapsible header + Workspace Root right-click surface)
                 div()
                     .id("file-tree-root-header")
-                    .h(px(self.appearance.scale(36.0)))
+                    .h(px(self.appearance.scale(32.0)))
                     .flex_shrink_0()
                     .px_2p5()
                     .bg(rgb(c.card))
@@ -529,16 +534,37 @@ impl WorkbenchWindow {
                     )
                     .child(
                         div()
+                            .id("sidebar-files-toggle")
+                            .flex_1()
+                            .min_w_0()
                             .flex()
                             .items_center()
-                            .gap_1()
-                            .min_w_0()
+                            .gap_1p5()
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.session_state.sidebar_files_collapsed =
+                                    !this.session_state.sidebar_files_collapsed;
+                                cx.notify();
+                            }))
+                            .child(
+                                div()
+                                    .w(px(10.0))
+                                    .flex_shrink_0()
+                                    .text_color(rgb(c.muted_foreground))
+                                    .child(if collapsed { "▸" } else { "▾" }),
+                            )
                             .child(
                                 div()
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
                                     .text_color(rgb(c.foreground))
+                                    .flex_shrink_0()
+                                    .child(dir_section_title),
+                            )
+                            .child(
+                                div()
+                                    .text_color(rgb(c.muted_foreground))
                                     .truncate()
-                                    .child(ws_root_label),
+                                    .child(format!("· {ws_root_label}")),
                             )
                             .when(root_repo_id.is_none() && repo_count > 0, |d| {
                                 d.child(
@@ -613,7 +639,8 @@ impl WorkbenchWindow {
                             ),
                     ),
             )
-            .child(if row_count == 0 {
+            .when(!collapsed, |this| {
+                this.child(if row_count == 0 {
                 let no_rows_root = empty_root.clone();
                 let no_rows_repo = empty_repo.clone();
                 div()
@@ -1021,6 +1048,7 @@ impl WorkbenchWindow {
                             .child(footer_repos),
                     ),
             )
+            })
     }
 }
 

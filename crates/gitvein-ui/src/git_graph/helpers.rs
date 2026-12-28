@@ -180,6 +180,20 @@ pub(super) fn short_label(hash: &str) -> String {
     }
 }
 
+pub(super) fn format_full_timestamp(ts: i64) -> String {
+    if ts <= 0 {
+        return String::new();
+    }
+    Timestamp::from_second(ts)
+        .ok()
+        .map(|t| {
+            t.to_zoned_datetime(TimeZone::system())
+                .strftime("%a %b %d %Y %H:%M:%S %Z")
+                .to_string()
+        })
+        .unwrap_or_default()
+}
+
 pub(super) fn format_timestamp(ts: i64, locale: Locale) -> String {
     if ts <= 0 {
         return String::new();

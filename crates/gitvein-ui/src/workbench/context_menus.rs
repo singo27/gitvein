@@ -1,7 +1,6 @@
 //! Unified context menu host helpers, dock tab context menus, settings path menu,
 //! and keyboard `Shift+F10` / `Menu` context menu dispatch.
 
-use gitvein_config::InspectorPos;
 use gitvein_workspace::RepoId;
 use gpui::{point, px, ClipboardItem, Context, Entity, Pixels, Point, Window};
 use gpui_component::dock::PanelId;
@@ -345,14 +344,6 @@ impl WorkbenchWindow {
         let has_all = !plan_tab_batch_close(&items, &pid, TabCloseScope::All).is_empty();
 
         let s = strings(self.appearance.locale).context_menu;
-        let current_insp_pos = match self.dock.entry(pid) {
-            Some(PanelEntry::GitGraph { view, .. }) => view.read(cx).inspector_pos(),
-            _ => self.config.ui.default_inspector_pos,
-        };
-        let insp_toggle_label = match current_insp_pos {
-            InspectorPos::Bottom => s.inspector_position_right,
-            InspectorPos::Right => s.inspector_position_bottom,
-        };
         let wb = cx.entity().clone();
         let target = ContextTarget::DockGraphTab {
             repo_id: repo_id.clone(),
@@ -419,7 +410,7 @@ impl WorkbenchWindow {
 
                 menu = menu.separator();
 
-                // 2. Refresh Commit Graph / Toggle Inspector Position
+                // 2. Refresh Commit Graph
                 let rid_refresh = repo_id.clone();
                 let wb_refresh = wb.clone();
                 menu = menu.item(PopupMenuItem::new(s.refresh_commit_graph).on_click(
@@ -431,18 +422,6 @@ impl WorkbenchWindow {
                                 gv.update(cx, |v, cx| v.refresh_graph(window, cx));
                             }
                             this.refresh_repo_summaries(vec![r], false, window, cx);
-                        });
-                    },
-                ));
-
-                let wb_insp = wb.clone();
-                menu = menu.item(PopupMenuItem::new(insp_toggle_label).on_click(
-                    move |_, _, cx| {
-                        wb_insp.update(cx, |this, cx| {
-                            if let Some(PanelEntry::GitGraph { view, .. }) = this.dock.entry(pid) {
-                                let gv = view.clone();
-                                gv.update(cx, |v, cx| v.toggle_inspector_pos(cx));
-                            }
                         });
                     },
                 ));
@@ -575,15 +554,15 @@ impl WorkbenchWindow {
                 .active_runtime()
                 .and_then(|rt| rt.discovery.root_repo_id.clone());
             let target = ContextTarget::FileTreeEmpty { root: root.clone() };
-            let sidebar_pos = point(px(self.appearance.rail_width() + 24.0), px(72.0));
+            let sidebar_pos = point(px(24.0), px(72.0));
             self.open_file_tree_root_menu(root, root_repo, target, sidebar_pos, window, cx);
             return;
         }
 
         if !self.active_workspace_id.is_empty() {
             let ws_id = self.active_workspace_id.clone();
-            let rail_pos = point(px(self.appearance.rail_width() + 8.0), px(56.0));
-            self.open_workspace_rail_item_menu(ws_id, rail_pos, window, cx);
+            let ws_pos = point(px(16.0), px(56.0));
+            self.open_workspace_rail_item_menu(ws_id, ws_pos, window, cx);
         }
     }
 

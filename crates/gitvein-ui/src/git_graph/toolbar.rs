@@ -1,6 +1,6 @@
 //! Git Graph toolbar, repository selector dropdown, and branch filter dropdown.
 
-use gitvein_config::{InspectorPos, Locale};
+use gitvein_config::Locale;
 use gpui::{
     anchored, deferred, div, point, prelude::FluentBuilder as _, px, rgb, Anchor, Context,
     InteractiveElement as _, IntoElement, MouseButton, ParentElement as _,
@@ -77,18 +77,6 @@ impl GitGraphView {
                 short_label(b)
             )),
             _ => None,
-        };
-        let pos_label = match (self.inspector_pos, is_en) {
-            (InspectorPos::Bottom, true) => "Inspector: Bottom",
-            (InspectorPos::Right, true) => "Inspector: Right",
-            (InspectorPos::Bottom, false) => "详情: 底部",
-            (InspectorPos::Right, false) => "详情: 右侧",
-        };
-        let insp_label = match (self.inspector_open, is_en) {
-            (true, true) => "Hide Inspector",
-            (false, true) => "Show Inspector",
-            (true, false) => "收起详情",
-            (false, false) => "显示详情",
         };
 
         div()
@@ -421,65 +409,11 @@ impl GitGraphView {
                                 .items_center()
                                 .cursor_pointer()
                                 .on_click(cx.listener(|this, _, window, cx| {
-                                    this.compare_hash = None;
-                                    this.compare_files = None;
-                                    if let Some(h) = this.selected_hash.clone() {
-                                        this.load_details(h, window, cx);
-                                    }
-                                    cx.notify();
+                                    this.clear_comparison(window, cx);
                                 }))
                                 .child(label),
                         )
-                    })
-                    .child(
-                        div()
-                            .id("graph-toggle-pos")
-                            .h(px(24.0))
-                            .px_2()
-                            .rounded(px(4.0))
-                            .bg(rgb(c.background))
-                            .border_1()
-                            .border_color(rgb(c.border))
-                            .text_color(rgb(c.muted_foreground))
-                            .hover(move |st| {
-                                st.text_color(rgb(c.foreground))
-                                    .border_color(rgb(c.primary))
-                            })
-                            .flex()
-                            .items_center()
-                            .cursor_pointer()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.inspector_pos = match this.inspector_pos {
-                                    InspectorPos::Bottom => InspectorPos::Right,
-                                    InspectorPos::Right => InspectorPos::Bottom,
-                                };
-                                cx.notify();
-                            }))
-                            .child(pos_label),
-                    )
-                    .child(
-                        div()
-                            .id("graph-toggle-inspector")
-                            .h(px(24.0))
-                            .px_2()
-                            .rounded(px(4.0))
-                            .bg(rgb(c.background))
-                            .border_1()
-                            .border_color(rgb(c.border))
-                            .text_color(rgb(c.muted_foreground))
-                            .hover(move |st| {
-                                st.text_color(rgb(c.foreground))
-                                    .border_color(rgb(c.primary))
-                            })
-                            .flex()
-                            .items_center()
-                            .cursor_pointer()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.inspector_open = !this.inspector_open;
-                                cx.notify();
-                            }))
-                            .child(insp_label),
-                    ),
+                    }),
             )
     }
 

@@ -8,7 +8,7 @@ use std::sync::Arc;
 use gitvein_config::Locale;
 use gitvein_git::{DiffTarget, FileChangeItem, DEFAULT_CONTEXT_LINES, UNCOMMITTED_HASH};
 use gitvein_graph::GraphLayout;
-use gpui::{Context, ScrollStrategy, Window};
+use gpui::{px, Context, ScrollStrategy, Window};
 
 use super::diff_view::HighlightedDiff;
 use super::helpers::dedupe_repo_authors;
@@ -52,21 +52,31 @@ impl GitGraphView {
                 view.history_search_loading = false;
                 match result {
                     Ok(hits) => {
-                        let first_hash = hits.first().map(|h| h.hash.clone());
                         let keep_selected = view
                             .selected_hash
                             .as_deref()
                             .is_some_and(|sel| hits.iter().any(|h| h.hash == sel));
+                        let row_h = view.appearance.graph_row_height();
+                        let hit_count = hits.len();
                         view.history_search_hits = hits;
                         view.history_search_error = None;
+                        view.history_list_state
+                            .reset_with_uniform_height(hit_count, px(row_h));
                         if !keep_selected {
-                            if let Some(h) = first_hash {
-                                view.select_commit(h, false, window, cx);
+                            view.inspector_open = false;
+                            view.selected_hash = None;
+                            view.compare_hash = None;
+                            view.compare_files = None;
+                            view.details = None;
+                        } else if view.inspector_open {
+                            if let Some(h) = view.selected_hash.clone() {
+                                view.load_details(h, window, cx);
                             }
                         }
                     }
                     Err(e) => {
                         view.history_search_hits.clear();
+                        view.history_list_state.reset(0);
                         view.history_search_error = Some(e.to_string());
                     }
                 }
@@ -201,21 +211,16 @@ impl GitGraphView {
                             (h == UNCOMMITTED_HASH && page.uncommitted.is_some())
                                 || page.commits.iter().any(|c| c.hash == h)
                         };
-                        let first_hash = if page.uncommitted.is_some() {
-                            Some(UNCOMMITTED_HASH.to_string())
-                        } else {
-                            page.commits.first().map(|c| c.hash.clone())
-                        };
                         let keep_selected = view.selected_hash.as_deref().is_some_and(hash_in_page);
                         let keep_compare =
                             keep_selected && view.compare_hash.as_deref().is_some_and(hash_in_page);
-                        let target_hash = if keep_selected {
-                            view.selected_hash.clone()
-                        } else {
-                            first_hash
-                        };
+                        let row_count = layout.rows.len();
+                        let row_h = view.appearance.graph_row_height();
                         view.page = Some(page);
                         view.layout = layout;
+                        view.list_state
+                            .reset_with_uniform_height(row_count, px(row_h));
+
                         if keep_compare {
                             // Preserve active Compare(from, to) across background refresh;
                             // only refresh if either side is Working Tree (`*`).
@@ -229,18 +234,17 @@ impl GitGraphView {
                                     view.load_compare(a, b, window, cx);
                                 }
                             }
-                        } else if keep_selected {
-                            if let Some(h) = target_hash {
+                        } else if keep_selected && view.inspector_open {
+                            if let Some(h) = view.selected_hash.clone() {
                                 if h == UNCOMMITTED_HASH || view.details.is_none() {
                                     view.load_details(h, window, cx);
                                 }
                             }
-                        } else if let Some(h) = target_hash {
-                            view.select_commit(h, false, window, cx);
-                        } else {
+                        } else if !keep_selected {
                             view.selected_hash = None;
                             view.compare_hash = None;
                             view.compare_files = None;
+                            view.inspector_open = false;
                             view.existing_disk_files.clear();
                             view.details = None;
                             view.active_diff = None;
@@ -302,8 +306,11 @@ impl GitGraphView {
                             return;
                         }
                         if !slice.commits.is_empty() {
+                            let old_count = view.layout.rows.len();
+                            let added = slice.commits.len();
                             Arc::make_mut(&mut view.layout).extend_commits(&slice.commits);
                             page.commits.extend(slice.commits);
+                            view.list_state.splice(old_count..old_count, added);
                         }
                         page.more_available = slice.more_available;
                     }
@@ -330,6 +337,8 @@ impl GitGraphView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let prev_expanded = self.expanded_preview_row_index();
+
         if shift_compare {
             if let Some(base) = self.selected_hash.clone() {
                 if base != hash {
@@ -337,6 +346,11 @@ impl GitGraphView {
                     self.inspector_open = true;
                     self.selected_file_idx = 0;
                     self.collapsed_change_dirs.clear();
+                    let next_expanded = self.expanded_preview_row_index();
+                    self.remeasure_graph_row(prev_expanded);
+                    if next_expanded != prev_expanded {
+                        self.remeasure_graph_row(next_expanded);
+                    }
                     self.load_compare(base, hash, window, cx);
                     cx.notify();
                     return;
@@ -344,28 +358,41 @@ impl GitGraphView {
             }
         }
 
+        // Clicking the already-expanded commit row toggles its inline preview closed.
+        if !shift_compare
+            && self.inspector_open
+            && self.compare_hash.is_none()
+            && self.selected_hash.as_deref() == Some(hash.as_str())
+        {
+            self.inspector_open = false;
+            self.remeasure_graph_row(prev_expanded);
+            cx.notify();
+            return;
+        }
+
         self.selected_hash = Some(hash.clone());
         self.compare_hash = None;
         self.compare_files = None;
+        self.details = None;
         self.selected_file_idx = 0;
         self.collapsed_change_dirs.clear();
         self.inspector_open = true;
+        let next_expanded = self.expanded_preview_row_index();
+        self.remeasure_graph_row(prev_expanded);
+        if next_expanded != prev_expanded {
+            self.remeasure_graph_row(next_expanded);
+        }
         self.load_details(hash, window, cx);
         cx.notify();
     }
 
     pub(super) fn scroll_to_commit_hash(&self, hash: &str) {
-        let Some(page) = &self.page else {
-            return;
-        };
-        let offset = usize::from(page.uncommitted.is_some());
-        if hash == UNCOMMITTED_HASH && page.uncommitted.is_some() {
-            self.list_scroll.scroll_to_item(0, ScrollStrategy::Center);
-            return;
-        }
-        if let Some(pos) = page.commits.iter().position(|c| c.hash == hash) {
-            self.list_scroll
-                .scroll_to_item(pos + offset, ScrollStrategy::Center);
+        if let Some(idx) = self.row_index_for_hash(hash) {
+            if self.is_history_search_active() {
+                self.history_list_state.scroll_to_reveal_item(idx);
+            } else {
+                self.list_state.scroll_to_reveal_item(idx);
+            }
         }
     }
 
@@ -404,7 +431,7 @@ impl GitGraphView {
                 return;
             }
 
-            let _ = this.update_in(cx, |view, window, cx| {
+            let _ = this.update(cx, |view, cx| {
                 match res {
                     Ok((details, existing)) => {
                         let prev_path = view
@@ -433,15 +460,6 @@ impl GitGraphView {
                         {
                             view.files_scroll
                                 .scroll_to_item(row_idx, ScrollStrategy::Nearest);
-                        }
-                        if let Some(f) = target_file {
-                            view.load_active_file_diff(f.path, Some(f.old_path), window, cx);
-                        } else {
-                            view.active_diff = None;
-                            view.highlighted_diff = None;
-                            view.hunk_row_indices.clear();
-                            view.active_hunk_index = None;
-                            view.active_diff_file = None;
                         }
                     }
                     Err(err) => {
@@ -497,7 +515,7 @@ impl GitGraphView {
                 return;
             }
 
-            let _ = this.update_in(cx, |view, window, cx| {
+            let _ = this.update(cx, |view, cx| {
                 match res {
                     Ok((files, existing)) => {
                         let prev_path = view
@@ -527,15 +545,6 @@ impl GitGraphView {
                             view.files_scroll
                                 .scroll_to_item(row_idx, ScrollStrategy::Nearest);
                         }
-                        if let Some(f) = target_file {
-                            view.load_active_file_diff(f.path, Some(f.old_path), window, cx);
-                        } else {
-                            view.active_diff = None;
-                            view.highlighted_diff = None;
-                            view.hunk_row_indices.clear();
-                            view.active_hunk_index = None;
-                            view.active_diff_file = None;
-                        }
                     }
                     Err(err) => {
                         view.compare_files = Some(Vec::new());
@@ -560,6 +569,7 @@ impl GitGraphView {
         .detach();
     }
 
+    #[allow(dead_code)]
     pub(super) fn load_active_file_diff(
         &mut self,
         file_path: String,
@@ -572,10 +582,12 @@ impl GitGraphView {
         self.spawn_file_diff_load(false, window, cx);
     }
 
+    #[allow(dead_code)]
     pub(super) fn reload_diff_with_context(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.spawn_file_diff_load(true, window, cx);
     }
 
+    #[allow(dead_code)]
     fn spawn_file_diff_load(
         &mut self,
         preserve_hunk: bool,

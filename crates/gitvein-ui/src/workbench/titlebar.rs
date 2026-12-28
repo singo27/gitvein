@@ -8,6 +8,7 @@ use gpui::{
 };
 
 use crate::i18n::{strings, UiLocale};
+use crate::settings::SettingsSection;
 use crate::theme::GitVeinColors;
 
 use super::dock_manager::PanelEntry;
@@ -242,6 +243,56 @@ impl WorkbenchWindow {
                                 this.toggle_split(window, cx);
                             }))
                             .child("◫"),
+                    )
+                    .child(div().w(px(1.0)).h(px(14.0)).mx_0p5().bg(rgb(c.border)))
+                    .child(
+                        div()
+                            .id("titlebar-toggle-theme")
+                            .size(tb_btn)
+                            .rounded(px(4.0))
+                            .text_color(rgb(c.muted_foreground))
+                            .hover(move |st| st.bg(rgb(c.card)).text_color(rgb(c.foreground)))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.toggle_theme(window, cx);
+                            }))
+                            .child("◐"),
+                    )
+                    .child(
+                        div()
+                            .id("titlebar-open-settings")
+                            .size(tb_btn)
+                            .rounded(px(4.0))
+                            .border_1()
+                            .border_color(if self.settings_modal.is_some() {
+                                rgb(c.primary)
+                            } else {
+                                gpui::transparent_black().into()
+                            })
+                            .bg(if self.settings_modal.is_some() {
+                                GitVeinColors::with_alpha(c.primary, 0.2)
+                            } else {
+                                gpui::transparent_black()
+                            })
+                            .text_color(if self.settings_modal.is_some() {
+                                rgb(c.foreground)
+                            } else {
+                                rgb(c.muted_foreground)
+                            })
+                            .hover(move |st| st.bg(rgb(c.card)).text_color(rgb(c.foreground)))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .cursor_pointer()
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_settings(SettingsSection::Appearance, window, cx);
+                            }))
+                            .child("⚙"),
                     )
                     .when_some(csd_controls, |this, controls| this.child(controls)),
             )

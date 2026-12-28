@@ -28,14 +28,13 @@ use gitvein_workspace::{DiscoveredRepo, RepoId};
 use gpui::{
     div, prelude::FluentBuilder as _, px, rgb, App, AppContext as _, ClipboardItem, Context,
     Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement,
-    KeyDownEvent, MouseButton, MouseDownEvent, ParentElement as _, Pixels, Point, Render,
-    ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled, Subscription,
-    UniformListScrollHandle, Window,
+    KeyDownEvent, ListAlignment, ListState, MouseButton, MouseDownEvent, ParentElement as _,
+    Pixels, Point, Render, ScrollStrategy, SharedString, StatefulInteractiveElement as _, Styled,
+    Subscription, UniformListScrollHandle, Window,
 };
 use gpui_component::dock::{BasePanel, Panel, PanelEvent, PanelInfo, PanelState};
 use gpui_component::input::{InputEvent, InputState};
 use gpui_component::menu::PopupMenu;
-use gpui_component::{h_resizable, resizable_panel, v_resizable};
 
 use crate::context_menu::ContextTarget;
 use crate::i18n::strings;
@@ -43,10 +42,10 @@ use crate::theme::{AppearanceSettings, GitVeinColors};
 use diff_view::HighlightedDiff;
 pub use helpers::FileCompareSides;
 use helpers::{
-    compute_nav_target_index, format_author_dropdown_label, format_timestamp,
-    resolve_file_compare_sides, resolve_open_revision, short_label, step_hunk_index,
+    compute_nav_target_index, format_author_dropdown_label, format_full_timestamp,
+    format_timestamp, resolve_file_compare_sides, resolve_open_revision, short_label,
+    step_hunk_index,
 };
-use inspector::render_inspector;
 use table::RowEntry;
 use tag_popover::TagPopoverState;
 
@@ -161,14 +160,17 @@ pub struct GitGraphView {
     pub(super) existing_disk_files: HashSet<String>,
     pub(super) selected_file_idx: usize,
     pub(super) collapsed_change_dirs: HashSet<String>,
+    pub(super) change_tree_flat: bool,
     pub(super) active_diff: Option<DiffDocument>,
     pub(super) highlighted_diff: Option<Arc<HighlightedDiff>>,
+    #[allow(dead_code)]
     pub(super) diff_loading: bool,
     pub(super) hunk_row_indices: Vec<usize>,
     pub(super) active_hunk_index: Option<usize>,
     pub(super) diff_context_lines: usize,
     pub(super) active_diff_file: Option<(String, Option<String>)>,
 
+    #[allow(dead_code)]
     pub(super) diff_mode: DiffMode,
     pub(super) inspector_pos: InspectorPos,
     inspector_open: bool,
@@ -187,7 +189,8 @@ pub struct GitGraphView {
     pub(super) context_diff_row_idx: Option<usize>,
 
     filter_input: Entity<InputState>,
-    list_scroll: UniformListScrollHandle,
+    pub(super) list_state: ListState,
+    pub(super) history_list_state: ListState,
     pub(super) diff_scroll: UniformListScrollHandle,
     pub(super) files_scroll: UniformListScrollHandle,
     focus_handle: FocusHandle,
@@ -195,6 +198,7 @@ pub struct GitGraphView {
 
     graph_gen: Arc<AtomicU64>,
     detail_gen: Arc<AtomicU64>,
+    #[allow(dead_code)]
     diff_gen: Arc<AtomicU64>,
     history_search_gen: Arc<AtomicU64>,
     authors_gen: Arc<AtomicU64>,
@@ -369,6 +373,7 @@ impl GitGraphView {
             existing_disk_files: HashSet::new(),
             selected_file_idx: 0,
             collapsed_change_dirs: HashSet::new(),
+            change_tree_flat: false,
             active_diff: None,
             highlighted_diff: None,
             diff_loading: false,
@@ -378,7 +383,7 @@ impl GitGraphView {
             active_diff_file: None,
             diff_mode: default_diff_mode,
             inspector_pos: default_inspector_pos,
-            inspector_open: true,
+            inspector_open: false,
             repo_dropdown_open: false,
             branch_dropdown_open: false,
             author_dropdown_open: false,
@@ -393,7 +398,8 @@ impl GitGraphView {
             context_highlight: None,
             context_diff_row_idx: None,
             filter_input,
-            list_scroll: UniformListScrollHandle::new(),
+            list_state: ListState::new(0, ListAlignment::Top, px(240.0)),
+            history_list_state: ListState::new(0, ListAlignment::Top, px(240.0)),
             diff_scroll: UniformListScrollHandle::new(),
             files_scroll: UniformListScrollHandle::new(),
             focus_handle: cx.focus_handle(),
@@ -467,6 +473,7 @@ impl GitGraphView {
         self.context_highlight.as_ref() == Some(target)
     }
 
+    #[allow(dead_code)]
     pub(super) fn is_diff_row_highlighted(&self, row_idx: usize, target: &ContextTarget) -> bool {
         if self.context_highlight.as_ref() != Some(target) {
             return false;
@@ -565,6 +572,7 @@ impl GitGraphView {
         cx.notify();
     }
 
+    #[allow(dead_code)]
     pub(super) fn set_diff_mode(&mut self, mode: DiffMode, cx: &mut Context<Self>) {
         if self.diff_mode != mode {
             self.diff_mode = mode;
@@ -580,6 +588,7 @@ impl GitGraphView {
         }
     }
 
+    #[allow(dead_code)]
     pub(super) fn sync_hunk_navigation(&mut self, preserve_active: bool) {
         self.hunk_row_indices = self
             .highlighted_diff
@@ -599,6 +608,7 @@ impl GitGraphView {
         }
     }
 
+    #[allow(dead_code)]
     pub(super) fn expand_diff_context(
         &mut self,
         extra_lines: usize,
@@ -609,11 +619,13 @@ impl GitGraphView {
         self.reload_diff_with_context(window, cx);
     }
 
+    #[allow(dead_code)]
     pub(super) fn expand_all_diff_context(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.diff_context_lines = usize::MAX;
         self.reload_diff_with_context(window, cx);
     }
 
+    #[allow(dead_code)]
     pub(super) fn reset_diff_context(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.diff_context_lines = DEFAULT_CONTEXT_LINES;
         self.reload_diff_with_context(window, cx);
@@ -634,7 +646,7 @@ impl GitGraphView {
         &mut self,
         file_idx: usize,
         open_compare: bool,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some(file) = self.active_files().get(file_idx).cloned() else {
@@ -644,10 +656,60 @@ impl GitGraphView {
             self.collapsed_change_dirs.remove(&dir);
         }
         self.selected_file_idx = file_idx;
-        self.load_active_file_diff(file.path.clone(), Some(file.old_path.clone()), window, cx);
         if open_compare {
             self.emit_file_compare(&file, cx);
         }
+        cx.notify();
+    }
+
+    pub(super) fn expanded_preview_hash(&self) -> Option<&str> {
+        if !self.inspector_open {
+            return None;
+        }
+        self.compare_hash
+            .as_deref()
+            .or(self.selected_hash.as_deref())
+    }
+
+    pub(super) fn row_index_for_hash(&self, hash: &str) -> Option<usize> {
+        if self.is_history_search_active() {
+            return self.history_search_hits.iter().position(|h| h.hash == hash);
+        }
+        let page = self.page.as_ref()?;
+        let offset = usize::from(page.uncommitted.is_some());
+        if hash == UNCOMMITTED_HASH && page.uncommitted.is_some() {
+            return Some(0);
+        }
+        page.commits
+            .iter()
+            .position(|c| c.hash == hash)
+            .map(|pos| pos + offset)
+    }
+
+    pub(super) fn expanded_preview_row_index(&self) -> Option<usize> {
+        let hash = self.expanded_preview_hash()?;
+        self.row_index_for_hash(hash)
+    }
+
+    pub(super) fn remeasure_graph_row(&self, idx: Option<usize>) {
+        let Some(idx) = idx else {
+            return;
+        };
+        if self.is_history_search_active() {
+            if idx < self.history_list_state.item_count() {
+                self.history_list_state.remeasure_items(idx..idx + 1);
+            }
+        } else if idx < self.list_state.item_count() {
+            self.list_state.remeasure_items(idx..idx + 1);
+        }
+    }
+
+    pub(super) fn close_inline_preview(&mut self, cx: &mut Context<Self>) {
+        let prev = self.expanded_preview_row_index();
+        self.inspector_open = false;
+        self.compare_hash = None;
+        self.compare_files = None;
+        self.remeasure_graph_row(prev);
         cx.notify();
     }
 
@@ -824,14 +886,11 @@ impl GitGraphView {
         let Some(hash) = self.row_hash_at(target_idx) else {
             return;
         };
-        let strategy = match action {
-            GraphNavAction::Up | GraphNavAction::Down => ScrollStrategy::Nearest,
-            GraphNavAction::Home
-            | GraphNavAction::End
-            | GraphNavAction::PageUp
-            | GraphNavAction::PageDown => ScrollStrategy::Center,
-        };
-        self.list_scroll.scroll_to_item(target_idx, strategy);
+        if self.is_history_search_active() {
+            self.history_list_state.scroll_to_reveal_item(target_idx);
+        } else {
+            self.list_state.scroll_to_reveal_item(target_idx);
+        }
         if self.selected_hash.as_deref() != Some(hash.as_str()) || self.compare_hash.is_some() {
             self.select_commit(hash, false, window, cx);
         }
@@ -879,8 +938,14 @@ impl GitGraphView {
     }
 
     pub(super) fn clear_comparison(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let prev = self.expanded_preview_row_index();
         self.compare_hash = None;
         self.compare_files = None;
+        let next = self.expanded_preview_row_index();
+        self.remeasure_graph_row(prev);
+        if next != prev {
+            self.remeasure_graph_row(next);
+        }
         if let Some(h) = self.selected_hash.clone() {
             self.load_details(h, window, cx);
         }
@@ -894,12 +959,27 @@ impl GitGraphView {
         cx: &mut Context<Self>,
     ) {
         self.scroll_to_commit_hash(&hash);
+        if self.selected_hash.as_deref() == Some(hash.as_str())
+            && self.inspector_open
+            && self.compare_hash.is_none()
+        {
+            return;
+        }
         self.select_commit(hash, false, window, cx);
     }
 
     pub(super) fn review_working_tree(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.selected_hash.as_deref() == Some(UNCOMMITTED_HASH)
+            && self.inspector_open
+            && self.compare_hash.is_none()
+        {
+            self.scroll_to_commit_hash(UNCOMMITTED_HASH);
+            window.focus(&self.focus_handle, cx);
+            cx.notify();
+            return;
+        }
         self.select_commit(UNCOMMITTED_HASH.to_string(), false, window, cx);
-        self.inspector_open = true;
+        self.scroll_to_commit_hash(UNCOMMITTED_HASH);
         window.focus(&self.focus_handle, cx);
         cx.notify();
     }
@@ -983,6 +1063,8 @@ impl GitGraphView {
     pub fn set_appearance(&mut self, appearance: AppearanceSettings, cx: &mut Context<Self>) {
         self.colors = appearance.colors;
         self.appearance = appearance;
+        self.list_state.remeasure();
+        self.history_list_state.remeasure();
         cx.notify();
     }
 
@@ -1057,8 +1139,11 @@ impl GitGraphView {
         });
         self.selected_hash = None;
         self.compare_hash = None;
+        self.inspector_open = false;
         self.details = None;
         self.compare_files = None;
+        self.list_state.reset(0);
+        self.history_list_state.reset(0);
         self.existing_disk_files.clear();
         self.active_diff = None;
         self.highlighted_diff = None;
@@ -1085,40 +1170,7 @@ impl GitGraphView {
 impl Render for GitGraphView {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let c = self.colors;
-        let is_right = self.inspector_pos == InspectorPos::Right;
-        let show_inspector = self.inspector_open && self.selected_hash.is_some();
-
-        let body = if show_inspector {
-            if is_right {
-                h_resizable(SharedString::from(format!(
-                    "graph-insp-h-{}",
-                    self.repo.id.0
-                )))
-                .child(resizable_panel().child(self.render_graph_table(cx)))
-                .child(
-                    resizable_panel()
-                        .size(px(480.0))
-                        .size_range(px(280.0)..px(960.0))
-                        .child(render_inspector(self, cx)),
-                )
-                .into_any_element()
-            } else {
-                v_resizable(SharedString::from(format!(
-                    "graph-insp-v-{}",
-                    self.repo.id.0
-                )))
-                .child(resizable_panel().child(self.render_graph_table(cx)))
-                .child(
-                    resizable_panel()
-                        .size(px(300.0))
-                        .size_range(px(160.0)..px(680.0))
-                        .child(render_inspector(self, cx)),
-                )
-                .into_any_element()
-            }
-        } else {
-            self.render_graph_table(cx).into_any_element()
-        };
+        let body = self.render_graph_table(cx);
 
         div()
             .id("git-graph-view-root")
@@ -1133,6 +1185,10 @@ impl Render for GitGraphView {
             .capture_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
                 if ev.keystroke.key == "escape" {
                     if this.dismiss_popups(cx) {
+                        cx.stop_propagation();
+                        window.prevent_default();
+                    } else if this.inspector_open {
+                        this.close_inline_preview(cx);
                         cx.stop_propagation();
                         window.prevent_default();
                     } else if this.history_search_mode {

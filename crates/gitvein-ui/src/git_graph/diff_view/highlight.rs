@@ -61,6 +61,7 @@ pub enum FlatDiffRow {
 
 /// Formats a unified diff line (`+`/`-`/` ` + `content`) and strips its single leading
 /// diff marker via [`strip_diff_line_prefix`], preserving all real code indentation verbatim.
+#[allow(dead_code)]
 pub(super) fn extract_diff_code_line(kind: DiffLineKind, content: &str) -> String {
     let prefix = match kind {
         DiffLineKind::Context => ' ',

@@ -450,6 +450,73 @@ pub fn render_graph_cell(
     .flex_shrink_0()
 }
 
+/// Renders continuous vertical graph pass-through rails spanning the height of an expanded
+/// inline commit preview drawer beneath `row_index`, seamlessly connecting `row_index`'s
+/// outgoing edges to `row_index + 1`.
+pub fn render_graph_passthrough_cell(
+    layout: Arc<GraphLayout>,
+    row_index: usize,
+    width: f32,
+    ui_scale: f32,
+    colors: GitVeinColors,
+) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |bounds, _, window, _cx| {
+            let Some(row) = layout.rows.get(row_index) else {
+                return;
+            };
+            let palette = colors.graph_colors;
+            let stroke = LaneStroke::new(window.scale_factor(), ui_scale);
+            let top = stroke.snap(bounds.top());
+            let bottom = stroke.snap(bounds.bottom());
+
+            let lane_spacing = LANE_SPACING * ui_scale;
+            let lane_inset = LANE_INSET * ui_scale;
+            let natural_span =
+                ((layout.max_lanes.saturating_sub(1)) as f32 * lane_spacing).max(1.0);
+            let avail_span = (width - lane_inset * 2.0 - 8.0 * ui_scale).max(1.0);
+            let spacing = px(lane_spacing * (avail_span / natural_span).min(1.0));
+            let at =
+                |lane: usize| stroke.center(bounds.left() + px(lane_inset) + spacing * lane as f32);
+
+            let mut painted_lanes = HashSet::<usize>::new();
+
+            // 1. Existing pass-through lanes that continue past this row
+            for &(lane, idx) in &row.through_lanes {
+                if painted_lanes.insert(lane) {
+                    stroke.paint_vertical(
+                        window,
+                        at(lane),
+                        top,
+                        bottom,
+                        palette[idx % palette.len()],
+                    );
+                }
+            }
+
+            // 2. Outgoing edges leaving the bottom of `row_index` at `edge.to_lane`
+            for edge in &row.parent_edges {
+                if painted_lanes.insert(edge.to_lane) {
+                    let color = if edge.dashed {
+                        colors.warning
+                    } else {
+                        palette[edge.color_idx % palette.len()]
+                    };
+                    if edge.dashed {
+                        stroke.paint_dashed_vertical(window, at(edge.to_lane), top, bottom, color);
+                    } else {
+                        stroke.paint_vertical(window, at(edge.to_lane), top, bottom, color);
+                    }
+                }
+            }
+        },
+    )
+    .w(px(width))
+    .h_full()
+    .flex_shrink_0()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

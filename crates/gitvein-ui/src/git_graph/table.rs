@@ -5,12 +5,13 @@ use std::sync::Arc;
 use gitvein_config::Locale;
 use gitvein_git::{CommitRow, RefBadgeKind, UNCOMMITTED_HASH};
 use gpui::{
-    div, prelude::FluentBuilder as _, px, rems, rgb, uniform_list, Context, Entity,
+    div, list, prelude::FluentBuilder as _, px, rems, rgb, Context, Entity,
     InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent,
     ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled,
 };
 
 use super::graph_canvas::{graph_column_width_scaled, render_graph_cell};
+use super::inspector::render_inline_preview;
 use super::{format_timestamp, GitGraphView};
 use crate::context_menu::ContextTarget;
 use crate::i18n::strings;
@@ -185,111 +186,115 @@ impl GitGraphView {
                         .flex()
                         .flex_col()
                         .child(
-                            uniform_list(
-                                "git-history-search-rows",
-                                row_count,
-                                move |range, _window, cx| {
-                                    let view = entity.read(cx);
-                                    let c = view.colors;
-                                    let locale = view.appearance.locale;
-                                    let row_h = view.appearance.graph_row_height();
-                                    let date_w = view.appearance.scale(96.0);
-                                    let author_w = view.appearance.scale(86.0);
-                                    let sha_w = view.appearance.scale(64.0);
-                                    let sel_hash = view.selected_hash.as_deref();
-                                    let cmp_hash = view.compare_hash.as_deref();
+                            list(self.history_list_state.clone(), move |idx, _window, cx| {
+                                let view = entity.read(cx);
+                                let c = view.colors;
+                                let locale = view.appearance.locale;
+                                let row_h = view.appearance.graph_row_height();
+                                let date_w = view.appearance.scale(96.0);
+                                let author_w = view.appearance.scale(86.0);
+                                let sha_w = view.appearance.scale(64.0);
+                                let sel_hash = view.selected_hash.as_deref();
+                                let cmp_hash = view.compare_hash.as_deref();
+                                let expanded_hash = view.expanded_preview_hash();
 
-                                    range
-                                        .map(|idx| {
-                                            let Some(hit) = view.history_search_hits.get(idx)
-                                            else {
-                                                return div().h(px(row_h)).into_any_element();
-                                            };
-                                            let is_sel = sel_hash == Some(hit.hash.as_str());
-                                            let is_cmp = cmp_hash == Some(hit.hash.as_str());
-                                            let row_bg = if is_sel {
-                                                GitVeinColors::with_alpha(c.primary, 0.16)
-                                            } else if is_cmp {
-                                                GitVeinColors::with_alpha(c.warning, 0.18)
-                                            } else {
-                                                gpui::transparent_black()
-                                            };
-                                            let ent_click = entity.clone();
-                                            let click_hash = hit.hash.clone();
-                                            let date_str = format_timestamp(hit.timestamp, locale);
+                                let Some(hit) = view.history_search_hits.get(idx) else {
+                                    return div().h(px(row_h)).into_any_element();
+                                };
+                                let is_sel = sel_hash == Some(hit.hash.as_str());
+                                let is_cmp = cmp_hash == Some(hit.hash.as_str());
+                                let is_expanded = expanded_hash == Some(hit.hash.as_str());
+                                let row_bg = if is_sel {
+                                    GitVeinColors::with_alpha(c.primary, 0.16)
+                                } else if is_cmp {
+                                    GitVeinColors::with_alpha(c.warning, 0.18)
+                                } else {
+                                    gpui::transparent_black()
+                                };
+                                let ent_click = entity.clone();
+                                let click_hash = hit.hash.clone();
+                                let date_str = format_timestamp(hit.timestamp, locale);
 
-                                            div()
-                                                .id(("history-hit-row", idx))
-                                                .h(px(row_h))
-                                                .w_full()
-                                                .px_2()
-                                                .flex()
-                                                .items_center()
-                                                .bg(row_bg)
-                                                .border_b_1()
-                                                .border_color(GitVeinColors::with_alpha(
-                                                    c.border, 0.35,
-                                                ))
-                                                .hover(move |st| {
-                                                    if !is_sel && !is_cmp {
-                                                        st.bg(GitVeinColors::with_alpha(
-                                                            c.foreground,
-                                                            0.05,
-                                                        ))
-                                                    } else {
-                                                        st
-                                                    }
-                                                })
-                                                .text_xs()
-                                                .cursor_pointer()
-                                                .on_click(move |ev, window, cx| {
-                                                    let shift = ev.modifiers().shift;
-                                                    let h = click_hash.clone();
-                                                    ent_click.update(cx, |this, cx| {
-                                                        window.focus(&this.table_focus_handle, cx);
-                                                        this.select_commit(h, shift, window, cx);
-                                                    });
-                                                })
-                                                .child(
-                                                    div()
-                                                        .flex_1()
-                                                        .min_w_0()
-                                                        .px_2()
-                                                        .truncate()
-                                                        .text_size(rems(0.8125))
-                                                        .text_color(rgb(c.foreground))
-                                                        .child(hit.subject.clone()),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .w(px(date_w))
-                                                        .flex_shrink_0()
-                                                        .truncate()
-                                                        .text_color(rgb(c.muted_foreground))
-                                                        .child(date_str),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .w(px(author_w))
-                                                        .flex_shrink_0()
-                                                        .truncate()
-                                                        .text_color(rgb(c.muted_foreground))
-                                                        .child(hit.author.clone()),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .w(px(sha_w))
-                                                        .flex_shrink_0()
-                                                        .text_right()
-                                                        .text_color(rgb(c.muted_foreground))
-                                                        .child(hit.short_hash.clone()),
-                                                )
-                                                .into_any_element()
-                                        })
-                                        .collect()
-                                },
-                            )
-                            .track_scroll(&self.list_scroll)
+                                let row_el = div()
+                                    .id(("history-hit-row", idx))
+                                    .h(px(row_h))
+                                    .w_full()
+                                    .px_2()
+                                    .flex()
+                                    .items_center()
+                                    .bg(row_bg)
+                                    .border_b_1()
+                                    .border_color(GitVeinColors::with_alpha(c.border, 0.35))
+                                    .hover(move |st| {
+                                        if !is_sel && !is_cmp {
+                                            st.bg(GitVeinColors::with_alpha(c.foreground, 0.05))
+                                        } else {
+                                            st
+                                        }
+                                    })
+                                    .text_xs()
+                                    .cursor_pointer()
+                                    .on_click(move |ev, window, cx| {
+                                        let shift = ev.modifiers().shift;
+                                        let h = click_hash.clone();
+                                        ent_click.update(cx, |this, cx| {
+                                            window.focus(&this.table_focus_handle, cx);
+                                            this.select_commit(h, shift, window, cx);
+                                        });
+                                    })
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .px_2()
+                                            .truncate()
+                                            .text_size(rems(0.8125))
+                                            .text_color(rgb(c.foreground))
+                                            .child(hit.subject.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .w(px(date_w))
+                                            .flex_shrink_0()
+                                            .truncate()
+                                            .text_color(rgb(c.muted_foreground))
+                                            .child(date_str),
+                                    )
+                                    .child(
+                                        div()
+                                            .w(px(author_w))
+                                            .flex_shrink_0()
+                                            .truncate()
+                                            .text_color(rgb(c.muted_foreground))
+                                            .child(hit.author.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .w(px(sha_w))
+                                            .flex_shrink_0()
+                                            .text_right()
+                                            .text_color(rgb(c.muted_foreground))
+                                            .child(hit.short_hash.clone()),
+                                    );
+
+                                if is_expanded {
+                                    div()
+                                        .w_full()
+                                        .flex()
+                                        .flex_col()
+                                        .child(row_el)
+                                        .child(render_inline_preview(
+                                            entity.clone(),
+                                            idx,
+                                            true,
+                                            0.0,
+                                            cx,
+                                        ))
+                                        .into_any_element()
+                                } else {
+                                    row_el.into_any_element()
+                                }
+                            })
                             .flex_1()
                             .min_h_0(),
                         )
@@ -332,7 +337,7 @@ impl GitGraphView {
                     .flex()
                     .flex_col()
                     .child(
-                        uniform_list("git-graph-rows", row_count, move |range, _window, cx| {
+                        list(self.list_state.clone(), move |idx, _window, cx| {
                             let view = entity.read(cx);
                             let c = view.colors;
                             let locale = view.appearance.locale;
@@ -350,197 +355,206 @@ impl GitGraphView {
                             let show_remotes = view.query.show_remote_branches;
                             let sel_hash = view.selected_hash.as_deref();
                             let cmp_hash = view.compare_hash.as_deref();
+                            let expanded_hash = view.expanded_preview_hash();
 
-                            range
-                                .map(|idx| {
-                                    let Some(entry) = view.row_commit_at(idx) else {
-                                        return div().h(px(row_h)).into_any_element();
-                                    };
-                                    let (
-                                        hash_owned,
-                                        subject,
-                                        date_str,
-                                        author,
-                                        short,
-                                        is_uncommitted,
-                                        refs,
-                                    ) = match entry {
-                                        RowEntry::Uncommitted(cnt) => (
-                                            UNCOMMITTED_HASH.to_string(),
-                                            format!("{} ({cnt})", s.git_graph.uncommitted_changes),
-                                            if is_en { "Worktree" } else { "工作区" }.to_string(),
-                                            "Working Tree".to_string(),
-                                            "WORK".to_string(),
-                                            true,
-                                            Vec::new(),
-                                        ),
-                                        RowEntry::Commit(cm) => (
-                                            cm.hash.clone(),
-                                            cm.subject.clone(),
-                                            format_timestamp(cm.timestamp, locale),
-                                            cm.author.clone(),
-                                            cm.short_hash.clone(),
-                                            false,
-                                            cm.refs
-                                                .iter()
-                                                .filter(|r| {
-                                                    show_remotes
-                                                        || r.kind != RefBadgeKind::RemoteBranch
-                                                })
-                                                .cloned()
-                                                .collect(),
-                                        ),
-                                    };
-                                    let is_sel = sel_hash == Some(hash_owned.as_str());
-                                    let is_cmp = cmp_hash == Some(hash_owned.as_str());
-                                    let ctx_target = if is_uncommitted {
-                                        ContextTarget::GitGraphUncommitted {
-                                            repo_id: view.repo.id.clone(),
-                                        }
-                                    } else {
-                                        ContextTarget::GitGraphCommit {
-                                            repo_id: view.repo.id.clone(),
-                                            commit_hash: hash_owned.clone(),
-                                        }
-                                    };
-                                    let is_ctx = view.is_context_highlighted(&ctx_target);
-                                    let row_bg = if is_sel {
-                                        GitVeinColors::with_alpha(c.primary, 0.16)
-                                    } else if is_cmp {
-                                        GitVeinColors::with_alpha(c.warning, 0.18)
-                                    } else if is_ctx {
-                                        GitVeinColors::with_alpha(c.primary, 0.08)
-                                    } else {
-                                        gpui::transparent_black()
-                                    };
-                                    let ent_click = entity.clone();
-                                    let ent_ctx = entity.clone();
-                                    let click_hash = hash_owned.clone();
+                            let Some(entry) = view.row_commit_at(idx) else {
+                                return div().h(px(row_h)).into_any_element();
+                            };
+                            let (
+                                hash_owned,
+                                subject,
+                                date_str,
+                                author,
+                                short,
+                                is_uncommitted,
+                                refs,
+                            ) = match entry {
+                                RowEntry::Uncommitted(cnt) => (
+                                    UNCOMMITTED_HASH.to_string(),
+                                    format!("{} ({cnt})", s.git_graph.uncommitted_changes),
+                                    if is_en { "Worktree" } else { "工作区" }.to_string(),
+                                    "Working Tree".to_string(),
+                                    "WORK".to_string(),
+                                    true,
+                                    Vec::new(),
+                                ),
+                                RowEntry::Commit(cm) => (
+                                    cm.hash.clone(),
+                                    cm.subject.clone(),
+                                    format_timestamp(cm.timestamp, locale),
+                                    cm.author.clone(),
+                                    cm.short_hash.clone(),
+                                    false,
+                                    cm.refs
+                                        .iter()
+                                        .filter(|r| {
+                                            show_remotes || r.kind != RefBadgeKind::RemoteBranch
+                                        })
+                                        .cloned()
+                                        .collect(),
+                                ),
+                            };
+                            let is_sel = sel_hash == Some(hash_owned.as_str());
+                            let is_cmp = cmp_hash == Some(hash_owned.as_str());
+                            let is_expanded = expanded_hash == Some(hash_owned.as_str());
+                            let ctx_target = if is_uncommitted {
+                                ContextTarget::GitGraphUncommitted {
+                                    repo_id: view.repo.id.clone(),
+                                }
+                            } else {
+                                ContextTarget::GitGraphCommit {
+                                    repo_id: view.repo.id.clone(),
+                                    commit_hash: hash_owned.clone(),
+                                }
+                            };
+                            let is_ctx = view.is_context_highlighted(&ctx_target);
+                            let row_bg = if is_sel {
+                                GitVeinColors::with_alpha(c.primary, 0.16)
+                            } else if is_cmp {
+                                GitVeinColors::with_alpha(c.warning, 0.18)
+                            } else if is_ctx {
+                                GitVeinColors::with_alpha(c.primary, 0.08)
+                            } else {
+                                gpui::transparent_black()
+                            };
+                            let ent_click = entity.clone();
+                            let ent_ctx = entity.clone();
+                            let click_hash = hash_owned.clone();
 
+                            let row_el = div()
+                                .id(("commit-row", idx))
+                                .h(px(row_h))
+                                .w_full()
+                                .px_2()
+                                .flex()
+                                .items_center()
+                                .bg(row_bg)
+                                .when(is_ctx, |d| {
+                                    d.border_1()
+                                        .border_color(GitVeinColors::with_alpha(c.primary, 0.55))
+                                })
+                                .when(!is_ctx, |d| {
+                                    d.border_b_1()
+                                        .border_color(GitVeinColors::with_alpha(c.border, 0.35))
+                                })
+                                .hover(move |st| {
+                                    if !is_sel && !is_cmp && !is_ctx {
+                                        st.bg(GitVeinColors::with_alpha(c.foreground, 0.05))
+                                    } else {
+                                        st
+                                    }
+                                })
+                                .text_xs()
+                                .cursor_pointer()
+                                .on_mouse_down(
+                                    MouseButton::Right,
+                                    move |ev: &MouseDownEvent, window, cx| {
+                                        cx.stop_propagation();
+                                        let pos = ev.position;
+                                        ent_ctx.update(cx, |this, cx| {
+                                            this.open_graph_row_context_menu(idx, pos, window, cx);
+                                        });
+                                    },
+                                )
+                                .on_click(move |ev, window, cx| {
+                                    let shift = ev.modifiers().shift;
+                                    let h = click_hash.clone();
+                                    ent_click.update(cx, |this, cx| {
+                                        window.focus(&this.table_focus_handle, cx);
+                                        this.select_commit(h, shift, window, cx);
+                                    });
+                                })
+                                .when(!compact, |this| {
+                                    this.child(render_graph_cell(
+                                        Arc::clone(&layout),
+                                        idx,
+                                        gw,
+                                        ui_scale,
+                                        c,
+                                    ))
+                                })
+                                .child(
                                     div()
-                                        .id(("commit-row", idx))
-                                        .h(px(row_h))
-                                        .w_full()
+                                        .flex_1()
+                                        .min_w_0()
                                         .px_2()
                                         .flex()
                                         .items_center()
-                                        .bg(row_bg)
-                                        .when(is_ctx, |d| {
-                                            d.border_1().border_color(GitVeinColors::with_alpha(
-                                                c.primary, 0.55,
-                                            ))
-                                        })
-                                        .when(!is_ctx, |d| {
-                                            d.border_b_1().border_color(GitVeinColors::with_alpha(
-                                                c.border, 0.35,
-                                            ))
-                                        })
-                                        .hover(move |st| {
-                                            if !is_sel && !is_cmp && !is_ctx {
-                                                st.bg(GitVeinColors::with_alpha(c.foreground, 0.05))
-                                            } else {
-                                                st
-                                            }
-                                        })
-                                        .text_xs()
-                                        .cursor_pointer()
-                                        .on_mouse_down(
-                                            MouseButton::Right,
-                                            move |ev: &MouseDownEvent, window, cx| {
-                                                cx.stop_propagation();
-                                                let pos = ev.position;
-                                                ent_ctx.update(cx, |this, cx| {
-                                                    this.open_graph_row_context_menu(
-                                                        idx, pos, window, cx,
-                                                    );
-                                                });
+                                        .gap_1()
+                                        .overflow_hidden()
+                                        .children(refs.into_iter().enumerate().map(
+                                            |(badge_idx, badge)| {
+                                                render_ref_badge(
+                                                    &badge.name,
+                                                    badge.kind,
+                                                    idx,
+                                                    badge_idx,
+                                                    badge_h,
+                                                    c,
+                                                    entity.clone(),
+                                                )
                                             },
-                                        )
-                                        .on_click(move |ev, window, cx| {
-                                            let shift = ev.modifiers().shift;
-                                            let h = click_hash.clone();
-                                            ent_click.update(cx, |this, cx| {
-                                                window.focus(&this.table_focus_handle, cx);
-                                                this.select_commit(h, shift, window, cx);
-                                            });
-                                        })
-                                        .when(!compact, |this| {
-                                            this.child(render_graph_cell(
-                                                Arc::clone(&layout),
-                                                idx,
-                                                gw,
-                                                ui_scale,
-                                                c,
-                                            ))
-                                        })
+                                        ))
                                         .child(
                                             div()
                                                 .flex_1()
                                                 .min_w_0()
-                                                .px_2()
-                                                .flex()
-                                                .items_center()
-                                                .gap_1()
-                                                .overflow_hidden()
-                                                .children(refs.into_iter().enumerate().map(
-                                                    |(badge_idx, badge)| {
-                                                        render_ref_badge(
-                                                            &badge.name,
-                                                            badge.kind,
-                                                            idx,
-                                                            badge_idx,
-                                                            badge_h,
-                                                            c,
-                                                            entity.clone(),
-                                                        )
-                                                    },
-                                                ))
-                                                .child(
-                                                    div()
-                                                        .flex_1()
-                                                        .min_w_0()
-                                                        .truncate()
-                                                        .text_size(rems(0.8125))
-                                                        .text_color(if is_uncommitted {
-                                                            rgb(c.warning)
-                                                        } else {
-                                                            rgb(c.foreground)
-                                                        })
-                                                        .when(is_uncommitted, |d| {
-                                                            d.font_weight(gpui::FontWeight::MEDIUM)
-                                                        })
-                                                        .child(subject),
-                                                ),
-                                        )
-                                        .child(
-                                            div()
-                                                .w(px(date_w))
-                                                .flex_shrink_0()
                                                 .truncate()
-                                                .text_color(rgb(c.muted_foreground))
-                                                .child(date_str),
-                                        )
-                                        .child(
-                                            div()
-                                                .w(px(author_w))
-                                                .flex_shrink_0()
-                                                .truncate()
-                                                .text_color(rgb(c.muted_foreground))
-                                                .child(author),
-                                        )
-                                        .child(
-                                            div()
-                                                .w(px(sha_w))
-                                                .flex_shrink_0()
-                                                .text_right()
-                                                .text_color(rgb(c.muted_foreground))
-                                                .child(short),
-                                        )
-                                        .into_any_element()
-                                })
-                                .collect()
+                                                .text_size(rems(0.8125))
+                                                .text_color(if is_uncommitted {
+                                                    rgb(c.warning)
+                                                } else {
+                                                    rgb(c.foreground)
+                                                })
+                                                .when(is_uncommitted, |d| {
+                                                    d.font_weight(gpui::FontWeight::MEDIUM)
+                                                })
+                                                .child(subject),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .w(px(date_w))
+                                        .flex_shrink_0()
+                                        .truncate()
+                                        .text_color(rgb(c.muted_foreground))
+                                        .child(date_str),
+                                )
+                                .child(
+                                    div()
+                                        .w(px(author_w))
+                                        .flex_shrink_0()
+                                        .truncate()
+                                        .text_color(rgb(c.muted_foreground))
+                                        .child(author),
+                                )
+                                .child(
+                                    div()
+                                        .w(px(sha_w))
+                                        .flex_shrink_0()
+                                        .text_right()
+                                        .text_color(rgb(c.muted_foreground))
+                                        .child(short),
+                                );
+
+                            if is_expanded {
+                                div()
+                                    .w_full()
+                                    .flex()
+                                    .flex_col()
+                                    .child(row_el)
+                                    .child(render_inline_preview(
+                                        entity.clone(),
+                                        idx,
+                                        compact,
+                                        gw,
+                                        cx,
+                                    ))
+                                    .into_any_element()
+                            } else {
+                                row_el.into_any_element()
+                            }
                         })
-                        .track_scroll(&self.list_scroll)
                         .flex_1()
                         .min_h_0(),
                     )

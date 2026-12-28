@@ -867,6 +867,9 @@ pub struct AppSessionState {
     pub active_workspace_id: Option<String>,
     pub sidebar_open: bool,
     pub sidebar_width: Option<f32>,
+    pub sidebar_workspaces_height: Option<f32>,
+    pub sidebar_workspaces_collapsed: bool,
+    pub sidebar_files_collapsed: bool,
     pub workspace_states: BTreeMap<String, WorkspaceSessionState>,
 }
 
@@ -878,6 +881,9 @@ impl Default for AppSessionState {
             active_workspace_id: None,
             sidebar_open: true,
             sidebar_width: None,
+            sidebar_workspaces_height: None,
+            sidebar_workspaces_collapsed: false,
+            sidebar_files_collapsed: false,
             workspace_states: BTreeMap::new(),
         }
     }
