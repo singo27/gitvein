@@ -41,6 +41,7 @@ impl GitGraphView {
         div()
             .id("git-graph-table")
             .track_focus(&self.table_focus_handle)
+            .size_full()
             .flex_1()
             .min_w_0()
             .min_h_0()
@@ -183,6 +184,7 @@ impl GitGraphView {
                     div()
                         .flex_1()
                         .min_h_0()
+                        .w_full()
                         .flex()
                         .flex_col()
                         .child(
@@ -296,7 +298,8 @@ impl GitGraphView {
                                 }
                             })
                             .flex_1()
-                            .min_h_0(),
+                            .min_h_0()
+                            .w_full(),
                         )
                         .into_any_element()
                 }
@@ -334,6 +337,7 @@ impl GitGraphView {
                 div()
                     .flex_1()
                     .min_h_0()
+                    .w_full()
                     .flex()
                     .flex_col()
                     .child(
@@ -556,7 +560,8 @@ impl GitGraphView {
                             }
                         })
                         .flex_1()
-                        .min_h_0(),
+                        .min_h_0()
+                        .w_full(),
                     )
                     .when(more_available, |this| {
                         let page_size = self.page_size;

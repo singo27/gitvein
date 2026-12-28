@@ -1214,6 +1214,8 @@ impl Render for GitGraphView {
                     .flex_1()
                     .min_h_0()
                     .w_full()
+                    .flex()
+                    .flex_col()
                     .overflow_hidden()
                     .child(body),
             )
