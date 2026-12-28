@@ -18,7 +18,9 @@ no-default-features = false
 # noisy CI breakage while keeping direct workspace dependencies audited.
 yanked = "warn"
 unmaintained = "workspace"
-ignore = []
+ignore = [
+    { id = "RUSTSEC-2026-0724", reason = "zbus 6.x is upgraded to >=6.9.0; zbus 5.x is transitively pinned by gpui_platform_linux 0.3.0 (accesskit_unix/ashpd/atspi ^5.x) with no 5.x upstream patch yet" },
+]
 
 [licenses]
 # GitVein is dual-licensed under Apache-2.0 OR MIT.
