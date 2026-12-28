@@ -229,6 +229,9 @@ impl WorkbenchWindow {
                 self.sidebar_open = !self.sidebar_open;
                 cx.notify();
             }
+            CommandId::ToggleWorkspacePanel => {
+                self.toggle_workspace_panel_pos(window, cx);
+            }
             CommandId::CloseActiveTab => self.request_close_active_tab(window, cx),
             CommandId::OpenSettings => {
                 self.open_settings(SettingsSection::Appearance, window, cx);

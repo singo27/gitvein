@@ -47,6 +47,7 @@ pub struct UiConfig {
     pub density: UiDensity,
     pub default_diff_mode: DiffMode,
     pub default_inspector_pos: InspectorPos,
+    pub workspace_panel_pos: WorkspacePanelPos,
     pub sidebar_width: f32,
 }
 ```

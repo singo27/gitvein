@@ -75,7 +75,7 @@ use gitvein_ui::workbench::{
 #[test]
 fn command_palette_registry_has_complete_bilingual_metadata_and_platform_shortcuts() {
     assert_eq!(CommandId::ALL.len(), CommandId::REGISTRY.len());
-    assert_eq!(CommandId::ALL.len(), 22);
+    assert_eq!(CommandId::ALL.len(), 23);
 
     let mut seen = HashSet::new();
     for (idx, &cmd) in CommandId::ALL.iter().enumerate() {
@@ -164,6 +164,7 @@ fn command_palette_context_flags_gate_every_contextual_command() {
     for global in [
         CommandId::ToggleSplitPane,
         CommandId::ToggleSidebar,
+        CommandId::ToggleWorkspacePanel,
         CommandId::OpenSettings,
         CommandId::ThemeDark,
         CommandId::ThemeLight,

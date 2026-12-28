@@ -234,6 +234,17 @@ pub enum InspectorPos {
     Right,
 }
 
+/// Where the workspace list docks in the workbench chrome.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkspacePanelPos {
+    /// Stacked above the file tree in the left sidebar.
+    Top,
+    /// Dedicated right sidebar, leaving the file tree full-height on the left.
+    #[default]
+    Right,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
@@ -376,6 +387,7 @@ pub struct UiConfig {
     pub density: UiDensity,
     pub default_diff_mode: DiffMode,
     pub default_inspector_pos: InspectorPos,
+    pub workspace_panel_pos: WorkspacePanelPos,
     pub sidebar_width: f32,
 }
 
@@ -392,6 +404,7 @@ impl Default for UiConfig {
             density: UiDensity::Comfortable,
             default_diff_mode: DiffMode::SideBySide,
             default_inspector_pos: InspectorPos::Bottom,
+            workspace_panel_pos: WorkspacePanelPos::Right,
             sidebar_width: 280.0,
         }
     }
@@ -868,6 +881,7 @@ pub struct AppSessionState {
     pub sidebar_open: bool,
     pub sidebar_width: Option<f32>,
     pub sidebar_workspaces_height: Option<f32>,
+    pub sidebar_workspaces_width: Option<f32>,
     pub sidebar_workspaces_collapsed: bool,
     pub sidebar_files_collapsed: bool,
     pub workspace_states: BTreeMap<String, WorkspaceSessionState>,
@@ -882,6 +896,7 @@ impl Default for AppSessionState {
             sidebar_open: true,
             sidebar_width: None,
             sidebar_workspaces_height: None,
+            sidebar_workspaces_width: None,
             sidebar_workspaces_collapsed: false,
             sidebar_files_collapsed: false,
             workspace_states: BTreeMap::new(),
@@ -1322,6 +1337,7 @@ font_family = "   "
         assert_eq!(cfg.ui.ui_scale, DEFAULT_UI_SCALE);
         assert_eq!(cfg.ui.density, UiDensity::Comfortable);
         assert_eq!(cfg.ui.ui_font_family, None);
+        assert_eq!(cfg.ui.workspace_panel_pos, WorkspacePanelPos::Right);
 
         cfg.ui.ui_scale = 2.75;
         cfg.discovery.max_depth = 0;
@@ -1410,6 +1426,39 @@ font_family = "   "
         assert_eq!(reloaded.workspaces.len(), 1);
         assert_eq!(reloaded.workspaces[0].id, "saved-ws");
         assert!(!reloaded.workspaces[0].ephemeral);
+    }
+
+    #[test]
+    fn workspace_panel_pos_parses_and_roundtrips() {
+        let top: AppConfig = toml::from_str(
+            r#"
+version = 1
+[ui]
+workspace_panel_pos = "top"
+"#,
+        )
+        .unwrap();
+        assert_eq!(top.ui.workspace_panel_pos, WorkspacePanelPos::Top);
+
+        let right: AppConfig = toml::from_str(
+            r#"
+version = 1
+[ui]
+workspace_panel_pos = "right"
+"#,
+        )
+        .unwrap();
+        assert_eq!(right.ui.workspace_panel_pos, WorkspacePanelPos::Right);
+
+        let dir = tempdir().unwrap();
+        let cfg_path = dir.path().join("ws-panel.toml");
+        let mut cfg = top;
+        cfg.ui.workspace_panel_pos = WorkspacePanelPos::Top;
+        save_config(&cfg_path, &cfg).unwrap();
+        let raw = fs::read_to_string(&cfg_path).unwrap();
+        assert!(raw.contains("workspace_panel_pos = \"top\""));
+        let reloaded = load_config(&cfg_path).unwrap();
+        assert_eq!(reloaded.ui.workspace_panel_pos, WorkspacePanelPos::Top);
     }
 
     #[test]

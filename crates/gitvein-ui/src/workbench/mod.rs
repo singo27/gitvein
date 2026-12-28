@@ -24,7 +24,9 @@ use std::path::PathBuf;
 use std::sync::atomic::AtomicU64;
 use std::sync::Arc;
 
-use gitvein_config::{AppConfig, AppSessionState, ResolvedRoot, ThemeMode, WorkspaceConfig};
+use gitvein_config::{
+    AppConfig, AppSessionState, ResolvedRoot, ThemeMode, WorkspaceConfig, WorkspacePanelPos,
+};
 use gitvein_git::{GitService, RepoSummary};
 use gitvein_search::IndexedFile;
 use gitvein_workspace::{
@@ -32,9 +34,9 @@ use gitvein_workspace::{
     WorkspaceWatcher,
 };
 use gpui::{
-    div, prelude::FluentBuilder as _, px, rgb, App, AppContext as _, Context, Entity, FocusHandle,
-    Focusable, InteractiveElement as _, IntoElement, MouseMoveEvent, ParentElement as _, Render,
-    Styled, Subscription, Task, UniformListScrollHandle, Window,
+    div, prelude::FluentBuilder as _, px, rgb, AnyElement, App, AppContext as _, Context, Entity,
+    FocusHandle, Focusable, InteractiveElement as _, IntoElement, MouseMoveEvent,
+    ParentElement as _, Render, Styled, Subscription, Task, UniformListScrollHandle, Window,
 };
 use gpui_component::dock::{DockEvent, PanelId};
 use gpui_component::{h_resizable, resizable_panel, v_resizable};
@@ -452,6 +454,101 @@ impl WorkbenchWindow {
             .or_else(|| rt.discovery.repos.first().map(|r| r.id.clone()))
     }
 
+    fn workspace_panel_on_right(&self) -> bool {
+        self.config.ui.workspace_panel_pos == WorkspacePanelPos::Right
+    }
+
+    fn wrap_side_panel(&self, child: impl IntoElement, leading: bool) -> impl IntoElement {
+        let c = self.colors;
+        div()
+            .size_full()
+            .bg(rgb(c.sidebar))
+            .when(leading, |d| d.border_r_1())
+            .when(!leading, |d| d.border_l_1())
+            .border_color(rgb(c.border))
+            .overflow_hidden()
+            .child(child)
+    }
+
+    fn render_left_explorer(&self, cx: &mut Context<Self>) -> AnyElement {
+        match self.sidebar_mode {
+            SidebarMode::Files => {
+                if self.workspace_panel_on_right() {
+                    self.render_file_tree_sidebar(cx).into_any_element()
+                } else {
+                    self.render_left_sidebar(cx).into_any_element()
+                }
+            }
+            SidebarMode::ContentSearch => self.search_view.clone().into_any_element(),
+        }
+    }
+
+    fn render_main_split(&self, center_dock: AnyElement, cx: &mut Context<Self>) -> AnyElement {
+        let left_open = self.sidebar_open;
+        let ws_right = self.workspace_panel_on_right();
+        if !left_open && !ws_right {
+            return center_dock;
+        }
+
+        let sidebar_width = px(self
+            .session_state
+            .sidebar_width
+            .unwrap_or(self.config.ui.sidebar_width)
+            .clamp(200.0, 520.0));
+        let ws_width = px(self
+            .session_state
+            .sidebar_workspaces_width
+            .unwrap_or(240.0)
+            .clamp(180.0, 480.0));
+
+        let split_id = match (left_open, ws_right) {
+            (true, true) => "workbench-main-split-ws-right",
+            (false, true) => "workbench-main-split-ws-right-only",
+            _ => "workbench-main-split",
+        };
+
+        let wb_resize = cx.entity().clone();
+        let mut group = h_resizable(split_id).on_resize(move |state, _, cx| {
+            let sizes: Vec<f32> = state
+                .read(cx)
+                .sizes()
+                .iter()
+                .map(|s| f32::from(*s))
+                .collect();
+            wb_resize.update(cx, |wb, _| {
+                if left_open {
+                    if let Some(w) = sizes.first() {
+                        wb.session_state.sidebar_width = Some((*w).clamp(200.0, 520.0));
+                    }
+                }
+                if ws_right {
+                    if let Some(w) = sizes.last() {
+                        wb.session_state.sidebar_workspaces_width = Some((*w).clamp(180.0, 480.0));
+                    }
+                }
+            });
+        });
+
+        if left_open {
+            group = group.child(
+                resizable_panel()
+                    .size(sidebar_width)
+                    .size_range(px(200.0)..px(520.0))
+                    .child(self.wrap_side_panel(self.render_left_explorer(cx), true)),
+            );
+        }
+        group = group.child(resizable_panel().child(center_dock));
+        if ws_right {
+            group = group.child(
+                resizable_panel()
+                    .size(ws_width)
+                    .size_range(px(180.0)..px(480.0))
+                    .child(self.wrap_side_panel(self.render_workspaces_section(cx), false)),
+            );
+        }
+        group.into_any_element()
+    }
+
     fn render_left_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let c = self.colors;
         let ws_collapsed = self.session_state.sidebar_workspaces_collapsed;
@@ -525,11 +622,6 @@ impl Render for WorkbenchWindow {
         self.dock.sync_active_from_focus(window, cx);
 
         let c = self.colors;
-        let sidebar_width = px(self
-            .session_state
-            .sidebar_width
-            .unwrap_or(self.config.ui.sidebar_width)
-            .clamp(200.0, 520.0));
         let dock_is_empty = self.dock.is_empty(cx);
 
         let center_dock = div()
@@ -576,44 +668,7 @@ impl Render for WorkbenchWindow {
                             .min_h_0()
                             .h_full()
                             .overflow_hidden()
-                            .child(if self.sidebar_open {
-                                let sidebar_content = match self.sidebar_mode {
-                                    SidebarMode::Files => {
-                                        self.render_left_sidebar(cx).into_any_element()
-                                    }
-                                    SidebarMode::ContentSearch => {
-                                        self.search_view.clone().into_any_element()
-                                    }
-                                };
-                                let wb_resize = cx.entity().clone();
-                                h_resizable("workbench-main-split")
-                                    .on_resize(move |state, _, cx| {
-                                        if let Some(first_w) = state.read(cx).sizes().first() {
-                                            let w = f32::from(*first_w).clamp(200.0, 520.0);
-                                            wb_resize.update(cx, |wb, _| {
-                                                wb.session_state.sidebar_width = Some(w);
-                                            });
-                                        }
-                                    })
-                                    .child(
-                                        resizable_panel()
-                                            .size(sidebar_width)
-                                            .size_range(px(200.0)..px(520.0))
-                                            .child(
-                                                div()
-                                                    .size_full()
-                                                    .bg(rgb(c.sidebar))
-                                                    .border_r_1()
-                                                    .border_color(rgb(c.border))
-                                                    .overflow_hidden()
-                                                    .child(sidebar_content),
-                                            ),
-                                    )
-                                    .child(resizable_panel().child(center_dock))
-                                    .into_any_element()
-                            } else {
-                                center_dock
-                            }),
+                            .child(self.render_main_split(center_dock, cx)),
                     ),
             )
             .child(self.render_statusbar(window, cx))

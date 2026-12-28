@@ -1,8 +1,8 @@
 //! Appearance & theme settings section (theme mode, presets, scale, fonts, density, layout).
 
 use gitvein_config::{
-    DiffMode, InspectorPos, Locale, ThemeMode, ThemePreset, UiDensity, DEFAULT_UI_SCALE,
-    MAX_UI_SCALE, MIN_UI_SCALE, UI_SCALE_STEP,
+    DiffMode, InspectorPos, Locale, ThemeMode, ThemePreset, UiDensity, WorkspacePanelPos,
+    DEFAULT_UI_SCALE, MAX_UI_SCALE, MIN_UI_SCALE, UI_SCALE_STEP,
 };
 use gpui::{div, prelude::*, px, rgb, Context, IntoElement};
 use gpui_component::input::Input;
@@ -40,6 +40,7 @@ impl SettingsModal {
         let effective_code_px = app.effective_code_px;
         let diff_mode = self.config.ui.default_diff_mode;
         let inspector_pos = self.config.ui.default_inspector_pos;
+        let workspace_panel_pos = self.config.ui.workspace_panel_pos;
         let preset_card_w = app.scale(142.0);
         let zoom_hint = if cfg!(target_os = "macos") {
             s.ui_scale_hint_macos
@@ -344,7 +345,47 @@ impl SettingsModal {
                             ),
                     ),
             )
-            // 4. Default Diff & Inspector layout
+            // 4. Workbench workspace panel dock
+            .child(
+                section_block(s.workbench_layout_title, s.workbench_layout_desc, c).child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(rgb(c.muted_foreground))
+                                .child(s.workspace_panel_pos_label),
+                        )
+                        .child(
+                            seg_button(
+                                "ws-panel-right",
+                                s.workspace_panel_right,
+                                workspace_panel_pos == WorkspacePanelPos::Right,
+                                c,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.config.ui.workspace_panel_pos = WorkspacePanelPos::Right;
+                                this.emit_change(false, None, cx);
+                            })),
+                        )
+                        .child(
+                            seg_button(
+                                "ws-panel-top",
+                                s.workspace_panel_top,
+                                workspace_panel_pos == WorkspacePanelPos::Top,
+                                c,
+                            )
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.config.ui.workspace_panel_pos = WorkspacePanelPos::Top;
+                                this.emit_change(false, None, cx);
+                            })),
+                        ),
+                ),
+            )
+            // 5. Default Diff & Inspector layout
             .child(
                 section_block(s.git_layout_title, s.git_layout_desc, c).child(
                     div()

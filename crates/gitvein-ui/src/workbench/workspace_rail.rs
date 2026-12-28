@@ -1,9 +1,9 @@
-//! Leftmost Workspace Rail with dirty repository indicator dots, quick-add, theme toggle,
-//! Settings launcher, and SDD-08 §3.1 right-click context menus.
+//! Workspace list panel (right sidebar or stacked above the file tree) with dirty
+//! repository indicator dots, dock-position toggle, quick-add, and SDD-08 §3.1 menus.
 
 use std::path::PathBuf;
 
-use gitvein_config::expand_tilde;
+use gitvein_config::{expand_tilde, WorkspacePanelPos};
 use gpui::{
     div, prelude::FluentBuilder as _, px, rgb, ClipboardItem, Context, InteractiveElement as _,
     IntoElement, MouseButton, MouseDownEvent, ParentElement as _, Pixels, Point,
@@ -242,6 +242,19 @@ impl WorkbenchWindow {
         );
     }
 
+    pub(super) fn toggle_workspace_panel_pos(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let mut new_cfg = self.config.clone();
+        new_cfg.ui.workspace_panel_pos = match new_cfg.ui.workspace_panel_pos {
+            WorkspacePanelPos::Top => WorkspacePanelPos::Right,
+            WorkspacePanelPos::Right => WorkspacePanelPos::Top,
+        };
+        self.apply_and_save_config(new_cfg, false, None, window, cx);
+    }
+
     pub(super) fn open_workspace_rail_empty_menu(
         &mut self,
         position: Point<Pixels>,
@@ -249,6 +262,12 @@ impl WorkbenchWindow {
         cx: &mut Context<Self>,
     ) {
         let s = strings(self.appearance.locale).context_menu;
+        let on_right = self.workspace_panel_on_right();
+        let dock_label = if on_right {
+            s.workspace_panel_to_top
+        } else {
+            s.workspace_panel_to_right
+        };
         let wb = cx.entity().clone();
 
         self.open_context_menu(
@@ -257,6 +276,7 @@ impl WorkbenchWindow {
             move |menu, _, _| {
                 let wb_add = wb.clone();
                 let wb_import = wb.clone();
+                let wb_dock = wb.clone();
                 let wb_settings = wb;
 
                 menu.item(PopupMenuItem::new(s.add_folder_workspace).on_click(
@@ -274,6 +294,11 @@ impl WorkbenchWindow {
                     }),
                 )
                 .separator()
+                .item(PopupMenuItem::new(dock_label).on_click(move |_, window, cx| {
+                    wb_dock.update(cx, |this, cx| {
+                        this.toggle_workspace_panel_pos(window, cx);
+                    });
+                }))
                 .item(
                     PopupMenuItem::new(s.open_settings).on_click(move |_, window, cx| {
                         wb_settings.update(cx, |this, cx| {
@@ -345,6 +370,8 @@ impl WorkbenchWindow {
         let c = self.colors;
         let locale = self.appearance.locale;
         let collapsed = self.session_state.sidebar_workspaces_collapsed;
+        let on_right = self.workspace_panel_on_right();
+        let dock_glyph = if on_right { "↑" } else { "→" };
         let header_h = px(self.appearance.scale(30.0));
         let badge_sz = px(self.appearance.scale(24.0));
         let ws_count = self.config.workspaces.len();
@@ -426,22 +453,55 @@ impl WorkbenchWindow {
                     )
                     .child(
                         div()
-                            .id("rail-add-workspace")
-                            .size(px(22.0))
-                            .rounded(px(4.0))
-                            .text_color(rgb(c.muted_foreground))
-                            .hover(move |s| s.bg(rgb(c.accent)).text_color(rgb(c.foreground)))
-                            .text_sm()
-                            .font_weight(gpui::FontWeight::SEMIBOLD)
                             .flex()
                             .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.prompt_quick_add_workspace(window, cx);
-                            }))
-                            .child("+"),
+                            .gap_0p5()
+                            .flex_shrink_0()
+                            .child(
+                                div()
+                                    .id("rail-dock-workspace-panel")
+                                    .size(px(22.0))
+                                    .rounded(px(4.0))
+                                    .text_color(rgb(c.muted_foreground))
+                                    .hover(move |s| {
+                                        s.bg(rgb(c.accent)).text_color(rgb(c.foreground))
+                                    })
+                                    .text_xs()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor_pointer()
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation()
+                                    })
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.toggle_workspace_panel_pos(window, cx);
+                                    }))
+                                    .child(dock_glyph),
+                            )
+                            .child(
+                                div()
+                                    .id("rail-add-workspace")
+                                    .size(px(22.0))
+                                    .rounded(px(4.0))
+                                    .text_color(rgb(c.muted_foreground))
+                                    .hover(move |s| {
+                                        s.bg(rgb(c.accent)).text_color(rgb(c.foreground))
+                                    })
+                                    .text_sm()
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .cursor_pointer()
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation()
+                                    })
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.prompt_quick_add_workspace(window, cx);
+                                    }))
+                                    .child("+"),
+                            ),
                     ),
             )
             .when(!collapsed, |this| {

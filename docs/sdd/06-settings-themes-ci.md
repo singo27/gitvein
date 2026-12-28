@@ -47,6 +47,7 @@ pub struct UiConfig {
     pub density: UiDensity,                  // 默认 Comfortable
     pub default_diff_mode: DiffMode,         // SideBySide | Inline
     pub default_inspector_pos: InspectorPos, // Bottom | Right
+    pub workspace_panel_pos: WorkspacePanelPos, // Right | Top (默认 Right)
     pub sidebar_width: f32,                  // 默认 280.0（180.0..=520.0）
 }
 ```

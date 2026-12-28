@@ -187,7 +187,7 @@ crates/gitvein-ui/src/
 │   ├── session.rs              # Workspace loading, watcher dispatch, hot-reload & state persistence
 │   ├── statusbar.rs            # Active repo/file metrics, watcher fallback badge, zoom & repo pills
 │   ├── titlebar.rs             # Minimal 32px titlebar, drag region, CSD controls
-│   ├── workspace_rail.rs       # Left Workspace Rail, dirty-dot indicators & SDD-08 rail menus
+│   ├── workspace_rail.rs       # Workspace list (left stacked / right sidebar), dirty-dot indicators & SDD-08 menus
 │   └── file_tree/
 │       ├── mod.rs              # Virtualized file tree sidebar, repo pills & truncation row
 │       └── context_menus.rs    # File, directory & workspace-root context menus

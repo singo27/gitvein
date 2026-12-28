@@ -10,7 +10,7 @@ GitVein is designed for daily multi-repo inspection and lightweight document edi
 
 ## Features
 
-- **Multi-Workspace Switching & Single-Instance CLI**: Dedicated Workspace Rail (`Ctrl+1`–`9` / `Cmd+1`–`9`) supporting multi-root folders and VS Code `.code-workspace` (JSON5/JSONC) files, plus cross-platform single-instance CLI reuse (pass `--new-window` / `-n` to force a fresh window).
+- **Multi-Workspace Switching & Single-Instance CLI**: Dockable workspace list (`right` sidebar or stacked `top` of the file tree; `Ctrl+1`–`9` / `Cmd+1`–`9`) supporting multi-root folders and VS Code `.code-workspace` (JSON5/JSONC) files, plus cross-platform single-instance CLI reuse (pass `--new-window` / `-n` to force a fresh window).
 - **Nested Git Repository Discovery & Multi-Repo Overview**: Bounded BFS discovery detects both root and nested Git repositories (including worktrees and submodules), showing live branch, ahead/behind (`↑`/`↓`), and dirty-count pills in the file tree and a workspace-wide Multi-Repo Overview modal (`Ctrl+Shift+G` / `Cmd+Shift+G`).
 - **Read-Only Git Graph Engine**: Powered by pure-Rust `git-graph-core` (`gix` + `imara-diff`) with GPU-rendered anti-aliased Bezier commit graphs, uncommitted working-tree row, incremental history pagination, branch/remote/author filtering, full repository history search (`search_history`), auto compact-list mode during commit filtering, keyboard navigation (`Up`/`Down`, `j`/`k`, `Home`/`End`, `PageUp`/`PageDown`), Tag Details popover, file history, and commit-to-commit comparison.
 - **Rich Syntax-Highlighted Diff & Historical Snapshots**: Virtualized `syntect`-highlighted Inline & Side-by-Side Diff with intraline word-level highlighting, Hunk navigation (`Alt+Up`/`Alt+Down` or `F7`/`Shift+F7`), dynamic context expansion, Open File at Revision (read-only historical snapshots), and multi-encoding support (UTF-8, UTF-16 BOM, GB18030, Windows-1252).
@@ -111,6 +111,7 @@ font_size = 13.0                    # Base code/Diff/Markdown font size (10..=24
 density = "comfortable"             # "compact" | "comfortable" | "spacious"
 default_diff_mode = "side_by_side"  # "side_by_side" | "inline"
 default_inspector_pos = "bottom"    # "bottom" | "right"
+workspace_panel_pos = "right"       # "right" | "top"
 sidebar_width = 280.0
 
 [discovery]

@@ -39,6 +39,7 @@ pub struct UiConfig {
     pub font_size: f32,                  // 默认 13.0
     pub default_diff_mode: DiffMode,     // SideBySide | Inline (默认 SideBySide)
     pub default_inspector_pos: InspectorPos, // Bottom | Right (默认 Bottom)
+    pub workspace_panel_pos: WorkspacePanelPos, // Right | Top (默认 Right)
     pub sidebar_width: f32,              // 默认 280.0
 }
 

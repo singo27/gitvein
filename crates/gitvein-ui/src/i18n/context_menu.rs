@@ -15,6 +15,8 @@ pub struct ContextMenuStrings {
     pub add_folder_workspace: &'static str,
     pub import_code_workspace: &'static str,
     pub open_settings: &'static str,
+    pub workspace_panel_to_right: &'static str,
+    pub workspace_panel_to_top: &'static str,
 
     // 2. File Tree Sidebar
     pub open: &'static str,
@@ -149,6 +151,8 @@ pub(super) const ZH_CN: ContextMenuStrings = ContextMenuStrings {
     add_folder_workspace: "添加文件夹工作区",
     import_code_workspace: "导入 .code-workspace",
     open_settings: "打开设置中心",
+    workspace_panel_to_right: "工作区移至右侧栏",
+    workspace_panel_to_top: "工作区移至左侧上方",
 
     open: "打开",
     open_in_split: "在对侧分屏打开",
@@ -274,6 +278,8 @@ pub(super) const EN_US: ContextMenuStrings = ContextMenuStrings {
     add_folder_workspace: "Add Folder Workspace",
     import_code_workspace: "Import .code-workspace",
     open_settings: "Open Settings",
+    workspace_panel_to_right: "Move Workspaces to Right Sidebar",
+    workspace_panel_to_top: "Move Workspaces Above File Tree",
 
     open: "Open",
     open_in_split: "Open in Split Pane",
@@ -411,6 +417,14 @@ pub(super) fn assert_non_empty(s: &ContextMenuStrings, label: &str) {
                 s.import_code_workspace,
             ),
             ("context_menu.open_settings", s.open_settings),
+            (
+                "context_menu.workspace_panel_to_right",
+                s.workspace_panel_to_right,
+            ),
+            (
+                "context_menu.workspace_panel_to_top",
+                s.workspace_panel_to_top,
+            ),
             ("context_menu.open", s.open),
             ("context_menu.open_in_split", s.open_in_split),
             (

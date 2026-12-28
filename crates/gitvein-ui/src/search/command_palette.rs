@@ -24,6 +24,7 @@ pub enum CommandId {
     ToggleRepoOverview,
     ToggleSplitPane,
     ToggleSidebar,
+    ToggleWorkspacePanel,
     CloseActiveTab,
     OpenSettings,
     ThemeDark,
@@ -98,6 +99,7 @@ impl CommandId {
         Self::ToggleRepoOverview,
         Self::ToggleSplitPane,
         Self::ToggleSidebar,
+        Self::ToggleWorkspacePanel,
         Self::CloseActiveTab,
         Self::OpenSettings,
         Self::ThemeDark,
@@ -147,6 +149,11 @@ impl CommandId {
             id: Self::ToggleSidebar,
             category: CommandCategory::View,
             aliases: "sidebar explorer tree panel 侧边栏 资源管理器 文件树",
+        },
+        CommandDescriptor {
+            id: Self::ToggleWorkspacePanel,
+            category: CommandCategory::View,
+            aliases: "workspace panel sidebar right top layout dock 工作区 右侧栏 布局 停靠",
         },
         CommandDescriptor {
             id: Self::CloseActiveTab,
@@ -259,6 +266,7 @@ impl CommandId {
             Self::ToggleRepoOverview => s.cmd_toggle_repo_overview,
             Self::ToggleSplitPane => s.cmd_toggle_split_pane,
             Self::ToggleSidebar => s.cmd_toggle_sidebar,
+            Self::ToggleWorkspacePanel => s.cmd_toggle_workspace_panel,
             Self::CloseActiveTab => s.cmd_close_active_tab,
             Self::OpenSettings => s.cmd_open_settings,
             Self::ThemeDark => s.cmd_theme_dark,
@@ -301,6 +309,7 @@ impl CommandId {
             Self::PrevDiffHunk => Some(format!("{ALT_KEY}↑")),
             Self::NextDiffHunk => Some(format!("{ALT_KEY}↓")),
             Self::ToggleRepoOverview
+            | Self::ToggleWorkspacePanel
             | Self::ThemeDark
             | Self::ThemeLight
             | Self::ThemeSystem
@@ -330,6 +339,7 @@ impl CommandId {
             Self::PrevDiffHunk => Some(format!("{alt}↑")),
             Self::NextDiffHunk => Some(format!("{alt}↓")),
             Self::ToggleRepoOverview
+            | Self::ToggleWorkspacePanel
             | Self::ThemeDark
             | Self::ThemeLight
             | Self::ThemeSystem
@@ -358,6 +368,7 @@ impl CommandId {
             Self::PrevDiffHunk | Self::NextDiffHunk => flags.has_active_git_graph,
             Self::ToggleSplitPane
             | Self::ToggleSidebar
+            | Self::ToggleWorkspacePanel
             | Self::OpenSettings
             | Self::ThemeDark
             | Self::ThemeLight
@@ -1275,6 +1286,7 @@ mod tests {
 
         // Global commands stay enabled even without an active workspace or tab.
         assert!(CommandId::ToggleSidebar.is_enabled(&empty));
+        assert!(CommandId::ToggleWorkspacePanel.is_enabled(&empty));
         assert!(CommandId::ToggleSplitPane.is_enabled(&empty));
         assert!(CommandId::OpenSettings.is_enabled(&empty));
         assert!(CommandId::ThemeDark.is_enabled(&empty));
