@@ -1,5 +1,6 @@
 //! Complete read-only Git Graph panel (`git-graph-rs` style daily inspection).
 
+pub mod change_tree;
 mod context_menus;
 pub mod diff_view;
 pub mod graph_canvas;
@@ -40,9 +41,10 @@ use crate::context_menu::ContextTarget;
 use crate::i18n::strings;
 use crate::theme::{AppearanceSettings, GitVeinColors};
 use diff_view::HighlightedDiff;
+pub use helpers::FileCompareSides;
 use helpers::{
     compute_nav_target_index, format_author_dropdown_label, format_timestamp,
-    resolve_open_revision, short_label, step_hunk_index,
+    resolve_file_compare_sides, resolve_open_revision, short_label, step_hunk_index,
 };
 use inspector::render_inspector;
 use table::RowEntry;
@@ -113,6 +115,15 @@ pub struct GitGraphOpenRevisionFileRequest {
     pub rel_path: String,
 }
 
+/// Request to open a changed file as a new-tab comparison (parent snapshot ↔ this revision,
+/// or HEAD snapshot ↔ live working-tree file).
+#[derive(Debug, Clone)]
+pub struct GitGraphOpenFileCompareRequest {
+    pub repo_id: RepoId,
+    pub live_root: PathBuf,
+    pub sides: FileCompareSides,
+}
+
 /// Localized toast feedback emitted by Git Graph context menu actions (clipboard copies, etc.).
 #[derive(Debug, Clone)]
 pub struct GitGraphToastRequest(pub String);
@@ -149,6 +160,7 @@ pub struct GitGraphView {
     compare_files: Option<Vec<FileChangeItem>>,
     pub(super) existing_disk_files: HashSet<String>,
     pub(super) selected_file_idx: usize,
+    pub(super) collapsed_change_dirs: HashSet<String>,
     pub(super) active_diff: Option<DiffDocument>,
     pub(super) highlighted_diff: Option<Arc<HighlightedDiff>>,
     pub(super) diff_loading: bool,
@@ -197,6 +209,7 @@ impl EventEmitter<GitGraphTabContextMenuRequest> for GitGraphView {}
 impl EventEmitter<GitGraphOpenInOtherSplitRequest> for GitGraphView {}
 impl EventEmitter<GitGraphOpenFileAtLineRequest> for GitGraphView {}
 impl EventEmitter<GitGraphOpenRevisionFileRequest> for GitGraphView {}
+impl EventEmitter<GitGraphOpenFileCompareRequest> for GitGraphView {}
 impl EventEmitter<GitGraphToastRequest> for GitGraphView {}
 impl EventEmitter<PanelEvent> for GitGraphView {}
 
@@ -355,6 +368,7 @@ impl GitGraphView {
             compare_files: None,
             existing_disk_files: HashSet::new(),
             selected_file_idx: 0,
+            collapsed_change_dirs: HashSet::new(),
             active_diff: None,
             highlighted_diff: None,
             diff_loading: false,
@@ -607,6 +621,64 @@ impl GitGraphView {
 
     pub(super) fn concrete_revision_for_open(&self) -> Option<String> {
         resolve_open_revision(self.selected_hash.as_deref(), self.compare_hash.as_deref())
+    }
+
+    pub(super) fn toggle_change_dir(&mut self, path: String, cx: &mut Context<Self>) {
+        if !self.collapsed_change_dirs.remove(&path) {
+            self.collapsed_change_dirs.insert(path);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn select_changed_file(
+        &mut self,
+        file_idx: usize,
+        open_compare: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(file) = self.active_files().get(file_idx).cloned() else {
+            return;
+        };
+        for dir in change_tree::ancestor_dir_paths(&file.path) {
+            self.collapsed_change_dirs.remove(&dir);
+        }
+        self.selected_file_idx = file_idx;
+        self.load_active_file_diff(file.path.clone(), Some(file.old_path.clone()), window, cx);
+        if open_compare {
+            self.emit_file_compare(&file, cx);
+        }
+        cx.notify();
+    }
+
+    pub(super) fn emit_file_compare(&self, file: &FileChangeItem, cx: &mut Context<Self>) {
+        let parents = if self.compare_hash.is_some() {
+            Vec::new()
+        } else {
+            self.details
+                .as_ref()
+                .map(|d| d.parents.clone())
+                .unwrap_or_default()
+        };
+        let disk_exists = self.existing_disk_files.contains(&file.path);
+        let sides = resolve_file_compare_sides(
+            self.selected_hash.as_deref(),
+            self.compare_hash.as_deref(),
+            &parents,
+            &file.path,
+            &file.old_path,
+            file.kind,
+            disk_exists,
+        );
+        if sides.left_revision.is_none() && sides.right_revision.is_none() && !sides.open_live_right
+        {
+            return;
+        }
+        cx.emit(GitGraphOpenFileCompareRequest {
+            repo_id: self.repo.id.clone(),
+            live_root: self.repo.root_path.clone(),
+            sides,
+        });
     }
 
     pub(super) fn is_history_search_active(&self) -> bool {

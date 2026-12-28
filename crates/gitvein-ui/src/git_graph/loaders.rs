@@ -336,6 +336,7 @@ impl GitGraphView {
                     self.compare_hash = Some(hash.clone());
                     self.inspector_open = true;
                     self.selected_file_idx = 0;
+                    self.collapsed_change_dirs.clear();
                     self.load_compare(base, hash, window, cx);
                     cx.notify();
                     return;
@@ -347,6 +348,7 @@ impl GitGraphView {
         self.compare_hash = None;
         self.compare_files = None;
         self.selected_file_idx = 0;
+        self.collapsed_change_dirs.clear();
         self.inspector_open = true;
         self.load_details(hash, window, cx);
         cx.notify();
@@ -417,8 +419,21 @@ impl GitGraphView {
                         view.details = Some(details);
                         view.existing_disk_files = existing;
                         view.selected_file_idx = next_idx;
-                        view.files_scroll
-                            .scroll_to_item(next_idx, ScrollStrategy::Nearest);
+                        if let Some(file) = &target_file {
+                            for dir in super::change_tree::ancestor_dir_paths(&file.path) {
+                                view.collapsed_change_dirs.remove(&dir);
+                            }
+                        }
+                        let tree_rows = super::change_tree::flatten_changed_files(
+                            view.active_files(),
+                            &view.collapsed_change_dirs,
+                        );
+                        if let Some(row_idx) =
+                            super::change_tree::row_index_for_file(&tree_rows, next_idx)
+                        {
+                            view.files_scroll
+                                .scroll_to_item(row_idx, ScrollStrategy::Nearest);
+                        }
                         if let Some(f) = target_file {
                             view.load_active_file_diff(f.path, Some(f.old_path), window, cx);
                         } else {
@@ -497,8 +512,21 @@ impl GitGraphView {
                         view.compare_files = Some(files);
                         view.existing_disk_files = existing;
                         view.selected_file_idx = next_idx;
-                        view.files_scroll
-                            .scroll_to_item(next_idx, ScrollStrategy::Nearest);
+                        if let Some(file) = &target_file {
+                            for dir in super::change_tree::ancestor_dir_paths(&file.path) {
+                                view.collapsed_change_dirs.remove(&dir);
+                            }
+                        }
+                        let tree_rows = super::change_tree::flatten_changed_files(
+                            view.active_files(),
+                            &view.collapsed_change_dirs,
+                        );
+                        if let Some(row_idx) =
+                            super::change_tree::row_index_for_file(&tree_rows, next_idx)
+                        {
+                            view.files_scroll
+                                .scroll_to_item(row_idx, ScrollStrategy::Nearest);
+                        }
                         if let Some(f) = target_file {
                             view.load_active_file_diff(f.path, Some(f.old_path), window, cx);
                         } else {

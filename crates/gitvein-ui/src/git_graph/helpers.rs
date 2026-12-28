@@ -3,7 +3,7 @@
 use std::collections::HashSet;
 
 use gitvein_config::Locale;
-use gitvein_git::{RepoAuthor, UNCOMMITTED_HASH, WORKING_TREE_REVISION};
+use gitvein_git::{FileChangeKind, RepoAuthor, UNCOMMITTED_HASH, WORKING_TREE_REVISION};
 use jiff::{tz::TimeZone, Timestamp};
 
 use super::GraphNavAction;
@@ -60,6 +60,85 @@ pub(super) fn resolve_open_revision(
         None
     } else {
         Some(candidate.to_string())
+    }
+}
+
+/// Sides of a new-tab file comparison opened from a changed-file row (parent ↔ this commit,
+/// or HEAD ↔ live working tree).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileCompareSides {
+    pub left_revision: Option<String>,
+    pub left_path: String,
+    pub right_revision: Option<String>,
+    pub right_path: String,
+    pub open_live_right: bool,
+}
+
+fn is_virtual_revision(hash: &str) -> bool {
+    hash.is_empty() || hash == UNCOMMITTED_HASH || hash == WORKING_TREE_REVISION
+}
+
+fn concrete_revision(hash: Option<&str>) -> Option<String> {
+    let hash = hash.map(str::trim).filter(|h| !h.is_empty())?;
+    if is_virtual_revision(hash) {
+        None
+    } else {
+        Some(hash.to_string())
+    }
+}
+
+/// Picks left/right revisions and paths for a changed file, matching git-graph-rs "view diff in a
+/// new tab": added files have no left side, deleted files have no right side, renames use
+/// `old_path` on the left.
+pub(super) fn resolve_file_compare_sides(
+    selected_hash: Option<&str>,
+    compare_hash: Option<&str>,
+    parents: &[String],
+    file_path: &str,
+    old_path: &str,
+    kind: FileChangeKind,
+    disk_exists: bool,
+) -> FileCompareSides {
+    let left_path = if kind == FileChangeKind::Renamed && !old_path.is_empty() {
+        old_path.to_string()
+    } else {
+        file_path.to_string()
+    };
+    let right_path = file_path.to_string();
+
+    let (raw_left, raw_right, prefer_live_right) = if let Some(cmp) = compare_hash {
+        (selected_hash, Some(cmp), is_virtual_revision(cmp))
+    } else if selected_hash.is_some_and(is_virtual_revision) {
+        (parents.first().map(String::as_str), None, true)
+    } else {
+        (parents.first().map(String::as_str), selected_hash, false)
+    };
+
+    let mut left_revision = concrete_revision(raw_left);
+    let mut right_revision = concrete_revision(raw_right);
+    let mut open_live_right = prefer_live_right && disk_exists;
+
+    match kind {
+        FileChangeKind::Added | FileChangeKind::Untracked => {
+            left_revision = None;
+        }
+        FileChangeKind::Deleted => {
+            right_revision = None;
+            open_live_right = false;
+        }
+        FileChangeKind::Modified | FileChangeKind::Renamed => {}
+    }
+
+    if open_live_right {
+        right_revision = None;
+    }
+
+    FileCompareSides {
+        left_revision,
+        left_path,
+        right_revision,
+        right_path,
+        open_live_right,
     }
 }
 
@@ -251,6 +330,74 @@ mod tests {
             resolve_open_revision(Some("abc1234"), Some(UNCOMMITTED_HASH)),
             None
         );
+    }
+
+    #[test]
+    fn resolve_file_compare_sides_covers_commit_uncommitted_and_rename() {
+        use gitvein_git::FileChangeKind;
+
+        let commit = resolve_file_compare_sides(
+            Some("abc1234"),
+            None,
+            &["parent00".into()],
+            "src/lib.rs",
+            "src/lib.rs",
+            FileChangeKind::Modified,
+            true,
+        );
+        assert_eq!(commit.left_revision.as_deref(), Some("parent00"));
+        assert_eq!(commit.right_revision.as_deref(), Some("abc1234"));
+        assert!(!commit.open_live_right);
+
+        let added = resolve_file_compare_sides(
+            Some("abc1234"),
+            None,
+            &["parent00".into()],
+            "src/new.rs",
+            "src/new.rs",
+            FileChangeKind::Added,
+            true,
+        );
+        assert_eq!(added.left_revision, None);
+        assert_eq!(added.right_revision.as_deref(), Some("abc1234"));
+
+        let deleted = resolve_file_compare_sides(
+            Some("abc1234"),
+            None,
+            &["parent00".into()],
+            "gone.rs",
+            "gone.rs",
+            FileChangeKind::Deleted,
+            false,
+        );
+        assert_eq!(deleted.left_revision.as_deref(), Some("parent00"));
+        assert_eq!(deleted.right_revision, None);
+        assert!(!deleted.open_live_right);
+
+        let renamed = resolve_file_compare_sides(
+            Some("abc1234"),
+            None,
+            &["parent00".into()],
+            "src/new.rs",
+            "src/old.rs",
+            FileChangeKind::Renamed,
+            true,
+        );
+        assert_eq!(renamed.left_path, "src/old.rs");
+        assert_eq!(renamed.right_path, "src/new.rs");
+
+        let uncommitted = resolve_file_compare_sides(
+            Some(UNCOMMITTED_HASH),
+            None,
+            &["headhash".into()],
+            "app.rs",
+            "app.rs",
+            FileChangeKind::Modified,
+            true,
+        );
+        assert_eq!(uncommitted.left_revision.as_deref(), Some("headhash"));
+        assert!(uncommitted.open_live_right);
+        assert_eq!(uncommitted.right_revision, None);
     }
 
     #[test]

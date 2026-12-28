@@ -18,8 +18,9 @@ use crate::editor::{
 };
 use crate::git_graph::{
     GitGraphCloseRequest, GitGraphContextMenuRequest, GitGraphEvent, GitGraphOpenFileAtLineRequest,
-    GitGraphOpenInOtherSplitRequest, GitGraphOpenRevisionFileRequest,
-    GitGraphTabContextMenuRequest, GitGraphToastRequest, GitGraphView,
+    GitGraphOpenFileCompareRequest, GitGraphOpenInOtherSplitRequest,
+    GitGraphOpenRevisionFileRequest, GitGraphTabContextMenuRequest, GitGraphToastRequest,
+    GitGraphView,
 };
 use crate::i18n::{strings, UiLocale};
 
@@ -132,6 +133,14 @@ impl WorkbenchWindow {
             },
         );
 
+        let open_compare_sub = cx.subscribe_in(
+            &view,
+            window,
+            |wb, _, req: &GitGraphOpenFileCompareRequest, window, cx| {
+                wb.open_file_compare(req, window, cx);
+            },
+        );
+
         let toast_sub = cx.subscribe_in(
             &view,
             window,
@@ -151,6 +160,7 @@ impl WorkbenchWindow {
                 split_sub,
                 open_at_line_sub,
                 open_revision_sub,
+                open_compare_sub,
                 toast_sub,
             ],
         ))
@@ -407,6 +417,44 @@ impl WorkbenchWindow {
                 toast_sub,
             ],
         )
+    }
+
+    pub(super) fn open_file_compare(
+        &mut self,
+        req: &GitGraphOpenFileCompareRequest,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let sides = &req.sides;
+        let has_left = sides.left_revision.is_some();
+        let has_right = sides.right_revision.is_some() || sides.open_live_right;
+        if !has_left && !has_right {
+            return;
+        }
+        if let Some(revision) = sides.left_revision.clone() {
+            self.open_revision_snapshot(
+                req.repo_id.clone(),
+                revision,
+                sides.left_path.clone(),
+                false,
+                window,
+                cx,
+            );
+        }
+        let split_right = has_left && has_right;
+        if sides.open_live_right {
+            let live = req.live_root.join(&sides.right_path);
+            self.open_document(live, split_right, false, None, window, cx);
+        } else if let Some(revision) = sides.right_revision.clone() {
+            self.open_revision_snapshot(
+                req.repo_id.clone(),
+                revision,
+                sides.right_path.clone(),
+                split_right,
+                window,
+                cx,
+            );
+        }
     }
 
     pub(super) fn open_revision_snapshot(

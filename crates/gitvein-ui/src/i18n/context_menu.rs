@@ -92,6 +92,7 @@ pub struct ContextMenuStrings {
 
     // 6. Git Graph Inspector
     pub open_workspace_file: &'static str,
+    pub compare_in_new_tab: &'static str,
     pub filter_file_history: &'static str,
     pub copy_repo_relative_path: &'static str,
     pub copy_author_and_email: &'static str,
@@ -220,6 +221,7 @@ pub(super) const ZH_CN: ContextMenuStrings = ContextMenuStrings {
     refresh_working_tree: "刷新工作树状态",
 
     open_workspace_file: "打开工作区文件编辑",
+    compare_in_new_tab: "在新标签页对比查看",
     filter_file_history: "筛选此文件的提交历史",
     copy_repo_relative_path: "复制仓库相对路径",
     copy_author_and_email: "复制作者与邮箱",
@@ -344,6 +346,7 @@ pub(super) const EN_US: ContextMenuStrings = ContextMenuStrings {
     refresh_working_tree: "Refresh Working Tree Status",
 
     open_workspace_file: "Open File in Editor",
+    compare_in_new_tab: "Compare in New Tab",
     filter_file_history: "Filter History for This File",
     copy_repo_relative_path: "Copy Repo-Relative Path",
     copy_author_and_email: "Copy Author & Email",
@@ -502,6 +505,7 @@ pub(super) fn assert_non_empty(s: &ContextMenuStrings, label: &str) {
             ("context_menu.review_working_tree", s.review_working_tree),
             ("context_menu.refresh_working_tree", s.refresh_working_tree),
             ("context_menu.open_workspace_file", s.open_workspace_file),
+            ("context_menu.compare_in_new_tab", s.compare_in_new_tab),
             ("context_menu.filter_file_history", s.filter_file_history),
             (
                 "context_menu.copy_repo_relative_path",
