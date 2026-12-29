@@ -5,7 +5,7 @@ use gitvein_config::{
     MIN_UI_SCALE,
 };
 use gpui::{px, rgb, App, Hsla, SharedString, Window};
-use gpui_component::{Theme, ThemeMode as ComponentThemeMode};
+use gpui_component::{Colorize as _, Theme, ThemeColor, ThemeMode as ComponentThemeMode};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct GitVeinColors {
@@ -542,13 +542,140 @@ pub fn resolve_is_dark(mode: ThemeMode, window: Option<&Window>) -> bool {
     }
 }
 
-/// Applies theme mode, color preset, UI scale, typography, and density to `gpui-component`
+/// Maps GitVein's UI locale to the locale tag used by `gpui-component`'s built-in translations.
+pub fn component_locale_code(locale: Locale) -> &'static str {
+    match locale {
+        Locale::ZhCn => "zh-CN",
+        Locale::EnUs => "en",
+    }
+}
+
+/// Projects a [`GitVeinColors`] palette onto `gpui-component`'s [`ThemeColor`] table so all
+/// built-in widgets (`SearchPanel`, `Input`, `Button`, `DockArea`/`TabBar`, `PopupMenu`,
+/// `Scrollbar`, `TextView`) stay visually consistent across every preset and dark/light mode.
+fn sync_component_theme_colors(colors: GitVeinColors, c: &mut ThemeColor) {
+    let bg: Hsla = rgb(colors.background).into();
+    let fg: Hsla = rgb(colors.foreground).into();
+    let muted_fg: Hsla = rgb(colors.muted_foreground).into();
+    let card: Hsla = rgb(colors.card).into();
+    let sidebar: Hsla = rgb(colors.sidebar).into();
+    let border: Hsla = rgb(colors.border).into();
+    let primary: Hsla = rgb(colors.primary).into();
+    let primary_fg: Hsla = rgb(colors.primary_foreground).into();
+    let secondary: Hsla = rgb(colors.secondary).into();
+    let accent: Hsla = rgb(colors.accent).into();
+    let link: Hsla = rgb(colors.link).into();
+    let success: Hsla = rgb(colors.success).into();
+    let warning: Hsla = rgb(colors.warning).into();
+    let danger: Hsla = rgb(colors.error).into();
+    let active_darken = if colors.is_dark { 0.2 } else { 0.1 };
+
+    c.background = bg;
+    c.foreground = fg;
+    c.sidebar = sidebar;
+    c.sidebar_foreground = fg;
+    c.sidebar_border = border;
+    c.sidebar_accent = accent;
+    c.sidebar_accent_foreground = fg;
+    c.sidebar_primary = primary;
+    c.sidebar_primary_foreground = primary_fg;
+    c.border = border;
+    c.input = border;
+    c.ring = primary;
+    c.caret = primary;
+
+    c.button = card;
+    c.button_foreground = fg;
+    c.button_hover = accent;
+    c.button_active = accent.darken(active_darken);
+
+    c.primary = primary;
+    c.primary_foreground = primary_fg;
+    c.primary_hover = bg.blend(primary.opacity(0.9));
+    c.primary_active = primary.darken(active_darken);
+    c.button_primary = c.primary;
+    c.button_primary_foreground = primary_fg;
+    c.button_primary_hover = c.primary_hover;
+    c.button_primary_active = c.primary_active;
+
+    c.secondary = secondary;
+    c.secondary_foreground = fg;
+    c.secondary_hover = accent;
+    c.secondary_active = if colors.is_dark {
+        accent.lighten(0.08)
+    } else {
+        accent.darken(0.06)
+    };
+    c.button_secondary = c.secondary;
+    c.button_secondary_foreground = fg;
+    c.button_secondary_hover = c.secondary_hover;
+    c.button_secondary_active = c.secondary_active;
+
+    c.accent = accent;
+    c.accent_foreground = fg;
+    c.accordion = bg;
+    c.group_box = card;
+    c.group_box_foreground = fg;
+    c.muted = secondary;
+    c.muted_foreground = muted_fg;
+    c.popover = card;
+    c.popover_foreground = fg;
+
+    c.list = bg;
+    c.list_even = bg;
+    c.list_head = sidebar;
+    c.list_hover = accent;
+    c.list_active = accent;
+    c.list_active_border = primary;
+    c.list_highlight_foreground = primary;
+
+    c.link = link;
+    c.link_hover = if colors.is_dark {
+        link.lighten(0.1)
+    } else {
+        link.darken(0.1)
+    };
+    c.link_active = link.darken(active_darken);
+
+    c.success = success;
+    c.success_foreground = primary_fg;
+    c.warning = warning;
+    c.warning_foreground = primary_fg;
+    c.danger = danger;
+    c.danger_foreground = primary_fg;
+    c.danger_hover = bg.blend(danger.opacity(0.9));
+    c.danger_active = danger.darken(active_darken);
+
+    c.tab_bar = sidebar;
+    c.tab_bar_segmented = secondary;
+    c.tab = gpui::transparent_black();
+    c.tab_active = bg;
+    c.tab_foreground = muted_fg;
+    c.tab_active_foreground = fg;
+    c.drag_border = primary.opacity(0.65);
+    c.drop_target = primary.opacity(0.2);
+
+    c.scrollbar = gpui::transparent_black();
+    c.scrollbar_thumb = GitVeinColors::with_alpha(colors.muted_foreground, 0.35);
+    c.scrollbar_thumb_hover = GitVeinColors::with_alpha(colors.muted_foreground, 0.58);
+
+    c.title_bar = sidebar;
+    c.title_bar_border = border;
+    c.status_bar = sidebar;
+    c.status_bar_border = border;
+    c.window_border = border;
+    c.selection = GitVeinColors::with_alpha(colors.primary, 0.28);
+}
+
+/// Applies theme mode, color preset, locale, UI scale, typography, and density to `gpui-component`
 /// and returns the resolved appearance snapshot for GitVein's custom views.
 pub fn apply_appearance(
     ui: &UiConfig,
     mut window: Option<&mut Window>,
     cx: &mut App,
 ) -> AppearanceSettings {
+    gpui_component::set_locale(component_locale_code(ui.locale));
+
     let is_dark = resolve_is_dark(ui.theme, window.as_deref());
     let comp_mode = if is_dark {
         ComponentThemeMode::Dark
@@ -593,43 +720,7 @@ pub fn apply_appearance(
     let rem_px = settings.rem_px();
     let effective_code_px = settings.effective_code_px;
     Theme::update(cx, |theme| {
-        let c = &mut theme.colors;
-        c.background = rgb(colors.background).into();
-        c.foreground = rgb(colors.foreground).into();
-        c.sidebar = rgb(colors.sidebar).into();
-        c.sidebar_foreground = rgb(colors.foreground).into();
-        c.sidebar_border = rgb(colors.border).into();
-        c.sidebar_accent = rgb(colors.accent).into();
-        c.sidebar_accent_foreground = rgb(colors.foreground).into();
-        c.sidebar_primary = rgb(colors.primary).into();
-        c.sidebar_primary_foreground = rgb(colors.primary_foreground).into();
-        c.border = rgb(colors.border).into();
-        c.input = rgb(colors.border).into();
-        c.ring = rgb(colors.primary).into();
-        c.caret = rgb(colors.primary).into();
-        c.primary = rgb(colors.primary).into();
-        c.primary_foreground = rgb(colors.primary_foreground).into();
-        c.secondary = rgb(colors.secondary).into();
-        c.secondary_foreground = rgb(colors.foreground).into();
-        c.accent = rgb(colors.accent).into();
-        c.accent_foreground = rgb(colors.foreground).into();
-        c.muted = rgb(colors.secondary).into();
-        c.muted_foreground = rgb(colors.muted_foreground).into();
-        c.popover = rgb(colors.card).into();
-        c.popover_foreground = rgb(colors.foreground).into();
-        c.list = rgb(colors.background).into();
-        c.list_hover = rgb(colors.accent).into();
-        c.list_active = rgb(colors.accent).into();
-        c.list_active_border = rgb(colors.primary).into();
-        c.link = rgb(colors.link).into();
-        c.success = rgb(colors.success).into();
-        c.warning = rgb(colors.warning).into();
-        c.danger = rgb(colors.error).into();
-        c.title_bar = rgb(colors.sidebar).into();
-        c.title_bar_border = rgb(colors.border).into();
-        c.status_bar = rgb(colors.sidebar).into();
-        c.status_bar_border = rgb(colors.border).into();
-        c.selection = GitVeinColors::with_alpha(colors.primary, 0.28);
+        sync_component_theme_colors(colors, &mut theme.colors);
 
         theme.font_size = px(rem_px);
         theme.mono_font_size = px(effective_code_px);
@@ -706,5 +797,43 @@ mod tests {
         );
         assert_eq!(small.titlebar_height(), 30.0);
         assert_eq!(small.effective_code_px, 10.0);
+    }
+
+    #[test]
+    fn component_locale_code_maps_all_supported_locales() {
+        assert_eq!(component_locale_code(Locale::ZhCn), "zh-CN");
+        assert_eq!(component_locale_code(Locale::EnUs), "en");
+    }
+
+    #[test]
+    fn sync_component_theme_colors_keeps_button_tab_and_drag_tokens_in_sync() {
+        for preset in ThemePreset::ALL {
+            for is_dark in [true, false] {
+                let palette = GitVeinColors::for_preset(preset, is_dark);
+                let mut theme_colors = if is_dark {
+                    *ThemeColor::dark()
+                } else {
+                    *ThemeColor::light()
+                };
+                sync_component_theme_colors(palette, &mut theme_colors);
+
+                let expected_card: Hsla = rgb(palette.card).into();
+                let expected_fg: Hsla = rgb(palette.foreground).into();
+                let expected_sidebar: Hsla = rgb(palette.sidebar).into();
+                let expected_bg: Hsla = rgb(palette.background).into();
+                let expected_accent: Hsla = rgb(palette.accent).into();
+                let expected_border: Hsla = rgb(palette.border).into();
+
+                assert_eq!(theme_colors.button, expected_card);
+                assert_eq!(theme_colors.button_foreground, expected_fg);
+                assert_eq!(theme_colors.button_hover, expected_accent);
+                assert_eq!(theme_colors.secondary_hover, expected_accent);
+                assert_ne!(theme_colors.secondary_active, expected_card);
+                assert_eq!(theme_colors.tab_bar, expected_sidebar);
+                assert_eq!(theme_colors.tab_active, expected_bg);
+                assert_eq!(theme_colors.tab_active_foreground, expected_fg);
+                assert_eq!(theme_colors.window_border, expected_border);
+            }
+        }
     }
 }

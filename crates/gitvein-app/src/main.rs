@@ -342,7 +342,7 @@ fn main() {
     let ipc_guard_for_window = Arc::clone(&ipc_guard_slot);
     let initial_targets = resolved_paths;
 
-    let app = gpui_platform::application();
+    let app = gpui_platform::application().with_assets(gpui_kit_assets::Assets);
     app.run(move |cx| {
         gpui_component::init(cx);
         gitvein_ui::init(cx);
@@ -519,4 +519,47 @@ fn main() {
 
     // Fallback drop if `app.run` returns normally on platforms without `on_app_quit`.
     release_ipc_guard(&ipc_guard_slot);
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::AssetSource as _;
+    use gpui_component::{IconName, IconNamed as _};
+
+    #[test]
+    fn bundled_assets_resolve_all_component_icons_used_by_gitvein() {
+        let icons = [
+            // Editor SearchPanel (Find / Replace)
+            IconName::CaseSensitive,
+            IconName::WholeWord,
+            IconName::Replace,
+            IconName::ChevronLeft,
+            IconName::ChevronRight,
+            IconName::Close,
+            // Clearable Inputs, Dock TabBar / TabPanel, PopupMenu, Clipboard
+            IconName::ChevronDown,
+            IconName::Check,
+            IconName::Maximize,
+            IconName::Minimize,
+            IconName::Ellipsis,
+            IconName::Copy,
+            IconName::ExternalLink,
+        ];
+
+        for icon in icons {
+            let path = icon.path();
+            let bytes = gpui_kit_assets::Assets
+                .load(path.as_ref())
+                .unwrap_or_else(|err| panic!("failed to load bundled icon `{path}`: {err}"))
+                .unwrap_or_else(|| panic!("bundled icon `{path}` returned None"));
+            assert!(
+                !bytes.is_empty(),
+                "bundled icon `{path}` must contain SVG bytes"
+            );
+            assert!(
+                bytes.windows(4).any(|w| w == b"<svg"),
+                "bundled icon `{path}` must be valid SVG markup"
+            );
+        }
+    }
 }
