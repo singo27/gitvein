@@ -294,11 +294,13 @@ impl WorkbenchWindow {
                     }),
                 )
                 .separator()
-                .item(PopupMenuItem::new(dock_label).on_click(move |_, window, cx| {
-                    wb_dock.update(cx, |this, cx| {
-                        this.toggle_workspace_panel_pos(window, cx);
-                    });
-                }))
+                .item(
+                    PopupMenuItem::new(dock_label).on_click(move |_, window, cx| {
+                        wb_dock.update(cx, |this, cx| {
+                            this.toggle_workspace_panel_pos(window, cx);
+                        });
+                    }),
+                )
                 .item(
                     PopupMenuItem::new(s.open_settings).on_click(move |_, window, cx| {
                         wb_settings.update(cx, |this, cx| {
