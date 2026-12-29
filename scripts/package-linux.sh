@@ -13,7 +13,7 @@ case "$ARCH_UNAME" in
 esac
 
 echo "[package-linux] Building release binary..."
-cargo build --release -p gitvein-app
+cargo build --release --locked -p gitvein-app
 
 BIN_PATH="$ROOT_DIR/target/release/gitvein"
 OUT_DIR="$ROOT_DIR/target/release"

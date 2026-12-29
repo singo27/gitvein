@@ -64,7 +64,7 @@ esac
 
 if [[ "$SKIP_BUILD" -eq 0 ]]; then
   echo "[package-appimage] Building release binary..."
-  cargo build --release -p gitvein-app
+  cargo build --release --locked -p gitvein-app
 fi
 
 BIN_PATH="$ROOT_DIR/target/release/gitvein"

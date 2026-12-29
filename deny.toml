@@ -2,11 +2,10 @@
 # Reference: https://embarkstudios.github.io/cargo-deny/
 
 [graph]
-# Evaluate the four supported desktop release targets rather than wasm32/mobile targets.
+# Evaluate the three supported desktop release targets rather than wasm32/mobile targets.
 targets = [
     "x86_64-unknown-linux-gnu",
     "aarch64-apple-darwin",
-    "x86_64-apple-darwin",
     "x86_64-pc-windows-msvc",
 ]
 all-features = false

@@ -39,11 +39,14 @@ if [[ -z "$VERSION" ]]; then
   exit 1
 fi
 
+# Match LSMinimumSystemVersion in assets/macos/Info.plist.template so C/ObjC
+# dependencies built via cc/Xcode SDK stay compatible with macOS 12+.
+export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-12.0}"
+
 HOST_ARCH="$(uname -m)"
 if [[ -n "$TARGET" ]]; then
   case "$TARGET" in
     aarch64-apple-darwin) ARCH_LABEL="arm64" ;;
-    x86_64-apple-darwin)  ARCH_LABEL="x86_64" ;;
     *)                    ARCH_LABEL="$TARGET" ;;
   esac
   BIN_PATH="$ROOT_DIR/target/$TARGET/release/gitvein"
@@ -64,7 +67,7 @@ elif [[ "$RUNTIME_SHADERS" == "auto" ]]; then
 fi
 
 if [[ "$SKIP_BUILD" -eq 0 ]]; then
-  BUILD_ARGS=(build --release -p gitvein-app)
+  BUILD_ARGS=(build --release --locked -p gitvein-app)
   if [[ -n "$TARGET" ]]; then
     BUILD_ARGS+=(--target "$TARGET")
   fi

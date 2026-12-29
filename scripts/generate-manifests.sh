@@ -110,12 +110,10 @@ lookup_sha256() {
 }
 
 MACOS_ARM64_FILE="GitVein-${VERSION}-macos-arm64.dmg"
-MACOS_X86_64_FILE="GitVein-${VERSION}-macos-x86_64.dmg"
 WINDOWS_X86_64_FILE="GitVein-${VERSION}-windows-x86_64.zip"
 LINUX_X86_64_FILE="GitVein-${VERSION}-linux-x86_64.tar.gz"
 
 SHA_MACOS_ARM64="$(lookup_sha256 "$MACOS_ARM64_FILE")"
-SHA_MACOS_X86_64="$(lookup_sha256 "$MACOS_X86_64_FILE")"
 SHA_WINDOWS_X86_64="$(lookup_sha256 "$WINDOWS_X86_64_FILE")"
 SHA_LINUX_X86_64="$(lookup_sha256 "$LINUX_X86_64_FILE")"
 
@@ -126,16 +124,15 @@ if [[ "$TAG" == "v${VERSION}" ]]; then
   PKGBUILD_TAG='v${pkgver}'
 fi
 
-# 1. Homebrew Cask (macOS arm64 + x86_64 DMG)
+# 1. Homebrew Cask (macOS Apple Silicon / arm64 DMG)
 cat > "$OUT_DIR/gitvein.rb" <<EOF
 cask "gitvein" do
-  arch arm: "arm64", intel: "x86_64"
-
   version "${VERSION}"
-  sha256 arm:   "${SHA_MACOS_ARM64}",
-         intel: "${SHA_MACOS_X86_64}"
+  sha256 "${SHA_MACOS_ARM64}"
 
-  url "https://github.com/${REPO}/releases/download/${CASK_TAG}/GitVein-#{version}-macos-#{arch}.dmg"
+  depends_on arch: :arm64
+
+  url "https://github.com/${REPO}/releases/download/${CASK_TAG}/GitVein-#{version}-macos-arm64.dmg"
   name "GitVein"
   desc "Fast, lightweight, read-only Git graph viewer and multi-workspace workbench"
   homepage "https://github.com/${REPO}"

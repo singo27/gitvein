@@ -84,7 +84,7 @@ pwsh -File scripts/package-windows.ps1
 ./scripts/generate-manifests.sh --checksums release-artifacts/SHA256SUMS.txt --out-dir release-artifacts
 ```
 
-Pushing a `v*` tag triggers [`.github/workflows/release.yml`](.github/workflows/release.yml) to build and publish macOS (ARM64 + x86_64, ad-hoc signed `.dmg`), Linux (`.tar.gz` + `.deb`), and Windows (`.zip`) release artifacts alongside `SHA256SUMS.txt` and generated Homebrew (`gitvein.rb`), Scoop (`gitvein.json`), and AUR (`PKGBUILD`) package manifests.
+Pushing a `v*` tag triggers [`.github/workflows/release.yml`](.github/workflows/release.yml) to build and publish macOS (Apple Silicon / ARM64, ad-hoc signed `.dmg`), Linux (`.tar.gz` + `.deb`), and Windows (`.zip`) release artifacts alongside `SHA256SUMS.txt` and generated Homebrew (`gitvein.rb`), Scoop (`gitvein.json`), and AUR (`PKGBUILD`) package manifests.
 
 ### Run Tests & Lints
 

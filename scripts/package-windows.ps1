@@ -11,7 +11,7 @@ if (-not $Match.Success) {
 $Version = $Match.Groups[1].Value
 
 Write-Host "[package-windows] Building release binary..."
-cargo build --release -p gitvein-app
+cargo build --release --locked -p gitvein-app
 if ($LASTEXITCODE -ne 0) {
     throw "cargo build failed with exit code $LASTEXITCODE"
 }
